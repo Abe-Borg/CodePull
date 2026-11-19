@@ -1,13 +1,81 @@
-# Adding a source
+# Adding a code site
 
-The main process resolves a source by its stable site ID through `getSiteAdapter(id)`. The current registered source is `upcodes`. Its supported mode is `assistive`. The chooser can enumerate enabled sources with `listSiteAdapters()`. Site modules are compiled with the desktop app.
+A site is one module that implements `SiteAdapter` in `src/sites/adapter.ts` and is registered in
+`src/sites/registry.ts`. The UpCodes module in `src/sites/upcodes` is the worked example. Everything
+above the adapter (queue, pacing, documents, library, Claude's tools) is shared.
 
-1. Record the intended access method and the applicable source terms in `docs/compliance/`. Record what an authorized account actually displays for sign-in, codebook identity, section boundaries, markers, links, tables, entitlement changes and session expiry. Keep live licensed fixtures private.
-2. Implement the `SiteAdapter` interface in `src/browser/adapter.ts`. Give the source a stable ID, name and version. Declare the modes and capabilities the implementation actually supports. Increment the version when observable extraction behavior changes. Implement `enabled` as the adapter's release switch.
-3. Implement a pure URL parser and navigation guard for the source. The parser returns codebook identity and a source address suitable for storage. Restrict navigation to the approved hosts and methods. Reject checkout, registration and trial flows. A user-chosen address opens only inside the chosen account's isolated profile.
-4. Implement the account and selection operations. The source view uses a sandboxed renderer, context isolation and its own persistent partition. Keep credentials in the site session. Return a conservative session state with a reason if the page supplies limited evidence. Dispose of the source view before clearing its profile.
-5. Return the section tree and independently observed ordered raw lines from `capture`. Preserve the exact printed markers, spelling and page-derived metadata. Record unsupported content as gaps and return the observed boundary state. Raise a typed blocked result for unavailable content, challenges and revoked access. The artifact verifier consumes the same contract for every source.
-6. Register the module in `src/browser/registry.ts`. When introducing a second live provider, thread its site ID through the account picker, target schema, plan and library queries, provenance, and any URL inputs currently scoped to UpCodes. Preserve existing UpCodes keys and saved profiles during the migration.
-7. Exercise the adapter on an offline synthetic origin in real Chromium and verify through `Workspace.job` and the document verifier. Cover two isolated accounts, redirects, blocked acquisition, wrong-jurisdiction and wrong-edition rejection, cache separation, and an exported bundle. Then record authorized live acceptance for the intended sites and releases.
+## Before writing code
 
-The current registry exposes no autonomous site operation. Extending it to a source with documented permission for automation also requires an account-pinned, paced navigation API and evidence of the source's block signals.
+1. **Read the site's terms** and record the result in `docs/compliance/<site>.md`: what is permitted,
+   what needs permission, what pace is acceptable. Decide which modes the adapter may offer.
+2. **Look at the pages with an authorized account** and note how the site prints the things the
+   reader depends on: section headings, subsection markers, lists, tables, amendments, the adoption
+   statement, the sign-in page, and what a paywall, a challenge and a rate limit look like.
+   The app's diagnostics can save a page outline with structure only and no text.
+3. **Keep licensed text out of the repository.** Build a synthetic page that reproduces the structure
+   with invented words. `test/fixtures/site.cjs` shows how.
+
+## The module
+
+Split it the way the UpCodes module is split.
+
+| File | Holds |
+|---|---|
+| `urls.ts` | Pure functions: allowed hosts, forbidden addresses, parsing a viewer address, building a chapter address, the chapter-numbering convention, the adapter version |
+| `session.ts` | One function that runs in the page and reports signed in, signed out or unknown, and any block it can see. It reads. It never clicks or types |
+| `adapter.ts` | The `SiteAdapter` object |
+
+### What each member must do
+
+| Member | Contract |
+|---|---|
+| `id`, `displayName`, `version` | Stable id. Bump `version` whenever what the reader returns could change. It is stored with every pull |
+| `enabled` | Release switch. `false` removes the site from the app |
+| `supportedModes` | Only the modes the terms review allows |
+| `allowedHosts`, `loginAllowedHosts` | The site's hosts, and identity providers allowed only while the user signs in by hand |
+| `forbiddenUrlPatterns`, `permittedNavigation` | Purchase, trial and sign-up addresses must be refused in every mode, including when encoded |
+| `parseViewerURL` | Jurisdiction, code, chapter and anchor from an address. Query strings are never kept |
+| `resolveUrl` | Pure. Candidate chapter pages for a target from what the catalog knows, best first. Loads nothing |
+| `listJurisdictions`, `listCodes`, `readToc` | The site's index and a code's contents. One page load each. Results are cached for a week |
+| `checkSession`, `detectBlocked` | Read-only. Conservative: "unknown" is a valid answer |
+| `openSection` | Navigate through `ctx.driver` (which paces every load), wait for the page to render, and throw `BlockedError` on a stop state. Reuse a chapter that is already loaded |
+| `extractPageMeta` | Identity of the loaded page: code, edition, title, adoption statement, heading outline |
+| `extractSection` | The section as a tree plus the raw lines. Throw `SectionNotFound` with the page outline when the heading is not printed there |
+| `captureSelection` | Assisted mode: the same result from what the user highlighted |
+| `findCrossReferences` | Section references in a tree, for the plan's cross-reference caps |
+
+### Rules an adapter must not break
+
+- Use `ctx.driver` for every page load. Never hold a reference to a window or a session.
+- Stay with `ctx.accountId`. An adapter has no way to name another account, and must not look for one.
+- Return text exactly as printed, including misspellings. Record what cannot be reproduced as a gap.
+- Return the adoption statement exactly as printed. "Model text" is decided from it by shared code.
+- Throw a typed stop (`BlockedError` with a reason) rather than retrying or navigating around it.
+- Log events, counts and timings. Never log page text or HTML.
+
+## The page reader
+
+`src/extract/page.ts` is site-independent: it locates a section by its printed heading and reads by
+computed style. Most sites need no changes to it. If a site prints headings in a way it cannot see,
+extend the reader with a general rule and a synthetic test page, not with a site-specific selector.
+
+## Tests to add
+
+1. A synthetic site in `test/fixtures` with the structures you observed, a sign-in page and the three
+   stop pages.
+2. Pure tests for `urls.ts` in the style of `test/browser.test.ts`: forbidden addresses, parsing,
+   chapter resolution, the numbering convention.
+3. A reader test in the style of `test/browser.electron.cjs`: each structure, gaps, a section that is
+   not on the page, a wrong edition.
+4. A run through the queue in the style of `test/automation.electron.cjs`: pacing, chapter reuse,
+   every stop state, two accounts kept apart.
+
+Then validate against the live site with an authorized account, following
+[live validation](live-validation.md).
+
+## A second live site
+
+Site id is already part of every exact key, account and catalog entry. A few places still assume
+one site and need threading when a second is added: the default site constant in
+`src/main/workspace.ts` and `src/main/agent-services.ts`, the viewer-address check in
+`src/shared/validation.ts`, and the account screen's site picker.
