@@ -120,10 +120,11 @@ export class Workspace implements Omit<Bridge, 'subscribe'> {
     this.pulls = new PullService({
       library: this.libraryService,
       catalog: this.siteCatalog,
-      driver: pacedDriver(this.driver, this.pacing, label),
+      driver: pacedDriver(this.driver, this.pacing, label, () => this.halted()),
       pacing: this.pacing,
       adapter: getSiteAdapter,
       log: (component, event, data, refs) => this.log(component, event, data, refs),
+      userBrowsing: (accountId) => this.browsing.has(accountId),
       now: () => clock.now(),
     });
     this.scheduler = new Scheduler({
@@ -168,6 +169,8 @@ export class Workspace implements Omit<Bridge, 'subscribe'> {
       wake: () => this.scheduler.wake(),
       changed,
       requestText: (runId) => store.runs.get(runId)?.request ?? '',
+      halted: () => this.halted(),
+      userBrowsing: (accountId) => this.browsing.has(accountId),
     });
     this.runtime = createRuntime({
       services: this.agent.services,
@@ -474,6 +477,26 @@ export class Workspace implements Omit<Bridge, 'subscribe'> {
   private haltWorkers() {
     for (const a of this.store.accounts()) this.scheduler.interrupt(a.id);
   }
+  /**
+   * Why app code may not load a page right now, if it may not. One answer for the queue, Claude's
+   * tools and catalog reads, checked again under every automated page load.
+   */
+  private halted(): string | undefined {
+    const s = this.store.settings();
+    if (!s.acceptedTerms) return 'Review and accept the source-access notice in Settings first.';
+    if (s.automationMode !== 'automated')
+      return 'Assisted mode is on: CodePull does not open pages by itself.';
+    if (this.scheduler.sitePaused)
+      return 'Pulling is paused for every account: the site asked for a human check or asked CodePull to slow down. The user must resume it.';
+    if (this.store.get('paused', false)) return 'Pulling is paused. The user must resume the queue.';
+    return undefined;
+  }
+  /** The user is taking an account's window: nothing else may use its page until they are done. */
+  private yieldTo(accountId: string) {
+    this.browsing.add(accountId);
+    this.scheduler.interrupt(accountId);
+    this.pulls.interrupt(accountId);
+  }
   private requireSiteNotice() {
     if (!this.store.settings().acceptedTerms)
       throw Error(
@@ -733,8 +756,7 @@ export class Workspace implements Omit<Bridge, 'subscribe'> {
         break;
       case 'open':
         this.requireSiteNotice();
-        this.browsing.add(a.id);
-        this.scheduler.interrupt(a.id);
+        this.yieldTo(a.id);
         try {
           await this.driver.show(
             a.id,
@@ -829,8 +851,7 @@ export class Workspace implements Omit<Bridge, 'subscribe'> {
     if (action === 'open') {
       if (!['queued', 'blocked', 'failed'].includes(j.status))
         throw Error('This job is not waiting for you.');
-      this.browsing.add(a.id);
-      this.scheduler.interrupt(a.id);
+      this.yieldTo(a.id);
       try {
         await this.driver.show(a.id, a.label, this.pageFor(j));
       } catch (e) {
@@ -1121,13 +1142,12 @@ export class Workspace implements Omit<Bridge, 'subscribe'> {
       .toLowerCase()
       .regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/)
       .parse(jurisdiction);
-    const settings = this.store.settings();
     const account = accountId ? this.store.accounts().find((a) => a.id === accountId) : undefined;
     // Reading the site's index is a page load: only in automated mode, with a usable account.
     const mayBrowse =
-      settings.acceptedTerms &&
-      settings.automationMode === 'automated' &&
+      !this.halted() &&
       account &&
+      !this.browsing.has(account.id) &&
       account.status !== 'needs_login' &&
       account.status !== 'expired' &&
       account.status !== 'blocked';

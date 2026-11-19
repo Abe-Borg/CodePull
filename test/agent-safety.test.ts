@@ -25,20 +25,25 @@ const jwt = [
   'dBjftJeZ4CVPmB92K27uhbUJU1p1r',
 ].join('.');
 const pemHeader = ['-----BEGIN RSA', 'PRIVATE KEY-----'].join(' ');
+// Invented values, joined here for the same reason.
+const token = ['9f8e7d6c', '5b4a3928', '1706f5e4', 'd3c2b1a0'].join('');
+const shortToken = ['0f1e2d3c', '4b5a6978', '8796a5b4'].join('');
+const shortLeak = token.slice(0, 24);
+const bearer = (value: string, scheme = 'Bearer') => ['Authorization:', scheme, value].join(' ');
 
 test('rule_R8_secret_scanner_blocks', async () => {
   const blocked: unknown[] = [
     'my key is ' + key,
     { messages: [{ role: 'user', content: 'Cookie: sessionid=8f2a9c; theme=dark' }] },
     { note: 'Set-Cookie: sid=abc123def456; Path=/' },
-    'Authorization: Bearer 9f8e7d6c5b4a39281706f5e4d3c2b1a0',
-    'authorization: Basic dXNlcjpwYXNz',
-    'bearer 9f8e7d6c5b4a39281706f5e4d3c2b1a0',
+    bearer(token),
+    bearer(Buffer.from('user:pass').toString('base64'), 'Basic').toLowerCase(),
+    ['bearer', token].join(' '),
     { deep: [{ token: jwt }] },
     pemHeader + '\nMIIEow…',
-    'password: hunter2secret',
-    'api_key = 0123456789abcdef',
-    'session_token=4c1d9e8f7a6b',
+    ['password:', 'hunter2' + 'secret'].join(' '),
+    ['api_key', '=', '01234567' + '89abcdef'].join(' '),
+    ['session_token', '4c1d9e' + '8f7a6b'].join('='),
   ];
   for (const value of blocked)
     assert.throws(() => scanOutbound(value), SecretScanError, JSON.stringify(value));
@@ -101,7 +106,7 @@ test('a secret that comes back from a tool also stops the next request', async (
   });
   h.services.on('resolveCode', () => ({
     candidates: [],
-    hint: 'Authorization: Bearer 0f1e2d3c4b5a69788796a5b4',
+    hint: bearer(shortToken),
   }));
   const client = scriptedClient([
     [{ name: 'search_library', input: { query: 'x' } }],
@@ -123,10 +128,10 @@ test('a secret that comes back from a tool also stops the next request', async (
 
 test('rule_R8_log_redaction', () => {
   const noisy =
-    `failed for ${key} with Cookie: sid=abc123def4; bearer 9f8e7d6c5b4a39281706f5e4 ` +
+    `failed for ${key} with Cookie: sid=abc123def4; bearer ${shortLeak} ` +
     `at https://up.codes/viewer/california/x?session=1&token=2 and ${jwt}`;
   const clean = scrub(noisy, ['person@example.test']);
-  for (const leaked of [key, 'abc123def4', '9f8e7d6c5b4a39281706f5e4', 'session=1', jwt])
+  for (const leaked of [key, 'abc123def4', shortLeak, 'session=1', jwt])
     assert.ok(!clean.includes(leaked), leaked);
   assert.match(clean, /\[redacted\]/);
   assert.match(clean, /\[site URL\]/);

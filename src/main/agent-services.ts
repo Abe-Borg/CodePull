@@ -26,7 +26,7 @@ import { DeferError, type PullService } from '../pull/pull-service';
 import type { Fact, Plan, PlanItem, Settings, Target } from '../shared/bridge';
 import { flattenFacts, type ProjectFacts } from '../shared/project-facts';
 import { section as sectionSchema } from '../shared/validation';
-import { BlockedError, type SiteAdapter } from '../sites/adapter';
+import { BlockedError, Halted, TakenByUser, type SiteAdapter } from '../sites/adapter';
 import type { Catalog } from '../sites/catalog';
 import type { Library, Staged } from './library';
 import { jurisdictionSlug, resolveTargets } from './resolver';
@@ -54,6 +54,10 @@ export interface AgentServiceDeps {
   wake: () => void;
   changed: () => void;
   requestText: (runId: string) => string;
+  /** Why automated browsing is stopped right now, if it is. */
+  halted: () => string | undefined;
+  /** True while the user has this account's window open. */
+  userBrowsing: (accountId: string) => boolean;
 }
 const SITE = 'upcodes';
 const CANDIDATE_TTL = 30 * 60_000;
@@ -146,6 +150,9 @@ export function createAgentServices(deps: AgentServiceDeps) {
         'needs_user',
         'Assisted mode is on: CodePull does not browse by itself. Queue the pull and the user will capture it by hand.',
       );
+    // A stop on the site holds for every account and for Claude as much as for the queue.
+    const why = deps.halted();
+    if (why) throw new ServiceError('needs_user', why);
   }
   /** Translate a stop state for the model and record it on the account. Never retried here. */
   function stopped(error: unknown, accountId: string): never {
@@ -161,6 +168,12 @@ export function createAgentServices(deps: AgentServiceDeps) {
         {
           blocked_reason: 'verification_failed',
         },
+      );
+    if (error instanceof Halted) throw new ServiceError('needs_user', error.message);
+    if (error instanceof TakenByUser)
+      throw new ServiceError(
+        'account_unavailable',
+        'The user has this account’s window open. They must choose Done in it before CodePull can use the account.',
       );
     if (error instanceof DeferError)
       throw new ServiceError(

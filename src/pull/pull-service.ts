@@ -5,6 +5,7 @@ import type { Target } from '../shared/bridge';
 import {
   BlockedError,
   SectionNotFound,
+  TakenByUser,
   type CaptureTarget,
   type CodeInfo,
   type Log,
@@ -57,6 +58,8 @@ export interface PullDeps {
     data?: Record<string, unknown>,
     refs?: { accountId?: string },
   ) => void;
+  /** True while the user has this account's window. App code keeps off its page until Done. */
+  userBrowsing?: (accountId: string) => boolean;
   now?: () => number;
 }
 const MAX_CHAPTERS = 3;
@@ -79,6 +82,8 @@ export function captureTarget(t: Target): CaptureTarget {
  */
 export class PullService {
   private chains = new Map<string, Promise<void>>();
+  /** Aborts the operation in flight for an account when the user takes its window. */
+  private gates = new Map<string, AbortController>();
   constructor(private deps: PullDeps) {}
   private now() {
     return (this.deps.now ?? Date.now)();
@@ -102,6 +107,37 @@ export class PullService {
     const log: Log = (event, data) => this.deps.log('site', event, data, { accountId });
     return { driver: this.deps.driver, accountId, signal, log };
   }
+  /**
+   * Run an operation on an account's page: one at a time, never while the user has the account's
+   * window, and stopped at once if they open it. `work` receives a context whose signal ends on
+   * either the caller's cancellation or the user taking the window.
+   */
+  private guarded<T>(
+    accountId: string,
+    signal: AbortSignal | undefined,
+    work: (ctx: PageCtx) => Promise<T>,
+  ): Promise<T> {
+    return this.exclusive(accountId, async () => {
+      if (this.deps.userBrowsing?.(accountId)) throw new TakenByUser();
+      const gate = new AbortController();
+      this.gates.set(accountId, gate);
+      try {
+        return await work(
+          this.ctx(accountId, signal ? AbortSignal.any([signal, gate.signal]) : gate.signal),
+        );
+      } catch (error) {
+        if (gate.signal.aborted && !signal?.aborted) throw new TakenByUser();
+        throw error;
+      } finally {
+        if (this.gates.get(accountId) === gate) this.gates.delete(accountId);
+      }
+    });
+  }
+  /** The user opened this account's window: stop whatever app code is doing with its page. */
+  interrupt(accountId: string) {
+    this.gates.get(accountId)?.abort();
+  }
+  /** A long wait for the page-load limit is handed back to the caller instead of being slept through. */
   private deferIfThrottled(accountId: string) {
     const at = this.deps.pacing.nextAllowedAt(accountId);
     if (at - this.now() > DEFER_AFTER_MS) throw new DeferError(at);
@@ -143,9 +179,9 @@ export class PullService {
         browsed: false,
       };
     const adapter = this.deps.adapter(siteId);
-    return this.exclusive(accountId, async () => {
+    return this.guarded(accountId, signal, async (ctx) => {
       this.deferIfThrottled(accountId);
-      const codes = await adapter.listCodes(this.ctx(accountId, signal), jurisdiction);
+      const codes = await adapter.listCodes(ctx, jurisdiction);
       if (codes.length) this.deps.catalog.saveCodes(siteId, jurisdiction, codes);
       return { codes, fetchedAt: new Date(this.now()).toISOString(), fromCache: false, browsed: true };
     });
@@ -164,9 +200,9 @@ export class PullService {
     siteId = 'upcodes',
   ) {
     const adapter = this.deps.adapter(siteId);
-    return this.exclusive(accountId, async () => {
+    return this.guarded(accountId, signal, async (ctx) => {
       this.deferIfThrottled(accountId);
-      const chapters = await adapter.readToc(this.ctx(accountId, signal), { jurisdiction, codeId });
+      const chapters = await adapter.readToc(ctx, { jurisdiction, codeId });
       if (chapters.length) this.deps.catalog.saveToc(siteId, jurisdiction, codeId, chapters);
       return chapters;
     });
@@ -213,11 +249,10 @@ export class PullService {
   ): Promise<PageMeta & { sectionFound: boolean }> {
     const siteId = opts.siteId ?? 'upcodes';
     const adapter = this.deps.adapter(siteId);
-    return this.exclusive(accountId, async () => {
-      const ctx = this.ctx(accountId, opts.signal);
-      this.deferIfThrottled(accountId);
+    return this.guarded(accountId, opts.signal, async (ctx) => {
       let candidates = this.candidates(adapter, siteId, t, opts.sourceUrl);
       if (!candidates.length && !this.deps.catalog.facts(siteId, t.jurisdiction, t.codeId)?.complete) {
+        this.deferIfThrottled(accountId);
         await this.contents(ctx, adapter, siteId, t);
         candidates = this.candidates(adapter, siteId, t, opts.sourceUrl);
       }
@@ -229,6 +264,8 @@ export class PullService {
             t.section +
             '. Add the viewer address of its chapter.',
         );
+      // A chapter that is already loaded costs no page load, so the limit does not apply to it.
+      if (!adapter.isLoaded(ctx, first)) this.deferIfThrottled(accountId);
       const opened = await adapter.openSection(ctx, first, { reuseLoadedChapter: true });
       const meta = await adapter.extractPageMeta(ctx, opened, t.edition);
       this.learn(siteId, adapter, opened.finalUrl, meta, meta.chapterLabel);
@@ -260,8 +297,7 @@ export class PullService {
         'user_action_required',
         'Capture the complete section before choosing a custom scope.',
       );
-    return this.exclusive(req.accountId, async () => {
-      const ctx = this.ctx(req.accountId, req.signal);
+    return this.guarded(req.accountId, req.signal, async (ctx) => {
       const target = captureTarget(t);
       const tried = new Set<string>();
       let pageLoads = 0,
@@ -285,7 +321,8 @@ export class PullService {
         for (const candidate of candidates) {
           if (tried.size >= MAX_CHAPTERS) break;
           tried.add(candidate.chapterUrl);
-          this.deferIfThrottled(req.accountId);
+          // A chapter that is already loaded costs no page load, so the limit does not apply to it.
+          if (!adapter.isLoaded(ctx, candidate)) this.deferIfThrottled(req.accountId);
           req.onStage?.('searching', 'Opening the chapter for § ' + t.section + '.');
           const opened = await adapter.openSection(ctx, candidate, { reuseLoadedChapter: true });
           if (!opened.reused) pageLoads++;

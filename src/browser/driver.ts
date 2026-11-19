@@ -1,7 +1,7 @@
 import { BrowserWindow, WebContentsView, session, type Event, type WebContents } from 'electron';
 import { readRenderedMarkers } from '../extract/rendered-markers';
 import type { DomCapture } from '../extract/page';
-import { BlockedError, NetworkError, type SiteDriver } from '../sites/adapter';
+import { BlockedError, Halted, NetworkError, type SiteDriver } from '../sites/adapter';
 import { isolated } from './isolated';
 import type { Pacing } from './pacing';
 import { partitionFor } from './policy';
@@ -547,10 +547,19 @@ export function pacedDriver(
   driver: ElectronViewDriver,
   pacing: Pacing,
   label: (id: string) => string,
+  /** Why automated browsing is stopped right now, if it is. Checked before and after the wait. */
+  halted: () => string | undefined = () => undefined,
 ): SiteDriver {
+  const stopIfHalted = () => {
+    const why = halted();
+    if (why) throw new Halted(why);
+  };
   return {
     open: async (accountId, url, opts) => {
+      stopIfHalted();
       await pacing.beforeLoad(accountId, opts?.signal);
+      // The wait can be long. A stop that arrived during it still holds.
+      stopIfHalted();
       return driver.open(accountId, url, { ...opts, label: label(accountId) });
     },
     currentUrl: (id) => driver.currentUrl(id),

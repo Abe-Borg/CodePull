@@ -116,6 +116,8 @@ async function exercise() {
       sites[account.id] = { ...site, times };
       session.fromPartition('persist:acct-' + account.id).protocol.handle('https', (request) => {
         times.push(clock.now());
+        // Lets a test act while a page is loading, the way a user does.
+        sites[account.id].onRequest?.();
         return site.handle(request);
       });
     }
@@ -372,12 +374,75 @@ async function exercise() {
       'queued',
       'no account pulls while the site is paused',
     );
+    // The stop sits under every automated page load: catalog reads and Claude's tools use the
+    // same door as the queue, so a healthy account cannot load a page either.
+    const quiet = b.state.requests.length;
+    const halted = (error) => error.name === 'Halted' && /paused for every account/.test(error.message);
+    await assert.rejects(ws.pulls.listCodes(B.id, 'colorado', true), halted);
+    await assert.rejects(ws.pulls.readContents(B.id, 'colorado', 'example-fire-code-2024'), halted);
+    await assert.rejects(
+      ws.pulls.pull({ target: target(E, '700.12'), accountId: B.id, accountLabel: 'Account B' }),
+      halted,
+    );
+    assert.deepEqual(await ws.catalog('codes', 'colorado', B.id, true), [], 'no index read either');
+    assert.equal(b.state.requests.length, quiet);
     a.state.limited = false;
     await ws.pause(false);
     await finished(held);
     await ws.account('resume', A.id);
     await ws.job('retry', jobFor(await ws.state(), limited).id);
     await finished(limited);
+
+    // The user's pause is the same stop.
+    await ws.pause(true);
+    await assert.rejects(
+      ws.pulls.pull({ target: target(E, '700.12'), accountId: B.id, accountLabel: 'Account B' }),
+      (error) => error.name === 'Halted' && /Pulling is paused/.test(error.message),
+    );
+    await ws.pause(false);
+
+    // When the user opens an account's window, whatever was using that account stops at once
+    // and waits. Nothing else touches the page until they choose Done.
+    let taken;
+    b.onRequest = () => {
+      b.onRequest = undefined;
+      taken = ws.account('open', B.id);
+    };
+    await assert.rejects(
+      ws.pulls.pull({ target: target(E, '700.12'), accountId: B.id, accountLabel: 'Account B' }),
+      (error) => error.name === 'TakenByUser',
+      'an operation in flight ends when the user takes the window',
+    );
+    await taken;
+    const mine = b.state.requests.length;
+    await assert.rejects(
+      ws.pulls.identify(B.id, target(E, '700.12')),
+      (error) => error.name === 'TakenByUser',
+    );
+    const waits = await quick(B.id, target(E, '700.12'), { forceRefresh: true });
+    await new Promise((resolve) => setTimeout(resolve, 600));
+    assert.equal(jobFor(await ws.state(), waits).status, 'queued', 'the queue waits for Done');
+    assert.equal(b.state.requests.length, mine, 'nothing loads in a window the user is using');
+    await ws.account('done', B.id);
+    await finished(waits);
+
+    // At the page-load limit, a section on the chapter that is already open still comes: it costs
+    // no page load. A section on another chapter waits for the limit.
+    const usedThisHour = (await ws.state()).accounts.find((x) => x.id === B.id).pace.loadsLastHour;
+    await ws.settings({ pacing: { maxPerHour: usedThisHour } });
+    const sameChapter = await quick(B.id, target(E, '700.16'), { forceRefresh: true });
+    const loadedNow = b.state.requests.length;
+    await finished(sameChapter);
+    assert.equal(b.state.requests.length, loadedNow);
+    const otherChapter = await quick(B.id, target(E, '695.5'), { forceRefresh: true });
+    const deferred = await until('a deferred job', (s) => {
+      const job = jobFor(s, otherChapter);
+      return job && job.status === 'queued' && job.notBefore ? job : undefined;
+    });
+    assert.match(deferred.detail, /page-load limit/);
+    assert.equal(b.state.requests.length, loadedNow);
+    await ws.settings({ pacing: { maxPerHour: 40 } });
+    await ws.job('cancel', deferred.id);
 
     // 8. A network fault is retried later, with a delay. Nothing else is.
     a.state.offline = 1;
@@ -502,7 +567,8 @@ async function exercise() {
     console.log(
       'Passed automated pulls: exact address, learned and conventional chapter lookup, contents read, chapter reuse, pacing limits, ' +
         'run-in and semantic headings, lists, titled paragraphs, amendments, narrowed subsection, model-text banner, library reuse, ' +
-        'expired session without account switching, site-wide rate-limit stop, network retry, not-found stop, manual reassignment, ' +
+        'expired session without account switching, a site-wide stop that holds for every automated load, handing an account to the user, ' +
+        'reuse of a loaded chapter at the page-load limit, network retry, not-found stop, manual reassignment, ' +
         'forbidden addresses, text-free diagnostics, assisted capture and crash recovery.',
     );
   } finally {

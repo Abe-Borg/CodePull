@@ -21,6 +21,7 @@ import {
   type OpenedPage,
   type PageCtx,
   type PageMeta,
+  type ResolvedUrl,
   type SiteAdapter,
   type TocChapter,
 } from '../adapter';
@@ -215,17 +216,21 @@ export const upcodes: SiteAdapter = Object.freeze({
   },
   detectBlocked,
 
-  async openSection(ctx: PageCtx, resolved, opts = {}): Promise<OpenedPage> {
+  isLoaded(ctx: PageCtx, resolved: ResolvedUrl): boolean {
     const { driver, accountId } = ctx;
-    const loaded = parseViewerURL(driver.currentUrl(accountId));
     const status = driver.status(accountId);
-    const reused =
-      !!opts.reuseLoadedChapter &&
-      loaded?.chapterUrl === resolved.chapterUrl &&
+    return (
+      parseViewerURL(driver.currentUrl(accountId))?.chapterUrl === resolved.chapterUrl &&
       status >= 200 &&
       status < 400 &&
       !driver.isLoading(accountId) &&
-      driver.pageAge(accountId) < 10 * 60_000;
+      driver.pageAge(accountId) < 10 * 60_000
+    );
+  },
+
+  async openSection(ctx: PageCtx, resolved, opts = {}): Promise<OpenedPage> {
+    const { driver, accountId } = ctx;
+    const reused = !!opts.reuseLoadedChapter && upcodes.isLoaded(ctx, resolved);
     if (reused) await driver.settle(accountId, ctx.signal);
     else {
       const result = await driver.open(accountId, resolved.url, { signal: ctx.signal });

@@ -6,7 +6,7 @@ import type { Library } from '../main/library';
 import { DeferError, type PullService } from '../pull/pull-service';
 import type { BlockReason, Job, Settings } from '../shared/bridge';
 import { completedPullDetail } from '../shared/pull-status';
-import { BlockedError, NetworkError, type SiteAdapter } from '../sites/adapter';
+import { BlockedError, Halted, NetworkError, TakenByUser, type SiteAdapter } from '../sites/adapter';
 import type { Catalog } from '../sites/catalog';
 import { captureTarget } from '../pull/pull-service';
 
@@ -231,6 +231,12 @@ export class Scheduler {
           this.deps.changed();
           if (this.stopped) return;
           continue;
+        }
+        if (error instanceof Halted || error instanceof TakenByUser) {
+          // Pulling was stopped, or the user took this account's window. The job waits its turn again.
+          store.requeue(job.id, 'Waiting in the queue.', undefined, true);
+          this.deps.changed();
+          return;
         }
         const message = this.deps.sanitize(error);
         if (error instanceof DeferError) {

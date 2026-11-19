@@ -70,6 +70,23 @@ export class SectionNotFound extends Error {
     this.name = 'SectionNotFound';
   }
 }
+/**
+ * Automated browsing is stopped: the queue is paused, the site asked for a pause, or automation
+ * is off. Nothing was loaded. The work waits; it is not a fault and not a block on the account.
+ */
+export class Halted extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'Halted';
+  }
+}
+/** The user opened this account's window while app code was using its page. The work waits. */
+export class TakenByUser extends Error {
+  constructor() {
+    super('The account window is open. Choose Done in it to let CodePull continue.');
+    this.name = 'TakenByUser';
+  }
+}
 /** A transient transport failure. The queue retries these with a delay. */
 export class NetworkError extends Error {
   constructor(message: string) {
@@ -202,6 +219,8 @@ export interface SiteAdapter {
   /** Read-only. Never submits a form. */
   checkSession(ctx: PageCtx): Promise<SessionState>;
   detectBlocked(ctx: PageCtx): Promise<BlockedSignal | null>;
+  /** True when this chapter is loaded in the account's view and fresh enough to read as it is. */
+  isLoaded(ctx: PageCtx, url: ResolvedUrl): boolean;
   /** Navigate and wait for the page to render. Throws BlockedError on a stop state. */
   openSection(
     ctx: PageCtx,

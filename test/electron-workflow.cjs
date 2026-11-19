@@ -33,7 +33,8 @@ const clock = {
     this.t += ms;
   },
 };
-const KEY = 'sk-ant-fixture-key-000000000000000000000000';
+// An invented key, joined at run time so no key-shaped literal sits in the repository.
+const KEY = ['sk', 'ant', 'fixture', 'key', '0'.repeat(24)].join('-');
 
 /** A recorded model. Each turn is a function of the request so far, so it can use refs the tools returned. */
 function recordedClaude() {
@@ -666,7 +667,7 @@ async function exercise() {
     const callsBefore = claude.state.calls.length;
     const leakId = await ws.startRun({
       mode: 'quick',
-      request: 'fire pump sections, my password: hunter2-very-secret',
+      request: ['fire pump sections, my password:', 'hunter2' + '-very-secret'].join(' '),
       accountId: account.id,
       includeDocx: false,
       forceRefresh: false,
