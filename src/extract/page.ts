@@ -851,8 +851,18 @@ export function domKit() {
         continue;
       if (el.closest('aside,nav,footer,dialog,[role=dialog],[role=tooltip]') || floating(el)) continue;
       const own = norm(inner(el));
-      const context = el.parentElement ? norm(inner(el.parentElement)) : own;
-      const value = context.length <= 200 && context.startsWith(own) ? context : own;
+      // The label is often printed beside the model code it adopts, e.g. "NFPA 70, 2020".
+      const parent = el.parentElement;
+      const context = parent ? norm(inner(parent)) : own;
+      const beside = context.startsWith(own) ? context.slice(own.length) : '';
+      const value =
+        parent &&
+        context.length <= 160 &&
+        parent.childElementCount <= 4 &&
+        !parent.querySelector(HEADING_TAGS) &&
+        /\b(?:19|20)\d{2}\b/.test(beside)
+          ? context
+          : own;
       if (!/^Adopts (?:With|Without) Amendments(?:$|[\s:,—–-])/i.test(value) || value.length > 250)
         continue;
       const status = /^Adopts Without/i.test(value) ? 'without' : 'with';

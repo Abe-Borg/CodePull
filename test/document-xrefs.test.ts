@@ -47,6 +47,8 @@ function projectDraft(store: Store, accountId: string, mode: Plan['mode'] = 'pro
     request: 'Request',
     facts: [],
     questions: [],
+    // These drafts start with cross-reference following switched off.
+    maxXrefDepth: 0,
   };
   store.writeDraft(plan, true);
   return { item, plan };

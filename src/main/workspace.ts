@@ -151,6 +151,8 @@ export class Workspace implements Omit<Bridge, 'subscribe'> {
       secrets: () => [],
       changed,
       clientFactory: options.clientFactory as never,
+      assets: this.assets,
+      models: () => store.models(),
     });
     this.driver.on({
       done: (accountId) => void this.accountDone(accountId).catch(() => {}),
@@ -336,7 +338,9 @@ export class Workspace implements Omit<Bridge, 'subscribe'> {
         this.memoryKey = undefined;
       } else this.memoryKey = key;
     }
-    this.store.setModels(models, (role, available) => pickModel(role, available, this.assets.models));
+    this.store.setModels(models, (role, available) =>
+      pickModel(role, available, this.assets.modelDefaults),
+    );
     this.changed();
   }
   async settings(patch: Parameters<Bridge['settings']>[0]) {

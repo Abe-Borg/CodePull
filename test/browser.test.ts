@@ -1,14 +1,24 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import path from 'node:path';
+import { blockedByStatus, partitionFor } from '../src/browser/policy';
+import { Pacing, type Clock } from '../src/browser/pacing';
+import { buildCapture, headerLine } from '../src/extract/build-tree';
+import type { DomCapture, VisibleLine } from '../src/extract/page';
+import { Store } from '../src/db/store';
+import { parseExact, resolveTargets } from '../src/main/resolver';
+import { defaultSettings } from '../src/shared/validation';
+import { canonicalSection } from '../src/shared/section';
+import { Catalog } from '../src/sites/catalog';
+import { upcodes } from '../src/sites/upcodes/adapter';
 import {
-  blockedByStatus,
-  canonicalizeSection,
+  anchorFor,
+  conventionChapter,
   parseViewerURL,
-  partitionFor,
   permittedNavigation,
-} from '../src/browser/policy';
-import { buildCapture } from '../src/browser/build-capture';
-import type { DomCapture, VisibleLine } from '../src/browser/dom';
+  resolveUrl,
+  splitSection,
+} from '../src/sites/upcodes/urls';
 
 const base = 'https://up.codes/viewer/california/example-code-2022/chapter/1/general';
 const target = {
@@ -17,8 +27,11 @@ const target = {
   edition: '2022',
   section: '100.1',
 };
-function line(text: string, heading = false): VisibleLine {
-  return { kind: 'text', text, raw: text, spans: [], heading, listLevel: 0, indent: false };
+const source = parseViewerURL(base + '#100.1');
+const capture = (t: Parameters<typeof buildCapture>[1], data: DomCapture, url = base) =>
+  buildCapture(parseViewerURL(url), t, data, 'test@1');
+function line(text: string, heading = false, extra: Partial<VisibleLine> = {}): VisibleLine {
+  return { kind: 'text', text, raw: text, spans: [], heading, listLevel: 0, indent: false, ...extra };
 }
 function page(...lines: VisibleLine[]): DomCapture {
   return {
@@ -30,7 +43,17 @@ function page(...lines: VisibleLine[]): DomCapture {
     nextText: '100.2 Next heading',
   };
 }
-test('rule_R9_navigation_uses_exact_host_and_rejects_purchase_signup_and_trial_paths', () => {
+/** What the automated reader returns for a unit it located by its heading. */
+function located(...lines: VisibleLine[]): DomCapture {
+  return {
+    ...page(...lines),
+    mode: 'located',
+    boundary: { confirmed: true, next: '100.2' },
+    signals: [],
+  };
+}
+
+test('rule_R9_forbidden_url_blocked: exact hosts only, never purchase, sign-up or trial routes', () => {
   for (const url of ['https://up.codes/', base, base + '#100.1']) assert.ok(permittedNavigation(url));
   for (const url of [
     'http://up.codes',
@@ -46,86 +69,476 @@ test('rule_R9_navigation_uses_exact_host_and_rejects_purchase_signup_and_trial_p
     'https://up.codes/#/pricing',
   ])
     assert.equal(permittedNavigation(url), false, url);
+  assert.ok(upcodes.forbiddenUrlPatterns.every((p) => p.test('/checkout')));
   assert.equal(parseViewerURL('https://up.codes/account'), null);
   assert.equal(parseViewerURL(base + '?session=private#100.1')?.sourceUrl, base + '#100.1');
+  assert.equal(parseViewerURL(base + '#100.1')?.chapterUrl, base);
+  // A sign-in provider is reachable only while the user is signing in by hand.
+  const provider =
+    'https://accounts.google.com/o/oauth2/auth?redirect_uri=https%3A%2F%2Fup.codes%2Fregister';
+  assert.equal(permittedNavigation(provider), false);
+  assert.equal(permittedNavigation(provider, true), true);
+  assert.equal(permittedNavigation('https://accounts.google.com/signup', true), false);
+  assert.equal(permittedNavigation('https://evil.example/login', true), false);
 });
 test('rule_R10_each_account_has_one_isolated_partition', () => {
   assert.notEqual(partitionFor('account-1'), partitionFor('account-2'));
   assert.equal(partitionFor('account-1'), partitionFor('account-1'));
   assert.throws(() => partitionFor('../escape'));
 });
-test('rule_R11_http_stops_do_not_retry_or_reassign', () => {
+test('rule_R11_blocked_not_retried: HTTP stop states are blocks, never backoff', () => {
   assert.equal(blockedByStatus(429)?.reason, 'rate_limited');
   assert.equal(blockedByStatus(403)?.reason, 'paywall');
   assert.equal(blockedByStatus(401)?.reason, 'session_expired');
+  assert.equal(blockedByStatus(404)?.reason, 'not_found');
   assert.equal(blockedByStatus(200), undefined);
 });
-test('rule_R13_model_proxy_requires_visible_adoption_evidence', () => {
-  const data = page(line('100.1 Example', true), line('Example text.'));
-  const proxy = { ...target, textBasis: 'model_via_unamended_page' };
-  assert.throws(() => buildCapture(base, proxy, data), /unamended/);
-  assert.throws(
-    () => buildCapture(base, proxy, { ...data, adoption: 'Adopts With Amendments' }),
-    /unamended/,
-  );
+test('rule_R13_model_text_requires_banner read from the page', () => {
+  const data = located(line('100.1 Example', true), line('Example text.'));
+  const proxy = { ...target, textBasis: 'model_via_unamended_page' as const };
+  assert.throws(() => capture(proxy, data), /unamended/);
+  assert.throws(() => capture(proxy, { ...data, adoption: 'Adopts With Amendments' }), /unamended/);
   assert.equal(
-    buildCapture(base, proxy, { ...data, adoption: 'Adopts Without Amendments' }).tree.meta
-      .adoptionBannerRaw,
+    capture(proxy, { ...data, adoption: 'Adopts Without Amendments' }).tree.meta.adoptionBannerRaw,
     'Adopts Without Amendments',
   );
 });
-test('rule_R2_independent_selection_parity_is_mandatory', () => {
+test('rule_R2_gap_not_filled: the reader and Chromium must agree on every character', () => {
   const data = page(line('100.1 Example', true), line('Printed words.'));
+  assert.throws(() => capture(target, { ...data, selection: data.selection + ' Missing.' }), /differ/);
   assert.throws(
-    () => buildCapture(base, target, { ...data, selection: data.selection + ' Missing.' }),
-    /differ/,
+    () => capture(target, { ...located(...(data.lines as VisibleLine[])), selection: 'x' }),
+    /page text and the captured text differ/,
   );
-  assert.throws(() => buildCapture(base, { ...target, edition: '2020' }, data), /edition/);
-  assert.throws(() => buildCapture(base, { ...target, jurisdiction: 'wyoming' }, data), /different/);
+  // Line breaks and CSS capitalisation are Chromium's choice and cannot hide a word.
+  assert.ok(capture(target, { ...data, selection: '100.1  EXAMPLE\nPrinted\twords.' }));
+  assert.throws(() => capture({ ...target, edition: '2020' }, data), /edition/);
+  assert.throws(() => capture({ ...target, jurisdiction: 'wyoming' }, data), /different/);
+  assert.throws(() => buildCapture(null, target, data, 'test@1'), /different/);
 });
-test('rule_R4_whole_selection_preserves_source_until_the_next_peer', () => {
+test('rule_R4_whole_section_default: every subsection through to the next peer', () => {
   const data = page(
     line('100.1 Example', true),
     ...Array.from('ABCDEFGHI', (c) => line('(' + c + ') Test', true)),
     line('100.1.1 Nested section', true),
     line('Printed body.'),
   );
-  const captured = buildCapture(base, target, data);
+  const captured = capture(target, data);
   assert.equal(captured.tree.blocks.filter((b) => b.type === 'heading').length, 11);
   assert.equal(captured.boundaryConfirmed, true);
   assert.deepEqual(captured.rawLines, data.coverage);
+  assert.deepEqual(captured.tree.meta.heuristicsUsed, ['user_selected_section_boundary']);
   assert.throws(
-    () => buildCapture(base, target, page(line('100.1 First', true), line('100.2 Second', true))),
+    () => capture(target, page(line('100.1 First', true), line('100.2 Second', true))),
     /another numbered section/,
   );
-  const partial = buildCapture(base, target, { ...data, nextText: 'more body' });
+  const partial = capture(target, { ...data, nextText: 'more body' });
   assert.equal(partial.boundaryConfirmed, false);
   assert.equal(partial.tree.blocks.at(-1)?.type, 'gap');
+  // The automated reader reports the boundary it found, and a clean pull carries no review hint.
+  const auto = capture(target, located(...(data.lines as VisibleLine[])));
+  assert.equal(auto.boundaryConfirmed, true);
+  assert.deepEqual(auto.tree.meta.heuristicsUsed, []);
+  const open = capture(target, {
+    ...located(...(data.lines as VisibleLine[])),
+    boundary: { confirmed: false },
+  });
+  assert.equal(open.tree.blocks.at(-1)?.type, 'gap');
 });
-test('rule_R3_markers_and_source_spelling_remain_verbatim', () => {
+test('rule_R3_misspelling_preserved: markers and source spelling stay as printed', () => {
   const data = page(line('100.1 First', true), line('[OSPHD 1] Printed text.'), {
     ...line('Item.'),
     listLevel: 1,
     cssMarker: '(1)',
   });
-  assert.deepEqual(buildCapture(base, target, data).rawLines, [
+  assert.deepEqual(capture(target, data).rawLines, [
     '100.1 First',
     '[OSPHD 1] Printed text.',
     '(1) Item.',
   ]);
-  assert.equal(canonicalizeSection('§ 695.4_(b)(2)(a)'), '695.4(B)(2)(a)');
+  assert.equal(canonicalSection('§ 695.4_(b)(2)(a)'), '695.4(B)(2)(a)');
+  const starred = capture(
+    { ...target, section: '9.3.2' },
+    located(line('9.3.2* Reliability.', true), line('Body.')),
+  );
+  assert.equal(starred.tree.blocks[0]?.type === 'heading' && starred.tree.blocks[0].marker, '9.3.2*');
 });
-test('article_and_chapter_scopes_require_the_printed_heading', () => {
+test('article and chapter scopes begin at the printed heading', () => {
   for (const [kind, value] of [
     ['article', 'Article'],
     ['chapter', 'Chapter'],
   ] as const) {
     const request = { ...target, section: '100', scope: { kind } };
     const data = page(line(value + ' 100 Examples', true), line('100.1 First', true), line('Body.'));
-    assert.equal(buildCapture(base, request, data).tree.blocks[0]?.type, 'heading');
-    assert.throws(
-      () => buildCapture(base, request, page(line('100 Examples', true), line('Text.'))),
-      /printed/,
+    assert.equal(capture(request, data).tree.blocks[0]?.type, 'heading');
+    assert.throws(() => capture(request, page(line('100 Examples', true), line('Text.'))), /printed/);
+  }
+});
+test('headings run into their paragraphs are split at the end of the bold run', () => {
+  const run = (text: string, bold: number) => line(text, false, { boldPrefix: bold });
+  const data = located(
+    run('[F] 100.1 General. Systems shall comply with this section.', 18),
+    line('1. First condition.'),
+    line('2. Second condition.'),
+    run('100.1.1 Monitoring. Signals shall be distinct.', 19),
+    run('Exception: Rooms under the limit.', 10),
+  );
+  const { tree, rawLines } = capture(target, data);
+  assert.deepEqual(
+    tree.blocks.map((b) => [b.type, b.depth, 'marker' in b ? b.marker : '', 'text' in b ? b.text : '']),
+    [
+      ['heading', 0, '100.1', 'General.'],
+      ['paragraph', 0, '', 'Systems shall comply with this section.'],
+      ['list_item', 0, '1.', 'First condition.'],
+      ['list_item', 0, '2.', 'Second condition.'],
+      ['heading', 1, '100.1.1', 'Monitoring.'],
+      ['paragraph', 1, '', 'Signals shall be distinct.'],
+      ['note', 1, '', 'Exception: Rooms under the limit.'],
+    ],
+  );
+  assert.deepEqual(tree.blocks[0]?.type === 'heading' && tree.blocks[0].prefixTags, ['[F]']);
+  assert.equal(rawLines.length, 7);
+});
+test('titled paragraphs come only from italics on the page', () => {
+  const italic = (text: string, start: number, end: number) =>
+    line(text, false, { spans: [{ start, end, marks: ['i'] }], indent: true });
+  const data = located(
+    line('100.1 Means', true),
+    italic('(a) General. A single means is permitted.', 4, 12),
+    italic('(b) Feeder Sources. A second means is permitted.', 4, 18),
+    line('(c) Plain. No italics, so no title.'),
+    italic('(d) [SFM] An amended paragraph printed entirely in italics.', 0, 59),
+  );
+  const { tree } = capture(target, data);
+  const paragraphs = tree.blocks.filter((b) => b.type === 'paragraph');
+  assert.deepEqual(
+    paragraphs.map((b) => [b.variant, b.marker, b.title, b.titleTerminator]),
+    [
+      ['titled', '(a)', 'General', '.'],
+      ['titled', '(b)', 'Feeder Sources', '.'],
+      ['body', undefined, undefined, undefined],
+      ['continuation', undefined, undefined, undefined],
+    ],
+  );
+  assert.equal(paragraphs[0]?.text, 'A single means is permitted.');
+});
+test('heading depth follows the printed nesting, from a section or from a subsection', () => {
+  const headings = (data: DomCapture, t = target) =>
+    capture(t, data)
+      .tree.blocks.filter((b) => b.type === 'heading')
+      .map((b) => [b.marker, b.depth]);
+  assert.deepEqual(
+    headings(
+      located(
+        line('100.1 Section', true),
+        line('(A) First', true),
+        line('(1) One', true),
+        line('(2) Two', true),
+        line('(B) Second', true),
+        line('(1) One again', true),
+      ),
+    ),
+    [
+      ['100.1', 0],
+      ['(A)', 1],
+      ['(1)', 2],
+      ['(2)', 2],
+      ['(B)', 1],
+      ['(1)', 2],
+    ],
+  );
+  const sub = { ...target, section: '100.1(B)', scope: { kind: 'subsection' as const, marker: '(B)' } };
+  assert.deepEqual(
+    headings(located(line('(B) Second', true), line('(1) One', true), line('(2) Two', true)), sub),
+    [
+      ['(B)', 0],
+      ['(1)', 1],
+      ['(2)', 1],
+    ],
+  );
+});
+test('a deeper request with no heading of its own is narrowed and says so', () => {
+  const nested = {
+    ...target,
+    section: '100.1(B)(2)',
+    scope: { kind: 'subsection' as const, marker: '(B)(2)' },
+  };
+  const ok = capture(nested, {
+    ...located(line('(2) Two', true), line('Body.')),
+    narrowedPath: ['(B)', '(2)'],
+  });
+  assert.equal(ok.tree.meta.targetCanonical, '100.1(B)(2)');
+  assert.equal(ok.note, undefined);
+  const deeper = {
+    ...target,
+    section: '100.1(B)(2)(a)',
+    scope: { kind: 'subsection' as const, marker: '(B)(2)(a)' },
+  };
+  const narrowed = capture(deeper, {
+    ...located(line('(2) Two', true), line('(a) Lettered text.')),
+    narrowedPath: ['(B)', '(2)'],
+  });
+  assert.equal(narrowed.narrowedSection, '100.1(B)(2)');
+  assert.equal(narrowed.tree.meta.targetCanonical, '100.1(B)(2)');
+  assert.match(narrowed.note ?? '', /no separate heading/);
+});
+test('adopting-agency tables are kept apart from the code text', () => {
+  const data: DomCapture = {
+    ...located(line('100.1 Section', true), line('Body.')),
+    lines: [
+      line('100.1 Section', true),
+      {
+        kind: 'table',
+        caption: 'Adopting Agency',
+        header: [[{ text: 'Adopting Agency' }, { text: 'BSC' }, { text: 'SFM' }, { text: 'HCD' }]],
+        rows: [[{ text: 'Adopt entire article' }, { text: 'X' }, { text: '' }, { text: 'X' }]],
+        raw: ['Adopting Agency', 'Adopting Agency BSC SFM HCD', 'Adopt entire article X X'],
+      },
+      line('Body.'),
+    ],
+  };
+  data.coverage = [
+    '100.1 Section',
+    'Adopting Agency',
+    'Adopting Agency BSC SFM HCD',
+    'Adopt entire article X X',
+    'Body.',
+  ];
+  data.selection = data.coverage.join('\n');
+  const built = capture(target, data);
+  const table = built.tree.blocks.find((b) => b.type === 'table');
+  assert.equal(table?.type === 'table' && table.provenance2, 'adoption_table');
+  assert.ok(built.adoptionTable);
+});
+test('the header line names the chapter by number when an article is printed', () => {
+  assert.equal(
+    headerLine(
+      'California Electrical Code 2022',
+      'Chapter 6 Special Equipment',
+      'Article 695 Fire Pumps',
+    ),
+    'California Electrical Code 2022 · Chapter 6 · Article 695 Fire Pumps',
+  );
+  assert.equal(
+    headerLine('Example Code 2022', 'Chapter 1 General', undefined),
+    'Example Code 2022 · Chapter 1 General',
+  );
+  assert.equal(
+    headerLine('Example Code 2024', undefined, undefined, '9'),
+    'Example Code 2024 · Chapter 9',
+  );
+  assert.equal(headerLine('Example Code 2024', undefined, undefined), 'Example Code 2024');
+});
+
+test('chapter addresses come from what the site has shown, then from numbering as a checked guess', () => {
+  const chapters = [
+    { n: '1', slug: 'general', title: 'Chapter 1' },
+    { n: '6', slug: 'special-equipment', title: 'Chapter 6' },
+    { n: '9', slug: 'fire-protection', title: 'Chapter 9' },
+  ];
+  const t = (section: string, kind: 'section' | 'article' | 'chapter' | 'subsection' = 'section') => ({
+    ...target,
+    section,
+    scope: kind === 'subsection' ? { kind, marker: section.slice(section.indexOf('(')) } : { kind },
+  });
+  assert.deepEqual(resolveUrl(t('695.3'), { chapters: [], outlines: [] }), []);
+  const guess = resolveUrl(t('695.3'), { chapters, outlines: [] });
+  assert.equal(guess[0]?.confidence, 'guess');
+  assert.equal(
+    guess[0]?.url,
+    'https://up.codes/viewer/california/example-code-2022/chapter/6/special-equipment#695.3',
+  );
+  assert.equal(
+    resolveUrl(t('695.4(B)', 'subsection'), { chapters, outlines: [] })[0]?.url.split('#')[1],
+    '695.4_(B)',
+  );
+  // A section seen on a loaded chapter outranks the convention.
+  const learned = resolveUrl(t('903.4'), {
+    chapters,
+    outlines: [
+      { chapter: chapters[0]!, sections: [{ marker: '903.4', title: 'Supervision', kind: 'section' }] },
+    ],
+  });
+  assert.deepEqual(
+    learned.map((r) => [r.confidence, r.chapterUrl.split('/chapter/')[1]]),
+    [
+      ['catalog', '1/general'],
+      ['guess', '9/fire-protection'],
+    ],
+  );
+  assert.equal(
+    resolveUrl(t('695', 'article'), {
+      chapters: [],
+      outlines: [
+        {
+          chapter: chapters[1]!,
+          sections: [{ marker: 'Article 695', title: 'Fire Pumps', kind: 'keyword' }],
+        },
+      ],
+    })[0]?.confidence,
+    'catalog',
+  );
+  assert.deepEqual(
+    ['695.3', '903.4.1', '1207.11.3', '110.26', 'R301.2', '9.3.2', '90.1'].map((s) =>
+      conventionChapter(t(s)),
+    ),
+    ['6', '9', '12', '1', '3', '9', '90'],
+  );
+  // A guess that names no real chapter yields no candidate at all.
+  assert.deepEqual(resolveUrl(t('90.1'), { chapters, outlines: [] }), []);
+  assert.deepEqual(splitSection('695.4(B)(2)(a)'), { base: '695.4', path: ['(B)', '(2)', '(a)'] });
+  assert.equal(anchorFor(t('695', 'article')), '');
+});
+test('rule_R15_pacing_enforced_below_agent: every page load waits, and the hard limits cannot be exceeded', async () => {
+  const kv = new Map<string, unknown>();
+  const store = {
+    get: <T>(k: string, f: T) => (kv.has(k) ? (kv.get(k) as T) : f),
+    set: (k: string, v: unknown) => void kv.set(k, v),
+  };
+  const clock: Clock & { t: number; slept: number[] } = {
+    t: Date.parse('2026-11-19T15:00:00Z'),
+    slept: [],
+    now() {
+      return this.t;
+    },
+    random: () => 0.5,
+    async sleep(ms) {
+      this.slept.push(ms);
+      this.t += ms;
+    },
+  };
+  const settings = { ...defaultSettings.pacing };
+  const pacing = new Pacing(store, () => settings, clock);
+  await pacing.beforeLoad('a');
+  assert.deepEqual(clock.slept, [], 'the first load does not wait');
+  await pacing.beforeLoad('a');
+  assert.deepEqual(clock.slept, [16_000], '12 s plus half of the 8 s jitter');
+  await pacing.beforeLoad('b');
+  assert.equal(clock.slept.length, 1, 'accounts are paced separately');
+  // A setting below the hard minimum is clamped at the point of use.
+  Object.assign(settings, { minDelaySec: 0, jitterSec: 0, maxPerHour: 100_000, maxPerDay: 100_000 });
+  assert.equal(pacing.config().minDelaySec, 6);
+  assert.equal(pacing.config().maxPerHour, 120);
+  assert.equal(pacing.config().maxPerDay, 600);
+  const before = clock.t;
+  await pacing.beforeLoad('a');
+  assert.equal(clock.t - before, 6_000);
+  // Hourly cap: the next load waits until the oldest of the last hour has aged out.
+  Object.assign(settings, { minDelaySec: 6, maxPerHour: 4, maxPerDay: 600 });
+  const fresh = new Pacing(store, () => settings, clock);
+  for (let i = 0; i < 4; i++) await fresh.beforeLoad('c');
+  const started = clock.t;
+  await fresh.beforeLoad('c');
+  assert.ok(clock.t - started > 3_500_000, 'the fifth load of the hour waits for the window');
+  assert.equal(fresh.snapshot('c').loadsLastHour, 4);
+  // Daily cap: the account waits for tomorrow, and the counters survive a restart.
+  Object.assign(settings, { maxPerHour: 120, maxPerDay: 2 });
+  const daily = new Pacing(store, () => settings, clock);
+  await daily.beforeLoad('d');
+  await daily.beforeLoad('d');
+  const restarted = new Pacing(store, () => settings, clock);
+  assert.equal(restarted.snapshot('d').loadsToday, 2);
+  const next = new Date(restarted.nextAllowedAt('d'));
+  assert.notEqual(next.getDate(), new Date(clock.t).getDate(), 'the next load is tomorrow');
+  // A cancelled wait does not count as a load.
+  const stop = new AbortController();
+  stop.abort();
+  await assert.rejects(restarted.beforeLoad('d', stop.signal), /Cancelled/);
+  assert.equal(restarted.snapshot('d').loadsToday, 2);
+});
+test('exact requests resolve without a model, and ambiguous ones do not', () => {
+  const db = new Store(':memory:', path.resolve('src/db/migrations'));
+  try {
+    const catalog = new Catalog(db);
+    const deps = { catalog, store: db, adapter: upcodes };
+    const cec = parseExact('CEC 2022 695.4(B)', deps);
+    assert.deepEqual(cec?.target, {
+      jurisdiction: 'california',
+      codeId: 'ca-electric-code-2022',
+      edition: '2022',
+      section: '695.4(B)',
+      scope: 'subsection',
+      textBasis: 'jurisdiction_adopted',
+    });
+    const url = parseExact(
+      'https://up.codes/viewer/california/ca-electric-code-2022/chapter/6/special-equipment#695.4_(B)',
+      deps,
     );
+    assert.equal(url?.target.section, '695.4(B)');
+    assert.equal(
+      url?.sourceUrl,
+      'https://up.codes/viewer/california/ca-electric-code-2022/chapter/6/special-equipment',
+    );
+    assert.equal(parseExact('IFC 2024 903.4.1', deps), undefined, 'no jurisdiction and nothing known');
+    assert.equal(parseExact('California fire pump overcurrent', deps), undefined);
+    // Once the site's own list for a jurisdiction is cached, its codes resolve by name or abbreviation.
+    catalog.saveCodes('upcodes', 'wyoming', [
+      {
+        jurisdiction: 'wyoming',
+        codeId: 'ibc-2024',
+        title: 'International Building Code 2024 (IBC 2024)',
+        edition: '2024',
+      },
+      {
+        jurisdiction: 'wyoming',
+        codeId: 'ifc-2024',
+        title: 'International Fire Code 2024 (IFC 2024)',
+        edition: '2024',
+      },
+    ]);
+    catalog.saveCodes('upcodes', 'colorado', [
+      {
+        jurisdiction: 'colorado',
+        codeId: 'co-fire-code-2024',
+        title: 'International Fire Code 2024',
+        edition: '2024',
+      },
+    ]);
+    assert.equal(parseExact('IBC 2024 903.4.1', deps)?.target.codeId, 'ibc-2024');
+    assert.equal(parseExact('Wyoming IFC 2024 § 903.4', deps)?.target.jurisdiction, 'wyoming');
+    assert.equal(parseExact('IFC 2024 903.4 in Colorado', deps)?.target.codeId, 'co-fire-code-2024');
+    assert.equal(parseExact('IFC 2024 903.4', deps), undefined, 'two jurisdictions publish it: ask');
+    const both = resolveTargets(
+      { codeName: 'International Fire Code', edition: '2024', section: '903.4' },
+      deps,
+    );
+    assert.equal(both.matches.length, 2);
+    assert.match(both.ambiguity ?? '', /2 codes match/);
+    assert.equal(both.matches[0]?.location, 'needs_toc');
+    const missing = resolveTargets(
+      { codeName: 'IBC', edition: '2018', jurisdiction: 'Wyoming', section: '903.4' },
+      deps,
+    );
+    assert.equal(missing.matches.length, 0);
+    assert.match(missing.hint ?? '', /do not include/);
+    assert.match(
+      resolveTargets({ codeName: 'IBC', jurisdiction: 'Texas', section: '903.4' }, deps).hint ?? '',
+      /List the site codes/,
+    );
+    // rule_R12: the same section in two jurisdictions never shares a key.
+    assert.notEqual(both.matches[0]?.target.jurisdiction, both.matches[1]?.target.jurisdiction);
+    // The catalog remembers which markers a loaded chapter printed, and searches titles it has seen.
+    catalog.saveOutline(
+      'upcodes',
+      'wyoming',
+      'ifc-2024',
+      { n: '9', slug: 'fire-protection', title: 'Chapter 9 Fire Protection' },
+      [
+        { marker: '903.4', title: 'Sprinkler system supervision', kind: 'section' },
+        { marker: 'Section 903', title: 'Automatic sprinkler systems', kind: 'keyword' },
+      ],
+    );
+    assert.equal(
+      resolveTargets(
+        { codeName: 'IFC', edition: '2024', jurisdiction: 'wyoming', section: '903.4' },
+        deps,
+      ).matches[0]?.location,
+      'catalog',
+    );
+    const hits = catalog.search('upcodes', 'sprinkler supervision', { jurisdiction: 'wyoming' });
+    assert.equal(hits[0]?.section, '903.4');
+    assert.equal(source?.jurisdiction, 'california');
+  } finally {
+    db.db.close();
   }
 });

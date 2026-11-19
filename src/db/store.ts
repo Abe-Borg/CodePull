@@ -179,12 +179,12 @@ export class Store {
     pick: (role: 'agent' | 'planner', available: Model[]) => string = () => '',
   ) {
     const settings = this.settings();
-    const choose = (current: string, role: 'agent' | 'planner') =>
-      models.some((m) => m.id === current)
-        ? current
-        : models.length
-          ? pick(role, models) || models[0]!.id
-          : '';
+    const offered = (id: string) => models.some((m) => m.id === id);
+    const choose = (current: string, role: 'agent' | 'planner') => {
+      if (offered(current)) return current;
+      const preferred = models.length ? pick(role, models) : '';
+      return offered(preferred) ? preferred : (models[0]?.id ?? '');
+    };
     this.tx(() => {
       this.set('models', models);
       this.set('preferences', {

@@ -1,5 +1,7 @@
-// End-to-end assistive capture through the same Workspace operations used by IPC.
-const { app, dialog, session, webContents } = require('electron');
+// The whole product through the Workspace operations the renderer uses, with a recorded Claude and
+// the synthetic site: key and model handling, a plain-language request, a clarifying question,
+// a project plan, approval, automated pulls, cross-reference following and the bundle.
+const { app, dialog, session } = require('electron');
 const assert = require('node:assert/strict');
 const path = require('node:path');
 const os = require('node:os');
@@ -7,8 +9,8 @@ const fs = require('node:fs');
 const { createHash } = require('node:crypto');
 const { Store } = require('../dist/db/store');
 const { Workspace } = require('../dist/main/workspace');
-const { accountBrowser } = require('../dist/browser');
-const fixture = require('./fixtures/browser-source.cjs');
+const { verifyPdf } = require('../dist/document');
+const fixture = require('./fixtures/site.cjs');
 
 const workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'codepull-workflow-'));
 app.setPath('userData', path.join(workDir, 'browser-profile'));
@@ -16,184 +18,572 @@ app.disableHardwareAcceleration();
 app.on('window-all-closed', () => {});
 app.on('browser-window-created', (_event, window) => {
   window.show = () => {};
+  window.showInactive = () => {};
 });
 delete process.env.ANTHROPIC_API_KEY;
 
-async function checkModelAccess(ws) {
-  const sonnet = 'claude-sonnet-5-5';
-  const opus = 'claude-opus-5-5';
-  const retired = 'claude-sonnet-4-6';
-  const firstKey = 'fixture-key-model-access-1';
-  const otherKey = 'fixture-key-model-access-2';
-  let pages = [
-    [retired, opus],
-    [sonnet, 'claude-haiku-5-5'],
-  ];
-  const originalFetch = globalThis.fetch;
-  globalThis.fetch = async (input, init) => {
-    const url = new URL(input);
-    assert.equal(url.origin + url.pathname, 'https://api.anthropic.com/v1/models');
-    const usingFirstKey = new Headers(init.headers).get('authorization') === 'Bearer ' + firstKey;
-    const available = usingFirstKey ? pages : [[retired]];
-    const index = url.searchParams.has('after_id') ? 1 : 0;
-    const ids = available[index];
-    return Response.json({
-      data: ids.map((id) => ({ id, display_name: id, max_tokens: id === opus ? 131072 : 65536 })),
-      first_id: ids[0],
-      last_id: ids.at(-1),
-      has_more: index + 1 < available.length,
-    });
+const clock = {
+  t: Date.parse('2026-11-19T15:00:00Z'),
+  now() {
+    return this.t;
+  },
+  random: () => 0.25,
+  async sleep(ms, signal) {
+    if (signal?.aborted) throw new Error('Cancelled.');
+    this.t += ms;
+  },
+};
+const KEY = 'sk-ant-fixture-key-000000000000000000000000';
+
+/** A recorded model. Each turn is a function of the request so far, so it can use refs the tools returned. */
+function recordedClaude() {
+  const state = { turns: [], calls: [], models: [] };
+  const results = (body) => {
+    const last = body.messages[body.messages.length - 1];
+    if (!last || last.role !== 'user' || typeof last.content === 'string') return [];
+    return last.content
+      .filter((block) => block.type === 'tool_result')
+      .map((block) => {
+        const text =
+          typeof block.content === 'string'
+            ? block.content
+            : block.content.map((c) => c.text ?? '').join('');
+        try {
+          return JSON.parse(text);
+        } catch {
+          return { raw: text };
+        }
+      });
   };
-  try {
-    await ws.key('set', firstKey);
-    const initial = await ws.state();
-    assert.deepEqual(
-      initial.models.map((m) => [m.id, m.maxOutputTokens]),
-      [
-        [sonnet, 65536],
-        [opus, 131072],
-      ],
-    );
-    assert.equal(initial.settings.model, sonnet);
-    await ws.settings({ plannerModel: opus });
-    await assert.rejects(ws.settings({ model: retired }), /Select an available/);
-    await assert.rejects(ws.key('set', otherKey), /requires a key with access/);
-    assert.equal((await ws.state()).settings.plannerModel, opus);
-    pages = [[opus]];
-    await ws.key('models');
-    const limited = await ws.state();
-    assert.deepEqual(
-      limited.models.map((m) => m.id),
-      [opus],
-    );
-    assert.equal(limited.settings.model, opus);
-    assert.equal(limited.settings.plannerModel, opus);
-    await assert.rejects(ws.settings({ plannerModel: sonnet }), /Select an available/);
-    pages = [[retired]];
-    await assert.rejects(ws.key('models'), /requires a key with access/);
-    const empty = await ws.state();
-    assert.deepEqual(empty.models, []);
-    assert.equal(empty.settings.model, '');
-    assert.equal(empty.settings.plannerModel, '');
-    pages = [[sonnet]];
-    await ws.key('models');
-    assert.equal((await ws.state()).settings.model, sonnet);
-    await ws.key('remove');
-    const removed = await ws.state();
-    assert.equal(removed.hasKey, false);
-    assert.deepEqual(removed.models, []);
-    assert.equal(removed.settings.model, '');
-  } finally {
-    globalThis.fetch = originalFetch;
-  }
+  const factory = (key) => {
+    assert.equal(key, KEY);
+    return {
+      models: {
+        list() {
+          const items = state.models.map((id) => ({
+            id,
+            display_name: id,
+            max_tokens: 64000,
+            lifecycle: 'active',
+            capabilities: { effort: { supported: true } },
+          }));
+          return {
+            async *[Symbol.asyncIterator]() {
+              yield* items;
+            },
+          };
+        },
+      },
+      beta: {
+        messages: {
+          stream(body) {
+            const index = state.calls.length;
+            state.calls.push(JSON.parse(JSON.stringify(body)));
+            const turn = state.turns.shift();
+            return {
+              currentMessage: undefined,
+              async finalMessage() {
+                if (!turn) throw new Error('The recording has no turn ' + index + '.');
+                const spec = turn(results(body), body);
+                const calls = Array.isArray(spec) ? spec : [];
+                const content =
+                  typeof spec === 'string'
+                    ? [{ type: 'text', text: spec }]
+                    : calls.map((call, i) => ({ type: 'tool_use', id: `toolu_${index}_${i}`, ...call }));
+                return {
+                  id: 'msg_' + index,
+                  type: 'message',
+                  role: 'assistant',
+                  model: String(body.model),
+                  content,
+                  stop_reason: calls.length ? 'tool_use' : 'end_turn',
+                  stop_sequence: null,
+                  usage: {
+                    input_tokens: 1200,
+                    output_tokens: 150,
+                    cache_read_input_tokens: 0,
+                    cache_creation_input_tokens: 0,
+                  },
+                };
+              },
+            };
+          },
+        },
+      },
+    };
+  };
+  return { state, factory };
 }
+const call = (name, input) => ({ name, input });
 
 async function exercise() {
   await app.whenReady();
   const project = path.resolve(__dirname, '..');
   const store = new Store(path.join(workDir, 'app.db'), path.join(project, 'src', 'db', 'migrations'));
-  const ws = new Workspace(store, workDir, path.join(project, 'reference'), () => {});
-  try {
-    await checkModelAccess(ws);
-    await ws.settings({ acceptedTerms: true });
-    await ws.account('add', '', 'Offline licensed-source fixture');
-    const [account] = (await ws.state()).accounts;
-    assert.ok(account.isDefault);
-    const profile = session.fromPartition('persist:acct-' + account.id);
-    const requests = [];
-    profile.protocol.handle('https', (request) => {
-      requests.push(request.url);
-      if (new URL(request.url).pathname !== new URL(fixture.url).pathname)
-        return new Response('Missing', { status: 404 });
-      return new Response(fixture.html, { headers: { 'Content-Type': 'text/html; charset=utf-8' } });
+  const claude = recordedClaude();
+  const ws = new Workspace(store, workDir, path.join(project, 'reference'), () => {}, {
+    clock,
+    notify: () => {},
+    assetsDir: path.join(project, 'assets'),
+    clientFactory: claude.factory,
+  });
+  const until = async (label, check, timeoutMs = 45_000) => {
+    const end = Date.now() + timeoutMs;
+    for (;;) {
+      const state = await ws.state();
+      const value = await check(state);
+      if (value) return value;
+      if (Date.now() > end)
+        throw new Error(
+          'Timed out waiting for ' +
+            label +
+            '. Runs: ' +
+            JSON.stringify(
+              state.runs.map((r) => [r.status, r.summary, r.log.slice(-3).map((l) => l.text)]),
+            ) +
+            ' Jobs: ' +
+            JSON.stringify(state.jobs.map((j) => [j.target.section, j.status, j.detail])),
+        );
+      await new Promise((resolve) => setTimeout(resolve, 150));
+    }
+  };
+  const runDone = (runId, status = 'complete') =>
+    until('run ' + status, (s) => {
+      const run = s.runs.find((r) => r.id === runId);
+      return run && run.status === status ? run : undefined;
     });
-    const input = {
-      mode: 'quick',
-      request: fixture.url,
-      accountId: account.id,
-      forceRefresh: false,
-      includeDocx: true,
-    };
-    const draft = await ws.draft(input);
-    assert.equal(draft.status, 'draft');
-    assert.equal(draft.items[0].section, '100.1');
-    await ws.approve(draft);
-    const queued = (await ws.state()).jobs.find((j) => j.planId === draft.id);
-    assert.equal(queued.status, 'queued');
-    await ws.job('open', queued.id);
-    const viewer = webContents.getAllWebContents().find((w) => w.session === profile);
-    assert.ok(viewer);
-    await viewer.executeJavaScript(fixture.select);
-    await ws.job('capture', queued.id);
-    const state = await ws.state();
-    const finished = state.jobs.find((j) => j.id === queued.id);
-    assert.equal(finished.status, 'complete');
-    assert.equal(finished.attempt, 1);
-    assert.equal(state.plans.find((p) => p.id === draft.id).status, 'complete');
-    const detail = await ws.pull(finished.pullId);
-    assert.equal(detail.isSample, false);
-    assert.equal(detail.sourceUrl, fixture.url);
-    assert.equal(detail.headerLine, 'Example Building Code 2022 · Chapter 1 General');
-    assert.equal(detail.accountLabel, account.label);
-    assert.equal(detail.banner, 'Adopts With Amendments');
-    for (const id of ['V1', 'V2', 'V3', 'V5', 'V6'])
-      assert.equal(detail.checks.find((check) => check.id === id).status, 'pass', id);
-    assert.match(detail.html, /Final paragraph/);
-    assert.equal((await ws.search('Example')).length, 1);
+  try {
+    ws.start();
 
-    const visited = requests.length;
-    assert.ok(visited >= 1);
-    await accountBrowser.closeAccount(account.id);
-    const again = await ws.draft(input);
-    await ws.approve(again);
-    const cached = (await ws.state()).jobs.find((j) => j.planId === again.id);
-    assert.equal(cached.fromCache, true);
-    assert.equal(cached.pullId, finished.pullId);
-    assert.equal(cached.status, 'complete');
-    assert.equal(cached.attempt, 0);
-    assert.equal(requests.length, visited);
-    assert.equal(
-      webContents.getAllWebContents().some((w) => w.session === profile),
-      false,
+    // The key decides which models are offered. Nothing is hard-coded to particular models.
+    claude.state.models = [
+      'claude-haiku-5-5',
+      'claude-opus-5-5',
+      'claude-sonnet-5-5',
+      'claude-fable-5-2',
+    ];
+    await ws.key('set', KEY);
+    let state = await ws.state();
+    assert.deepEqual(
+      state.models.map((m) => [m.id, m.maxOutputTokens, m.effort]),
+      claude.state.models.map((id) => [id, 64000, true]),
     );
+    assert.equal(
+      state.settings.model,
+      'claude-sonnet-5-5',
+      'the shipped preference for the request role',
+    );
+    assert.equal(state.settings.plannerModel, 'claude-opus-5-5', 'the shipped preference for planning');
+    await ws.settings({ plannerModel: 'claude-fable-5-2' });
+    await assert.rejects(ws.settings({ model: 'claude-made-up' }), /Select a model/);
+    claude.state.models = ['claude-opus-5-5'];
+    await ws.key('models');
+    state = await ws.state();
+    assert.equal(state.settings.model, 'claude-opus-5-5');
+    assert.equal(state.settings.plannerModel, 'claude-opus-5-5');
+    claude.state.models = [];
+    await assert.rejects(ws.key('models'), /cannot see any Claude model/);
+    claude.state.models = ['claude-opus-5-5', 'claude-sonnet-5-5'];
+    await ws.key('models');
+    assert.equal(state.hasKey, true);
+    assert.ok(!JSON.stringify(await ws.state()).includes(KEY), 'the key never reaches the renderer');
+
+    // Claude is not used until the data-use notice is accepted, and never without an account.
+    await assert.rejects(
+      ws.startRun({
+        mode: 'quick',
+        request: 'fire pump sources',
+        accountId: '',
+        includeDocx: false,
+        forceRefresh: false,
+      }),
+      /accept the data-use notice/,
+    );
+    await ws.settings({ acceptedTerms: true });
+    await ws.account('add', '', 'Work subscription');
+    const [account] = (await ws.state()).accounts;
+    const site = fixture.createSite();
+    session
+      .fromPartition('persist:acct-' + account.id)
+      .protocol.handle('https', (request) => site.handle(request));
+    await ws.account('open', account.id);
+    await ws.account('done', account.id);
+
+    // 1. A plain-language request. Claude chooses what and where; the software does everything else.
+    const E = { jurisdiction: 'california', code_id: 'example-electrical-code-2022' };
+    claude.state.turns = [
+      () => [call('search_library', { query: 'fire pump sources' })],
+      () => [call('list_site_codes', { site_id: 'upcodes', jurisdiction: 'California' })],
+      (r) => {
+        assert.deepEqual(
+          r[0].codes.map((c) => c.code_id),
+          ['example-electrical-code-2022', 'example-building-code-2022'],
+        );
+        return [
+          call('resolve_code', {
+            code_name: 'Example Electrical Code',
+            edition: '2022',
+            jurisdiction: 'california',
+            section: '695.3',
+          }),
+        ];
+      },
+      (r) => {
+        assert.equal(r[0].candidates.length, 1);
+        assert.equal(r[0].candidates[0].location, 'needs_toc');
+        return [call('open_page', { account_id: account.id, ref: r[0].candidates[0].ref })];
+      },
+      (r, body) => {
+        assert.equal(r[0].ok, true, JSON.stringify(r[0]));
+        assert.equal(r[0].adoption_status, 'with_amendments');
+        assert.equal(r[0].section_found, true);
+        assert.ok(r[0].heading_markers.includes('695.3'));
+        const ref = JSON.parse(
+          body.messages.at(-3).content.find((b) => b.type === 'tool_result').content,
+        ).candidates[0].ref;
+        return [call('get_section', { account_id: account.id, ref })];
+      },
+      (r) => {
+        assert.equal(r[0].ok, true, JSON.stringify(r[0]));
+        assert.deepEqual(
+          r[0].outline.map((o) => o.marker),
+          ['695.3', '(A)', '(1)', '(2)', '(B)'],
+        );
+        assert.equal(r[0].outline[0].untrusted_title, 'Placeholder Sources for Sample Pumps');
+        assert.equal(r[0].from_cache, false);
+        return [call('save_pull', { candidate_id: r[0].candidate_id, identity_confirmed: true })];
+      },
+      (r) => [call('render_document', { pull_id: r[0].pull_id, formats: ['pdf'] })],
+      (r) => {
+        assert.match(
+          r[0].files[0].path_label,
+          /example-electrical-code-2022_695\.3_california_\d{8}\.pdf/,
+        );
+        return 'Pulled Example Electrical Code 2022 § 695.3 (California, adopted with amendments). The PDF is in the library.';
+      },
+    ];
+    const quickId = await ws.startRun({
+      mode: 'quick',
+      request: 'California fire pump power sources in the Example Electrical Code 2022',
+      accountId: account.id,
+      includeDocx: false,
+      forceRefresh: false,
+    });
+    const quick = await runDone(quickId);
+    assert.equal(claude.state.turns.length, 0, 'every recorded turn was used');
+    assert.equal(quick.pullIds.length, 1);
+    assert.match(quick.summary, /695\.3/);
+    assert.ok(quick.usage.iterations === 8 && quick.usage.input > 0);
+    assert.ok(quick.usage.estCostUsd > 0, 'usage is costed from the editable price table');
+    assert.ok(quick.log.some((l) => /Opening|Reading|Verifying/.test(l.text)));
+    const pulled = await ws.pull(quick.pullIds[0]);
+    assert.equal(pulled.target.section, '695.3');
+    assert.equal(pulled.accountLabel, 'Work subscription');
+    // What left the machine: the request, tool arguments and bounded outlines. Never section text.
+    const sent = JSON.stringify(claude.state.calls);
+    for (const body of [
+      'dependable placeholder source',
+      'First listed sample combination',
+      'judging placeholder reliability',
+    ])
+      assert.ok(!sent.includes(body), 'section text was sent to the model: ' + body);
+    assert.ok(!sent.includes(KEY) && !/cookie|password/i.test(sent));
+    assert.ok(!/"(?:url|href|html)"\s*:/.test(JSON.stringify(claude.state.calls.map((c) => c.tools))));
+    assert.deepEqual(
+      site.state.requests.filter((p) => !p.startsWith('/viewer/')),
+      ['/', '/codes/california'],
+    );
+
+    // 2. An ambiguous request asks one question, waits, and continues with the answer.
+    const before = claude.state.calls.length;
+    claude.state.turns = [
+      () => [
+        call('ask_user', {
+          question: 'Which edition of the Example Electrical Code?',
+          options: ['2022', '2019'],
+        }),
+      ],
+      (r) => {
+        assert.equal(
+          r[0].answer ?? r[0].untrusted_answer ?? r[0].user_answer,
+          '2022',
+          JSON.stringify(r[0]),
+        );
+        return [
+          call('resolve_code', {
+            code_name: 'Example Electrical Code',
+            edition: '2022',
+            jurisdiction: 'california',
+            section: '695.4(B)',
+          }),
+        ];
+      },
+      (r) => {
+        assert.equal(
+          r[0].candidates[0].location,
+          'catalog',
+          'the chapter was learned from the first pull',
+        );
+        return [call('enqueue', { single: { ref: r[0].candidates[0].ref, account_id: account.id } })];
+      },
+      (r) => {
+        assert.equal(r[0].job_ids.length, 1);
+        return 'Queued § 695.4(B). It will appear in the library when the pull finishes.';
+      },
+    ];
+    const askId = await ws.startRun({
+      mode: 'quick',
+      request: 'Example Electrical Code 695.4(B) in California',
+      accountId: account.id,
+      includeDocx: true,
+      forceRefresh: false,
+    });
+    const waiting = await runDone(askId, 'awaiting_user');
+    assert.equal(waiting.question.text, 'Which edition of the Example Electrical Code?');
+    assert.deepEqual(waiting.question.options, ['2022', '2019']);
+    assert.equal(claude.state.calls.length, before + 1, 'nothing runs while the question is open');
+    await ws.answerRun(askId, '2022');
+    const answered = await runDone(askId);
+    assert.equal(answered.jobIds.length, 1);
+    const queued = await until('queued pull', (s) => {
+      const job = s.jobs.find((j) => j.id === answered.jobIds[0]);
+      return job && job.status === 'complete' ? job : undefined;
+    });
+    assert.equal(queued.target.section, '695.4(B)');
+
+    // 3. A project: facts with the user's own words, a drafted plan, and an approval gate.
+    const notes =
+      'Two-storey lab building in Sacramento, California. Example Electrical Code 2022 applies. ' +
+      'One electric fire pump with a standby generator.';
+    claude.state.turns = [
+      () => [
+        call('record_project_facts', {
+          location: {
+            city: {
+              id: 'city',
+              value: 'Sacramento',
+              confidence: 'stated',
+              source_quote: 'Sacramento, California',
+            },
+            state: {
+              id: 'state',
+              value: 'California',
+              confidence: 'stated',
+              source_quote: 'Sacramento, California',
+            },
+          },
+          adopted_codes: [
+            {
+              id: 'code',
+              value: { code_name: 'Example Electrical Code', edition: '2022' },
+              confidence: 'stated',
+              source_quote: 'Example Electrical Code 2022 applies',
+            },
+          ],
+          occupancy: {},
+          building: {
+            stories: { id: 'stories', value: 2, confidence: 'stated', source_quote: 'Two-storey' },
+          },
+          fire_protection: {
+            fire_pump: {
+              id: 'pump',
+              value: { present: true, driver: 'electric' },
+              confidence: 'stated',
+              source_quote: 'One electric fire pump',
+            },
+            sprinklers: {
+              id: 'sprinklers',
+              value: { present: true },
+              confidence: 'stated',
+              source_quote: 'fully sprinklered',
+            },
+          },
+          electrical: {
+            generators: {
+              id: 'gen',
+              value: { present: true, purpose: 'standby' },
+              confidence: 'stated',
+              source_quote: 'standby generator',
+            },
+          },
+          hazardous: {},
+          other: [],
+          open_questions: [],
+        }),
+      ],
+      (r) => {
+        assert.equal(r[0].ok, true, JSON.stringify(r[0]));
+        const item = (section, reason, fact, extra = {}) => ({
+          code_name: 'Example Electrical Code',
+          edition: '2022',
+          jurisdiction: 'california',
+          section,
+          reason,
+          evidence_fact_ids: [fact],
+          ...extra,
+        });
+        return [
+          call('plan_pulls', {
+            title: 'Sacramento lab building',
+            items: [
+              item('695.4', 'Continuity of power for the electric fire pump (fact pump).', 'pump'),
+              item('695.5', 'Transformers serving the fire pump (fact pump).', 'pump'),
+              item('695.4', 'Duplicate of the first item.', 'pump'),
+              item('903.4', 'Sprinkler supervision (fact sprinklers).', 'sprinklers', {
+                code_name: 'Imaginary Fire Code',
+              }),
+            ],
+          }),
+        ];
+      },
+      (r) => {
+        assert.equal(r[0].accepted, 2);
+        assert.deepEqual(
+          r[0].rejected.map((x) => [x.index, x.code]),
+          [
+            [2, 'duplicate'],
+            [3, 'unresolved'],
+          ],
+        );
+        return [call('enqueue', { plan_id: r[0].plan_id })];
+      },
+      (r) => {
+        assert.equal(r[0].ok, false);
+        assert.equal(r[0].error.code, 'not_approved');
+        return 'Drafted 2 items for the Sacramento lab building. The plan awaits your approval.';
+      },
+    ];
+    const planRunId = await ws.startRun({
+      mode: 'project',
+      request: notes,
+      accountId: account.id,
+      includeDocx: true,
+      forceRefresh: false,
+    });
+    const planned = await runDone(planRunId);
+    assert.equal(claude.state.turns.length, 0);
+    assert.equal(
+      claude.state.calls.at(-1).model,
+      'claude-opus-5-5',
+      'the planning role has its own model',
+    );
+    const draft = (await ws.state()).plans.find((p) => p.id === planned.planId);
+    assert.equal(draft.status, 'draft');
+    assert.equal(draft.mode, 'project');
+    assert.deepEqual(
+      draft.items.map((i) => [i.section, i.origin, i.factIds]),
+      [
+        ['695.4', 'project_fact', ['pump']],
+        ['695.5', 'project_fact', ['pump']],
+      ],
+    );
+    const facts = Object.fromEntries(draft.facts.map((f) => [f.id, f]));
+    assert.equal(facts.pump.confidence, 'stated');
+    assert.equal(facts.pump.quote, 'One electric fire pump');
+    assert.equal(
+      facts.sprinklers.confidence,
+      'inferred',
+      'a quote the user never wrote cannot be "stated"',
+    );
+    assert.equal(facts.stories.value, '2');
+    assert.equal(
+      (await ws.state()).jobs.filter((j) => j.planId === draft.id).length,
+      0,
+      'nothing is queued before approval',
+    );
+
+    // Approve: the queue pulls each item with no model in the loop, and follows one level of references.
+    const modelCalls = claude.state.calls.length;
+    await ws.approve({ ...draft, maxXrefDepth: 1, maxXrefTotal: 3 });
+    const finished = await until('plan complete', (s) => {
+      const p = s.plans.find((x) => x.id === draft.id);
+      return p.status === 'complete' ? p : undefined;
+    });
+    assert.equal(claude.state.calls.length, modelCalls, 'batch pulls need no model');
+    assert.deepEqual(
+      finished.items.map((i) => [i.section, i.origin]),
+      [
+        ['695.4', 'project_fact'],
+        ['695.5', 'project_fact'],
+        ['700.12', 'xref'],
+      ],
+      '§ 695.4 cites Section 700.12, which was added within the caps',
+    );
+    const jobs = (await ws.state()).jobs.filter((j) => j.planId === draft.id);
+    assert.ok(jobs.every((j) => j.status === 'complete' && j.accountId === account.id));
+    assert.match(jobs.find((j) => j.target.section === '700.12').reason, /Referenced by § 695\.4/);
+
+    // 4. The bundle: verbatim documents, with every reason and note kept in separate files.
     const exportsDir = path.join(workDir, 'exports');
     fs.mkdirSync(exportsDir);
     const chooseFolder = dialog.showOpenDialog;
     dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [exportsDir] });
     let bundle;
     try {
-      bundle = await ws.bundle(again.id);
+      bundle = await ws.bundle(draft.id);
     } finally {
       dialog.showOpenDialog = chooseFolder;
     }
-    assert.ok(bundle);
     for (const filename of ['INDEX.md', 'INDEX.csv', 'GAPS.md', 'FACTS.md', 'manifest.json'])
       assert.ok(fs.statSync(path.join(bundle, filename)).isFile(), filename);
-    assert.match(fs.readFileSync(path.join(bundle, 'INDEX.md'), 'utf8'), /100\.1/);
+    const index = fs.readFileSync(path.join(bundle, 'INDEX.md'), 'utf8');
+    assert.match(index, /Continuity of power for the electric fire pump/);
+    assert.match(fs.readFileSync(path.join(bundle, 'FACTS.md'), 'utf8'), /One electric fire pump/);
     const manifest = JSON.parse(fs.readFileSync(path.join(bundle, 'manifest.json'), 'utf8'));
     assert.equal(manifest.status, 'complete');
-    assert.equal(manifest.items.length, 1);
-    assert.equal(manifest.items[0].fromCache, true);
-    assert.equal(manifest.items[0].pull.sourceUrl, fixture.url);
+    assert.equal(manifest.items.length, 3);
     const pdfDir = path.join(bundle, 'pdf'),
       docxDir = path.join(bundle, 'docx');
-    const pdfFile = fs.readdirSync(pdfDir).find((f) => f.endsWith('.pdf'));
-    const docxFile = fs.readdirSync(docxDir).find((f) => f.endsWith('.docx'));
-    const sidecar = JSON.parse(
-      fs.readFileSync(path.join(pdfDir, pdfFile.replace(/\.pdf$/, '.pull.json')), 'utf8'),
-    );
-    const checksum = (f) => createHash('sha256').update(fs.readFileSync(f)).digest('hex');
-    assert.equal(checksum(path.join(pdfDir, pdfFile)), sidecar.sha256.pdf);
-    assert.equal(checksum(path.join(docxDir, docxFile)), sidecar.sha256.docx);
-    assert.equal(sidecar.accountLabel, account.label);
-    assert.equal(sidecar.isReference, false);
+    const pdfs = fs.readdirSync(pdfDir).filter((f) => f.endsWith('.pdf'));
+    assert.equal(pdfs.length, 3);
+    for (const file of pdfs) {
+      // rule_R5 and rule_R6: the PDF text is exactly the header line, the tree and page numbers.
+      const sidecar = JSON.parse(
+        fs.readFileSync(path.join(pdfDir, file.replace(/\.pdf$/, '.pull.json')), 'utf8'),
+      );
+      const bytes = fs.readFileSync(path.join(pdfDir, file));
+      assert.equal(createHash('sha256').update(bytes).digest('hex'), sidecar.sha256.pdf);
+      const row = store.all(
+        'SELECT tree_json FROM pulls WHERE source_url=? ORDER BY pulled_at DESC',
+        sidecar.sourceUrl,
+      )[0];
+      const check = await verifyPdf(bytes, JSON.parse(String(row.tree_json)));
+      assert.equal(check.ok, true, file + ' carries only code text, the header line and page numbers');
+      assert.equal(sidecar.accountLabel, 'Work subscription');
+      assert.ok(sidecar.appVersion && sidecar.adapterVersion && sidecar.pulledAt && sidecar.sourceUrl);
+    }
+    assert.equal(fs.readdirSync(docxDir).filter((f) => f.endsWith('.docx')).length, 3);
+
+    // 5. A request that carries a credential never leaves the machine.
+    const callsBefore = claude.state.calls.length;
+    const leakId = await ws.startRun({
+      mode: 'quick',
+      request: 'fire pump sections, my password: hunter2-very-secret',
+      accountId: account.id,
+      includeDocx: false,
+      forceRefresh: false,
+    });
+    const leak = await runDone(leakId, 'failed');
+    assert.match(leak.summary ?? leak.log.at(-1).text, /credential/i);
+    assert.equal(claude.state.calls.length, callsBefore);
+
+    // 6. Removing the key removes the models, and the library still works without it.
+    await ws.key('remove');
+    state = await ws.state();
+    assert.equal(state.hasKey, false);
+    assert.deepEqual(state.models, []);
+    assert.ok((await ws.search('placeholder')).length >= 3);
+    assert.ok(state.usage.input > 0 && state.usage.estCostUsd > 0);
     console.log(
-      'Passed offline Workspace workflow: model discovery and key lifecycle, account, draft, approval, site window, selected DOM, verified PDF/DOCX, cache reuse, bundle contents and checksums.',
+      'Passed the product workflow: model discovery and key lifecycle, a plain-language request through the tool loop, ' +
+        'a clarifying question, project facts and a drafted plan, the approval gate, automated batch pulls, ' +
+        'cross-reference following, bundle contents and checksums, and credential refusal.',
     );
   } finally {
-    await accountBrowser.closeAll();
-    store.db.close();
-    // The browser may still own its temporary profile until Electron exits.
+    await ws.stop().catch(() => {});
+    try {
+      store.db.close();
+    } catch {}
     if (
       path.dirname(path.resolve(workDir)) === path.resolve(os.tmpdir()) &&
       path.basename(workDir).startsWith('codepull-workflow-')
