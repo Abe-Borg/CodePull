@@ -52,12 +52,14 @@ It runs on Windows, macOS and Linux. Windows is the main target.
   notes, exceptions and tables are kept as printed, including any misspelling on the page.
 - **Keeps the page's formatting.** A defined term such as *public way* stays one italic run, plural
   included. Mixed fractions (1¹/₂), units (m², ft³) and marks (®, ™) keep their superscripts and
-  subscripts, in text and in tables, and characters such as ½ or m² stay as printed. An amended
-  heading, list number or titled paragraph keeps the italics the page gives it.
+  subscripts, in text and in tables, and characters such as ½ or m² stay as printed, without pushing
+  their line apart from the lines around it. An amended heading, list number or titled paragraph
+  keeps the italics the page gives it.
 - **Lays out pages the way a reader needs them.** A label such as "Exceptions:", a lead-in that ends
-  with a colon, or a table caption never ends a page alone; it moves with what follows. A table that
-  runs onto another page repeats its header rows. A table too wide for the page is set smaller until
-  it fits, or, below 70 %, on a landscape page of its own. Nothing is clipped.
+  with a colon, or a table caption never ends a page alone; it moves with what follows. A table no
+  taller than half a page is kept whole on one page; a longer one that runs onto another page repeats
+  its header rows. A table too wide for the page is set smaller until it fits (its cell padding with
+  it), or, below 70 %, on a landscape page of its own. Nothing is clipped.
 - **Checks its own work.** The app compares what it read with what the browser itself would select
   over the same range, then reads the finished PDF and Word file back and compares them with the
   source. A pull that fails a check is not saved. A pull with something to look at is marked
@@ -237,10 +239,10 @@ pulls are done, choose **Export bundle** and pick a folder. You get:
 | File | What it holds |
 |---|---|
 | `pdf/` and `docx/` | One document per section, with its `.pull.json` |
-| `INDEX.md`, `INDEX.csv` | Every section with its reason, status, pull date, account, source address, page count and PDF checksum. For a whole code, `INDEX.md` also lists every chapter in order as TEXT, RESERVED or GAP, with its pages and checksum |
+| `INDEX.md`, `INDEX.csv` | Every section with its reason, status, pull date, account, source address, page count and PDF checksum. For a whole code, `INDEX.md` also lists every chapter in order as TEXT, RESERVED or GAP, with its pages, check result, file and checksum, and the files are named in the contents' order (`01-…`, `02-…`) |
 | `GAPS.md` | What stopped, failed or was not pulled, chapters printed as reserved, what needs review, gaps inside pulls, sections reused from the library, and cross-references that were not followed, with the reason |
 | `FACTS.md` | The project facts, your notes as entered, and open questions |
-| `manifest.json` | The same record for software: limits, counts, checksums, where each section starts in the combined PDF, and for a whole code each chapter's status, source address, pull date, pages and checksum |
+| `manifest.json` | The same record for software: limits, counts, checksums, where each section starts in the combined PDF, and for a whole code each chapter's status, source address, pull date, adoption banner as printed, check result, gap count, pages and checksum |
 | `COMBINED-with-contents.pdf` | Every section document in one file, in plan order, after a contents page CodePull makes. Bookmarked by section |
 
 The combined PDF holds each section's verified pages unchanged, so each section keeps its own page

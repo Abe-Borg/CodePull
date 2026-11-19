@@ -150,8 +150,9 @@ until you choose **Approve & run**.
 Each chapter then runs through the queue like any pull, with the same pacing and stops. A chapter
 whose page turns out to print it as reserved finishes with no document and says so. A chapter that
 cannot be pulled stops with a reason, like any pull. When the jobs are done, **Export bundle**: its
-`INDEX.md` has a **Chapters** table listing every chapter as TEXT, RESERVED or GAP, with its page count
-and the PDF's checksum.
+`INDEX.md` has a **Chapters** table listing every chapter as TEXT, RESERVED or GAP, with its page count,
+what the checks found, its file and the PDF's checksum. The chapter files are numbered in the order the
+contents give (`01-…`, `02-…`), so a folder lists them in the code's order.
 
 To pull just one chapter or appendix, use **Enter exact section** with **Scope** set to *Chapter* and
 the chapter number (or the appendix letter) as the section.
