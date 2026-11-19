@@ -478,10 +478,23 @@ export class Workspace implements Omit<Bridge, 'subscribe'> {
     const models = this.store.models();
     for (const model of [values.model, values.plannerModel])
       if (model && !models.some((m) => m.id === model)) throw Error('Select a model your key can use.');
+    // The site asks automated tools to stay away. Automated access is the user's informed choice.
+    if (
+      values.automationMode === 'automated' &&
+      !(values.automationAcknowledged ?? this.store.settings().automationAcknowledged)
+    )
+      throw Error(
+        'Automated access needs your acknowledgment first. Read the note under Automated in Settings and tick it.',
+      );
     this.store.set('preferences', mergeSettings(this.store.settings(), values));
     this.log('app', 'settings.saved', { keys: Object.keys(values) });
     // Turning automation off is a stop, not a wind-down: the pull in flight returns to the queue.
-    if (values.automationMode === 'assistive' || values.acceptedTerms === false) this.haltWorkers();
+    if (
+      values.automationMode === 'assistive' ||
+      values.acceptedTerms === false ||
+      values.automationAcknowledged === false
+    )
+      this.haltWorkers();
     if (values.showBrowser !== undefined) this.unwatched.clear();
     this.scheduler.wake();
     this.changed();
@@ -936,6 +949,15 @@ export class Workspace implements Omit<Bridge, 'subscribe'> {
         }
       });
       if (this.store.job(j.id).status === 'cancelled') return;
+      // A page the user opened teaches the catalog what that chapter prints, exactly as a page the
+      // queue opened would. The next request for a section on it leads straight there.
+      this.pulls.learn(
+        SITE,
+        this.adapter,
+        this.driver.currentUrl(a.id),
+        capture,
+        capture.tree.meta.chapterLabel,
+      );
       this.store.moveJob(j.id, 'extracting', 'checking', 'Verifying the source, PDF and Word document.');
       this.changed();
       // The page may print no separate heading for a deep subsection; the enclosing unit is what was read.

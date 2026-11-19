@@ -28,6 +28,14 @@ Adoptions change. Treat these as places to look first, never as facts.
 - Amended text is printed in italics with a bracketed agency tag inline, such as `[OSHPD 1, 2 & 4]`. A tag may be misspelled on the page. The software keeps it exactly as printed.
 - An article may carry an "Adopting Agency" table that lists which agency adopted or amended which sections. It is kept apart from the code text and is not part of a pull unless the user asks for it.
 
+## Automated access
+
+- The site's robots.txt asks automated agents not to access it. The app therefore starts in assisted
+  mode, where no tool opens a page: a browsing tool answers that the user must act. When that happens,
+  resolve what you can from the library and the saved catalog, queue the pull with enqueue, and tell
+  the user it is waiting for them to capture it. Do not look for another way to reach the page.
+- Browsing tools work only when the user has chosen automated access knowing the site's position.
+
 ## Other things to know
 
 - Section text may carry extract locators such as `[20:9.2.3.4]`. They point into another standard (here NFPA 20). They are listed for the reader and are not pull targets.

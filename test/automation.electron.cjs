@@ -105,6 +105,11 @@ async function exercise() {
   try {
     ws.start();
     await ws.settings({ acceptedTerms: true });
+    // Nothing is opened automatically until the user chooses that, knowing the site's position.
+    assert.equal((await ws.state()).settings.automationMode, 'assistive');
+    await assert.rejects(ws.settings({ automationMode: 'automated' }), /needs your acknowledgment/);
+    assert.equal((await ws.state()).settings.automationMode, 'assistive');
+    await ws.settings({ automationAcknowledged: true, automationMode: 'automated' });
     assert.equal((await ws.state()).settings.automationMode, 'automated');
     await ws.account('add', '', 'Account A');
     await ws.account('add', '', 'Account B');

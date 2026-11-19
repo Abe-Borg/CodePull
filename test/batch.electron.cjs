@@ -85,7 +85,11 @@ async function exercise() {
   const done = (state) => state.jobs.filter((j) => j.status === 'complete').length;
   try {
     open();
-    await ws.settings({ acceptedTerms: true });
+    await ws.settings({
+      acceptedTerms: true,
+      automationAcknowledged: true,
+      automationMode: 'automated',
+    });
     await ws.account('add', '', 'Batch account');
     await ws.account('add', '', 'Idle account');
     const [A, B] = (await ws.state()).accounts;

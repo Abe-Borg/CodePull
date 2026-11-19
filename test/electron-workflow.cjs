@@ -201,7 +201,11 @@ async function exercise() {
       }),
       /accept the data-use notice/,
     );
-    await ws.settings({ acceptedTerms: true });
+    await ws.settings({
+      acceptedTerms: true,
+      automationAcknowledged: true,
+      automationMode: 'automated',
+    });
     await ws.account('add', '', 'Work subscription');
     const [account] = (await ws.state()).accounts;
     const site = fixture.createSite();

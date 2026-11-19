@@ -184,6 +184,11 @@ export interface Settings {
   keepVersions: number;
   acceptedTerms: boolean;
   automationMode: AutomationMode;
+  /**
+   * The user read that the site asks automated tools not to access it, and chose automated access
+   * with that knowledge. Automated mode is unavailable without it.
+   */
+  automationAcknowledged: boolean;
   textSharing: TextSharing;
   pacing: Pacing;
   budgets: Budgets;

@@ -23,6 +23,7 @@ interface Form {
   plannerModel: string;
   textSharing: TextSharing;
   automationMode: AutomationMode;
+  automationAcknowledged: boolean;
   acceptedTerms: boolean;
   showBrowser: boolean;
   includeAdoptionTable: boolean;
@@ -42,6 +43,7 @@ const toForm = (s: Settings): Form => ({
   plannerModel: s.plannerModel,
   textSharing: s.textSharing,
   automationMode: s.automationMode,
+  automationAcknowledged: s.automationAcknowledged,
   acceptedTerms: s.acceptedTerms,
   showBrowser: s.showBrowser,
   includeAdoptionTable: s.includeAdoptionTable,
@@ -270,6 +272,8 @@ export function SettingsPage() {
     ) as unknown as Budgets;
     const stalenessDays = read('stalenessDays', form.stalenessDays, libraryLimits.stalenessDays);
     const keepVersions = read('keepVersions', form.keepVersions, libraryLimits.keepVersions);
+    if (form.automationMode === 'automated' && !form.automationAcknowledged)
+      problems.automationAcknowledged = 'Tick this to use automated access, or choose Assisted.';
     setErrors(problems);
     if (Object.keys(problems).length) {
       requestAnimationFrame(() =>
@@ -283,6 +287,7 @@ export function SettingsPage() {
         plannerModel: form.plannerModel,
         textSharing: form.textSharing,
         automationMode: form.automationMode,
+        automationAcknowledged: form.automationAcknowledged,
         acceptedTerms: form.acceptedTerms,
         showBrowser: form.showBrowser,
         includeAdoptionTable: form.includeAdoptionTable,
@@ -320,7 +325,9 @@ export function SettingsPage() {
   });
   const limitNote = (limit: Limit, unit: string) =>
     `${range(limit)} ${unit} · default ${limit.initial.toLocaleString()}`;
-  const problemCount = Object.keys(errors).length;
+  // The acknowledgment is a choice, not a number out of range: it is reported in its own words.
+  const { automationAcknowledged: needsAcknowledgment, ...numberErrors } = errors;
+  const problemCount = Object.keys(numberErrors).length;
   return (
     <>
       <PageTitle
@@ -495,6 +502,16 @@ export function SettingsPage() {
               <legend>How CodePull reads UpCodes</legend>
               <Choice
                 name="automationMode"
+                value="assistive"
+                current={form.automationMode}
+                title="Assisted"
+                change={(automationMode) => set({ automationMode })}
+              >
+                CodePull opens nothing by itself. You open each page in the account window. CodePull
+                reads the section from the page you opened, checks it and saves it.
+              </Choice>
+              <Choice
+                name="automationMode"
                 value="automated"
                 current={form.automationMode}
                 title="Automated"
@@ -504,17 +521,34 @@ export function SettingsPage() {
                 it and saves it. It keeps to the pacing below and stops whenever the site asks for
                 sign-in, a human check or a subscription.
               </Choice>
-              <Choice
-                name="automationMode"
-                value="assistive"
-                current={form.automationMode}
-                title="Assisted"
-                change={(automationMode) => set({ automationMode })}
-              >
-                CodePull opens nothing by itself. You open each page in the account window and highlight
-                the section. CodePull checks what you selected and saves it.
-              </Choice>
             </fieldset>
+            {form.automationMode === 'automated' && (
+              <div className="notice-text notice-caution" role="note">
+                <strong>UpCodes asks automated tools not to access its site.</strong> Its robots.txt
+                turns away every automated agent except a few named crawlers (read on 19 November 2026).
+                Automated access may be against your subscription terms and could put your account at
+                risk. Turn it on only if UpCodes has told you it is acceptable for your account, or you
+                accept that risk.
+                <label className="checkline">
+                  <input
+                    type="checkbox"
+                    name="automationAcknowledged"
+                    checked={form.automationAcknowledged}
+                    aria-invalid={errors.automationAcknowledged ? true : undefined}
+                    onChange={(e) =>
+                      setNumber('automationAcknowledged', { automationAcknowledged: e.target.checked })
+                    }
+                  />
+                  I have read this. I have UpCodes’ permission for automated access, or I accept the
+                  risk.
+                </label>
+                {errors.automationAcknowledged && (
+                  <span className="field-error" role="alert">
+                    {errors.automationAcknowledged}
+                  </span>
+                )}
+              </div>
+            )}
             <div className="notice-text">
               <strong>Source-access notice.</strong> Use your own subscription and follow the source’s
               terms. CodePull works only inside your signed-in session. It never buys, starts a trial or
@@ -637,9 +671,11 @@ export function SettingsPage() {
             {problemCount
               ? (problemCount === 1 ? '1 value is' : problemCount + ' values are') +
                 ' outside the limits. Nothing was saved.'
-              : dirty
-                ? 'You have unsaved changes.'
-                : 'Everything is saved.'}
+              : needsAcknowledgment
+                ? 'Automated access needs your acknowledgment. Nothing was saved.'
+                : dirty
+                  ? 'You have unsaved changes.'
+                  : 'Everything is saved.'}
           </span>
           <div className="actions">
             {dirty && (

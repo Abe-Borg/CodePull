@@ -2,23 +2,30 @@
 
 CodePull is a desktop app that pulls building-code sections from your own UpCodes subscription and
 files them as PDF and Word documents. You ask for a section by number, by pasting its page address, or
-in plain words. The app finds the page, reads the section exactly as printed, checks its own work and
-saves it with its source address and the date it was pulled.
+in plain words. The app reads the section exactly as printed, checks its own work and saves it with
+its source address and the date it was pulled.
 
 It can also read a description of a project, propose the sections that project needs, and pull the
 ones you approve into one bundle.
+
+It has two ways of working. In **assisted** mode, where it starts, you open each page and the app
+reads the section from it. In **automated** mode the app finds and opens the pages itself, at the
+pace of a person.
 
 It runs on Windows, macOS and Linux. Windows is the main target.
 
 > **Before you rely on it**
 >
+> - **UpCodes asks automated tools not to access its site.** Its robots.txt turns away every
+>   automated agent except a few named crawlers. That is why the app starts in assisted mode.
+>   Automated mode is built and tested, but you turn it on yourself, in Settings, knowing the site's
+>   position. [UpCodes: access and terms](docs/compliance/upcodes.md) has the details and a note you
+>   can send to ask for permission.
+> - **The site's terms have not been reviewed for your use.** That decision is yours.
 > - **It has not been run against the live site yet.** Everything is proven against a synthetic site
 >   that reproduces the page structures. Half an hour with
->   [the live-validation checklist](docs/live-validation.md) on your own machine closes that gap.
-> - **The site's terms have not been reviewed for automated access.** That decision is yours.
->   [UpCodes: access and terms](docs/compliance/upcodes.md) describes exactly what the app does so you
->   can make it. If the answer is no, switch to **Assisted** in Settings: you navigate, the app only
->   reads.
+>   [the live-validation checklist](docs/live-validation.md), in assisted mode on your own machine,
+>   closes that gap.
 
 ## Contents
 
@@ -30,7 +37,7 @@ It runs on Windows, macOS and Linux. Windows is the main target.
 - [Plan a project](#plan-a-project)
 - [The pull queue](#the-pull-queue)
 - [The library](#the-library)
-- [Automated and assisted access](#automated-and-assisted-access)
+- [Assisted and automated access](#assisted-and-automated-access)
 - [What Claude sees, and what it costs](#what-claude-sees-and-what-it-costs)
 - [Settings](#settings)
 - [Where your data is](#where-your-data-is)
@@ -53,8 +60,9 @@ It runs on Windows, macOS and Linux. Windows is the main target.
 - **Keeps documents clean.** A PDF or Word file holds the code text, one header line (code, chapter,
   article) and page numbers. The reason for the pull, its date, source address and account are kept in
   the app and in a small `.pull.json` file written beside every export.
-- **Works at the pace of a person.** One page at a time per account, at least 12 seconds apart, with
-  hourly and daily ceilings. Sections on a chapter page that is already open cost no extra page load.
+- **Works at the pace of a person, when it works by itself.** In automated mode: one page at a time
+  per account, at least 12 seconds apart, with hourly and daily ceilings. Sections on a chapter page
+  that is already open cost no extra page load.
 - **Understands plain requests.** With an Anthropic API key, you can ask for "fire pump power sources
   in the California Electrical Code 2022". Claude works out the code, edition and section. The app
   does the reading.
@@ -110,8 +118,10 @@ Handbook*, so you can see a pull, its checks and its exports without touching an
 The **New request** screen shows a short checklist. Do the three steps once.
 
 1. **Source-access notice.** Choose **Review notice**. In **Settings → Source access**, read the
-   notice, tick **I have read this notice, and I may access and export the material I pull**, choose
-   **Automated** or **Assisted**, and choose **Save settings**. Nothing touches the site before this.
+   notice, tick **I have read this notice, and I may access and export the material I pull**, and
+   choose **Save settings**. Nothing touches the site before this. **Assisted** is already selected.
+   Leave it there unless you have decided to use automated access; see
+   [Assisted and automated access](#assisted-and-automated-access).
 2. **UpCodes account.** Choose **Add account**, give it a name such as "Work subscription", then
    **Open sign-in window**. Sign in to UpCodes as you normally do. The window's toolbar says when the
    app can see you are signed in. Choose **Done**.
@@ -136,12 +146,19 @@ On **New request**, choose **Quick pull**. There are three ways to say what you 
 
 Then pick the **Source account**, choose **PDF** or **PDF and Word document**, and choose **Start**.
 
-The request shows its progress in plain lines: checking the library, opening the page, reading the
-section, checking the documents. Page loads are paced, so a pull that needs a new page can take half a
-minute. If Claude needs to know something that changes which page is pulled, such as the edition, it
-asks one question with buttons to answer.
+What happens next depends on the access mode.
 
-When it finishes, choose **Open pull** to see the section, its checks and its exports.
+- **Assisted (the default).** The pull is queued and waits for you. Open **Pull queue**, choose
+  **Open source page**, go to the chapter that prints the section, and choose **Capture selection**.
+  You do not have to highlight anything: the app finds the requested section on the page you opened.
+- **Automated.** The request shows its progress in plain lines: checking the library, opening the
+  page, reading the section, checking the documents. Page loads are paced, so a pull that needs a new
+  page can take half a minute.
+
+If Claude needs to know something that changes which page is pulled, such as the edition, it asks one
+question with buttons to answer.
+
+When the pull is done, choose **Open pull** to see the section, its checks and its exports.
 
 **Options**
 
@@ -187,7 +204,8 @@ pulls are done, choose **Export bundle** and pick a folder. You get:
 
 ## The pull queue
 
-Approved pulls run from **Pull queue**. Each account works through its own pulls, one at a time.
+Approved pulls go to **Pull queue**. In assisted mode each one waits for you to capture it. In
+automated mode each account works through its own pulls, one at a time.
 
 | State | Meaning |
 |---|---|
@@ -210,7 +228,7 @@ back to waiting and loses nothing. **Resume** carries on.
 | Subscription needed | The account cannot view that page | Check the subscription. The app will not buy anything |
 | Human check | The site asked for verification | Open the account window, complete it yourself, then **Resume**. Every account waits until you do |
 | Asked to slow down | The site sent a rate-limit response | Wait a while, then **Resume**. Every account waits until you do |
-| Section not found | The section is not printed on the pages the app opened | Check the number, or start a new request with the page address. With an API key, Claude is asked once to find the page before this is shown |
+| Section not found | The section is not printed on the pages the app opened | Check the number, or start a new request with the page address. In automated mode with an API key, Claude is asked once to find the page before this is shown |
 | Page not recognised | The page did not look the way the reader expects | **Capture by hand**, or export diagnostics (see below) |
 | Check failed | The documents did not match the source | **Retry**. If it repeats, compare the page yourself |
 | Network problem | No connection, or a server fault, after three tries | Check the connection, then **Retry** |
@@ -251,32 +269,48 @@ only some parts (with your reason, which is recorded), or remove it.
 account. It contains no code text. **Prune history** drops old versions beyond the number you keep.
 Removed pulls go to a trash you empty yourself.
 
-## Automated and assisted access
+## Assisted and automated access
 
-Choose one in **Settings → Source access**. You can switch at any time. Switching to Assisted stops
-the queue at once.
+Choose one in **Settings → Source access**. You can switch at any time.
 
-**Automated** is the default. The queue opens pages in your own signed-in session, at the paced rate,
-and pulls what you approved. If you tick **Show the account window while CodePull is pulling**, you can
-watch.
+### Assisted, the default
 
-**Assisted** opens nothing by itself.
+The app opens nothing by itself.
 
-1. Queue the pull as usual. It waits.
-2. In **Pull queue**, choose **Capture by hand**, then **Open source page**. The account window opens.
-3. Go to the section. Either highlight it from its heading to its last line, or just leave the page
-   open on the right chapter.
+1. Make the request as usual. It waits in **Pull queue**.
+2. Choose **Open source page**. The account window opens, on the section's chapter if the app already
+   knows it.
+3. Go to the section. Either leave the page that prints it open, or highlight the section from its
+   heading to its last line.
 4. Choose **Capture selection**. The app reads what you highlighted, or the requested section from the
-   open page, runs the same checks and saves it.
+   open page, runs the same checks as an automatic pull, and saves it.
 
-For model text in assisted mode, highlight the adoption banner on the page and choose **Use selected
-banner** in the account window's toolbar first.
+For model text, highlight the adoption banner on the page and choose **Use selected banner** in the
+account window's toolbar first.
+
+### Automated
+
+The queue opens pages in your own signed-in session, at the paced rate, and pulls what you approved.
+
+UpCodes asks automated tools not to access its site: its robots.txt turns away every automated agent
+except a few named crawlers. Automated access may be against your subscription terms and could put
+your account at risk. So the app will not save **Automated** until you tick the acknowledgment shown
+beside it. Turn it on only if UpCodes has told you it is acceptable for your account, or you accept
+that risk. [UpCodes: access and terms](docs/compliance/upcodes.md) has a note you can send them.
+
+Switching back to Assisted stops the queue at once. The pull that was running returns to waiting.
+
+If you tick **Show the account window while CodePull is pulling**, you can watch. The window is for
+watching: its address bar is inactive while the app is working.
 
 ## What Claude sees, and what it costs
 
 Claude is used for three things: turning a plain request into a code, edition and section; reading
-project notes and drafting a plan; and, when a section cannot be found, one bounded search for its
-page. Pulling by section number or page address never uses it.
+project notes and drafting a plan; and, in automated mode, one bounded search for a page when a
+section cannot be found. Pulling by section number or page address never uses it.
+
+In assisted mode Claude opens no pages either. It works from what the app already knows and queues
+the pull for you to capture.
 
 | Sent to Anthropic | When |
 |---|---|
@@ -315,7 +349,7 @@ The top bar shows tokens and an estimated cost for the month. The estimate comes
 
 ### Source access
 
-- **Automated** or **Assisted**.
+- **Assisted** (the default) or **Automated**. Automated needs the acknowledgment shown beside it.
 - The source-access notice and its checkbox.
 - **Show the account window while CodePull is pulling**.
 - **Capture the adopting-agency table and print it in documents, when a section has one.** Off by

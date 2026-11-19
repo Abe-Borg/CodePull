@@ -86,7 +86,10 @@ plan; cannot pull), `fallback_nav` (find one page the catalog could not place; c
 
 ## The queue
 
-`src/queue/scheduler.ts` runs approved jobs when automated mode is on. A job belongs to one account
+`src/queue/scheduler.ts` runs approved jobs when automated mode is on. The app starts in assisted
+mode, where the queue opens nothing and each pull waits for the user to capture it; automated mode is
+turned on in Settings with an acknowledgment (see [decision 6](adr/0006-access-modes.md)). A job
+belongs to one account
 for its whole life. There is no code path that moves work to another account; only the user can do
 that, one job at a time, and it is logged.
 

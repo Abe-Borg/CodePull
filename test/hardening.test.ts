@@ -51,6 +51,12 @@ test('rule_R9: plural and verb forms of purchase routes are refused too', () => 
     '/cart',
     '/buy',
     '/orders/new',
+    // Routes the site itself lists in its robots.txt.
+    '/billing',
+    '/payment',
+    '/sign-up',
+    '/account-creation-confirmation',
+    '/get-copilot',
   ])
     assert.equal(permittedNavigation(site + route), false, route);
 });

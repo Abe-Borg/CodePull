@@ -560,7 +560,32 @@ async function exercise() {
         note: t.text(input.closest('label').querySelector('small')),
       }));
 
+      // Assisted is where the app starts. Automated access is offered with the site's position
+      // stated, and cannot be saved without the acknowledgment.
+      const mode = (name) =>
+        t.find('label.choice', (el) => t.text(el).startsWith(name)).querySelector('input');
+      if (!mode('Assisted').checked || mode('Automated').checked)
+        throw Error('Assisted access is not the starting choice.');
+      if (t.has('UpCodes asks automated tools not to access its site.'))
+        throw Error('The caution shows before automated access is chosen.');
+      mode('Automated').click();
+      await t.waitFor('the caution', () =>
+        t.has('UpCodes asks automated tools not to access its site.'),
+      );
       document.querySelector('input[name="acceptedTerms"]').click();
+      await t.click('Save settings');
+      await t.waitFor('the refusal', () =>
+        t.has('Automated access needs your acknowledgment. Nothing was saved.'),
+      );
+      t.expect('Tick this to use automated access, or choose Assisted.');
+      if (t.has('Notice accepted')) throw Error('Settings were saved without the acknowledgment.');
+      const refusedMode = await window.codepull.settings({ automationMode: 'automated' }).then(
+        () => 'accepted',
+        (e) => e.message,
+      );
+      if (!/needs your acknowledgment/.test(refusedMode))
+        throw Error('The main process answered: ' + refusedMode);
+      document.querySelector('input[name="automationAcknowledged"]').click();
       await t.click('Save settings');
       await t.waitFor('the saved settings', () => t.has('Settings saved.') && t.has('Notice accepted'));
       t.expect([
@@ -608,6 +633,8 @@ async function exercise() {
       }
     assert.equal(store.settings().pacing.minDelaySec, 12, 'the refused value was not saved');
     assert.equal(store.settings().acceptedTerms, true);
+    assert.equal(store.settings().automationMode, 'automated');
+    assert.equal(store.settings().automationAcknowledged, true);
 
     // 3. An account: added, signed in by hand in its own window, confirmed with Done.
     await ui(async () => {

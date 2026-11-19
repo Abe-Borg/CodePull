@@ -142,7 +142,8 @@ export class PullService {
     const at = this.deps.pacing.nextAllowedAt(accountId);
     if (at - this.now() > DEFER_AFTER_MS) throw new DeferError(at);
   }
-  private learn(
+  /** Remember which sections a chapter page prints, so the next request goes straight to it. */
+  learn(
     siteId: string,
     adapter: SiteAdapter,
     pageUrl: string,

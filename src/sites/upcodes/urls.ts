@@ -22,7 +22,7 @@ export const loginAllowedHosts = [
  * verb forms are listed so that `/payments` is caught as surely as `/payment`.
  */
 export const forbidden =
-  /(?:^|[^a-z0-9])(?:check[-_ ]?outs?|purchas(?:e|es|ed|ing)|subscri(?:be|bes|bed|bing|ption|ptions)|upgrad(?:e|es|ed|ing)|billing|pricing|prices?|plans?|sign[-_ ]?ups?|register|registration|(?:free[-_ ]?)?trials?|payments?|pay|buy|cart|orders?)(?:$|[^a-z0-9])/i;
+  /(?:^|[^a-z0-9])(?:check[-_ ]?outs?|purchas(?:e|es|ed|ing)|subscri(?:be|bes|bed|bing|ption|ptions)|upgrad(?:e|es|ed|ing)|billing|pricing|prices?|plans?|sign[-_ ]?ups?|register|registration|(?:free[-_ ]?)?trials?|payments?|pay|buy|cart|orders?|account[-_ ]?creation(?:[-_ ]?confirmation)?|get[-_ ]?copilot)(?:$|[^a-z0-9])/i;
 /** A code, or one chapter of it. The words in these paths are code titles, not site routes. */
 const viewerPath = /^\/viewer\/[\w-]+\/[\w-]+(?:\/chapter\/[\w.-]+\/[\w%-]+)?\/?$/i;
 /** A jurisdiction's list of codes. */

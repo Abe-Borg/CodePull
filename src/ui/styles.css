@@ -1695,6 +1695,21 @@ progress::-webkit-progress-value {
   line-height: 1.55;
   color: #3d4c42;
 }
+.notice-caution {
+  border-left-color: #d9a441;
+  background: #fff8e8;
+  padding: 10px 12px;
+  border-radius: 0 6px 6px 0;
+  color: #4a3b12;
+}
+.notice-caution .checkline {
+  margin-top: 8px;
+  font-weight: 600;
+}
+.notice-caution .field-error {
+  display: block;
+  margin-top: 4px;
+}
 .usage {
   display: grid;
   gap: 3px;

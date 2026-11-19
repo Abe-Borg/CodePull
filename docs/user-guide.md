@@ -7,9 +7,10 @@ reference tables.
 
 Two things are yours to settle first.
 
-1. **The site's terms.** Read [UpCodes: access and terms](compliance/upcodes.md). If you are not sure
-   automated access is acceptable for your use, choose **Assisted** in Settings. The app then opens
-   nothing by itself.
+1. **How the app may access the site.** UpCodes asks automated tools not to access its site, so the
+   app starts in **Assisted** mode: you open each page and the app reads it. Automated mode exists,
+   and you can turn it on, but read [UpCodes: access and terms](compliance/upcodes.md) first. This
+   guide describes assisted mode wherever the two differ, and says what changes in automated mode.
 2. **A first check against the live site.** This version was proven against a synthetic site, not the
    real one. Run through [Validating against the live site](live-validation.md) with a section you
    know well before you trust a pull.
@@ -37,7 +38,8 @@ holds every account.
 
 Open **Settings → Source access**.
 
-- Choose **Automated** or **Assisted**. You can change this at any time.
+- **Assisted** is selected. Leave it unless you have decided to use automated access (see
+  [Automated mode](#automated-mode) below).
 - Read the notice, then tick **I have read this notice, and I may access and export the material I
   pull**.
 - Choose **Save settings**.
@@ -103,11 +105,15 @@ Claude works out the code, the edition and the section, and checks the page's ti
 banner before anything is pulled. If something that matters is unclear, such as which edition, it asks
 one question. Choose an answer and **Send answer**.
 
-### While it runs
+### After you choose Start
 
-The request shows what is happening, one line at a time, and how many steps and tokens it has used.
-**Stop** ends it. A pull that needs a new page waits for the pacing, so allow up to half a minute per
-page.
+In assisted mode the pull is queued and waits for you. Go to **Pull queue** and capture it: see
+[Capturing a pull](#capturing-a-pull-assisted-mode). A plain-language request first shows Claude
+working out the code and section, then queues the pull the same way.
+
+In automated mode the request shows what is happening, one line at a time, and how many steps and
+tokens it has used. **Stop** ends it. A pull that needs a new page waits for the pacing, so allow up
+to half a minute per page.
 
 When it finishes you get a summary: what was pulled, from which code, edition and jurisdiction, when,
 and anything that was blocked. **Open pull** shows the section. **Edit and start again** puts the
@@ -223,6 +229,9 @@ how many page loads the rest will take and about how long that is at your pacing
 run** to send the ticked sections to the queue. Nothing is pulled before that. **Save draft** keeps
 the plan for later.
 
+In assisted mode you then capture each section from the queue. Sections printed on the same chapter
+page can be captured one after another without leaving the page.
+
 Sections already in the library are reused, unless you tick **Pull again even if it is already in the
 library**. The plan shows its progress, and **Open queue** takes you to its pulls.
 
@@ -247,7 +256,9 @@ folder. Read `GAPS.md` first. It lists, in this order:
 
 **Pull queue** lists every pull, newest first, with filters for state, account and plan.
 
-Each account works through its own pulls one at a time. Two accounts can work at once by default.
+In assisted mode every pull waits here for you to capture it. In automated mode each account works
+through its own pulls one at a time, and two accounts can work at once by default. The pacing panel
+and the stops below belong to automated mode.
 
 **Pacing** shows, for each account, the page loads this hour and today against the limits. When an
 account reaches a limit, its pulls wait until the limit allows another page. A section on a chapter
@@ -304,15 +315,16 @@ at the top stays until you choose **Resume**.
 | **Clear browser data** | Signs this account out and clears its cookies and cache |
 | **Remove** | Deletes the account and its browser data. Its pulls stay in the library. Cancel or finish its waiting pulls first |
 
-## Assisted mode
+## Capturing a pull (assisted mode)
 
-In assisted mode the queue opens nothing. You do the navigating.
+In assisted mode, where the app starts, the queue opens nothing. You do the navigating.
 
-1. Make the request as usual. Its pull appears in **Pull queue** as *Waiting*.
-2. Choose **Capture by hand**, then **Open source page**. The account window opens, on the section's
-   chapter if the app knows it.
-3. Find the section. You can highlight it, from the first character of its heading to the end of its
-   last line, or simply leave the right chapter page open.
+1. Make the request as usual. Its pull appears in **Pull queue** as *Waiting*, with three numbered
+   steps under it.
+2. Choose **Open source page**. The account window opens, on the section's chapter if the app knows
+   it.
+3. Find the section. You can simply leave the page that prints it open, or highlight it from the
+   first character of its heading to the end of its last line.
 4. Back in CodePull, choose **Capture selection**.
 
 The app reads what you highlighted. With nothing highlighted, it finds the requested section on the
@@ -321,6 +333,26 @@ pull says so and nothing is saved.
 
 For a model-text request, first highlight the adoption banner on the page and choose **Use selected
 banner** in the account window's toolbar, so the banner on record is one you pointed at.
+
+## Automated mode
+
+In automated mode the app opens the pages itself: it finds the chapter, waits its turn in the pacing,
+reads the section, checks it and saves it, with no capture step.
+
+UpCodes asks automated tools not to access its site. Its robots.txt turns away every automated agent
+except a few named crawlers. Using automated mode may be against your subscription terms and could
+put your account at risk. Turn it on only if UpCodes has told you it is acceptable for your account,
+or you have decided to accept that risk. [UpCodes: access and terms](compliance/upcodes.md) has a
+note you can send them.
+
+To turn it on, open **Settings → Source access**, choose **Automated**, read the note that appears,
+tick **I have read this. I have UpCodes’ permission for automated access, or I accept the risk**, and
+choose **Save settings**. The app will not save Automated without that tick.
+
+To turn it off, choose **Assisted** and save. The queue stops at once, and the pull that was running
+goes back to waiting.
+
+In automated mode you can still capture any waiting pull by hand: choose **Capture by hand** on it.
 
 ## Good habits
 

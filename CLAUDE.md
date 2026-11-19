@@ -46,6 +46,18 @@ These are tested by name (`rule_R…` in `test/`). A change that weakens one is 
     load, for the queue and for Claude alike (`pacedDriver` in `src/browser/driver.ts`). While the user
     has an account's window open, no app code touches that account's page (`PullService.guarded`).
 
+## Do not load the live site from an agent session
+
+The site's robots.txt disallows every automated agent that is not a named search crawler, and lists
+Claude Code by name (read 19 November 2026; see `docs/compliance/upcodes.md`). Do not fetch, curl,
+browse or script up.codes from a session like this one, even if the network allows it. Page structure
+is learned from the owner's own session through the app's text-free page outline, then reproduced
+with invented words in `test/fixtures/site.cjs`.
+
+For the same reason the app starts in assisted mode. Automated mode needs the user's acknowledgment
+(`automationAcknowledged`), and a stored "automated" without it is read as assisted. Do not change
+that default.
+
 ## This repository is public
 
 Never commit licensed code text. `/reference/*` is ignored except the invented sample. Test pages in
@@ -71,7 +83,8 @@ original plan and any signed-in notes stay out of the repository (see `.gitignor
 
 ## Not validated yet
 
-Nothing here has been run against the live site. `docs/live-validation.md` is the checklist, and
+Nothing here has been run against the live site. `docs/live-validation.md` is the checklist (for a
+person, in assisted mode), and
 `docs/compliance/upcodes.md` records what the owner still has to decide about the site's terms. Do
 not describe live behaviour as confirmed until someone has checked it.
 
