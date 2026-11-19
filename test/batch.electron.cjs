@@ -128,6 +128,35 @@ async function exercise() {
     await ws.approve((await ws.state()).plans.find((p) => p.id === planId));
     assert.equal((await ws.state()).jobs.filter((j) => j.planId === planId).length, 20);
 
+    // Pause, and the switch to assisted mode, stop work at once. The pull in flight returns to the
+    // queue, and nothing loads or completes while stopped.
+    const stopsAtOnce = async (label, stop, resume) => {
+      await stop();
+      const held = await until(label, (s) => (s.automation.activeWorkers === 0 ? s : undefined));
+      assert.ok(
+        held.jobs.every((j) => !['searching', 'extracting', 'checking'].includes(j.status)),
+        label + ': a job was left mid-run',
+      );
+      const completed = done(held),
+        loaded = loads.length;
+      await new Promise((resolve) => setTimeout(resolve, 400));
+      assert.equal(done(await ws.state()), completed, label + ': a pull completed while stopped');
+      assert.equal(loads.length, loaded, label + ': a page loaded while stopped');
+      assert.ok(completed < 20, label + ': the batch should still be in progress');
+      await resume();
+    };
+    await until('a first pull', (s) => done(s) >= 1);
+    await stopsAtOnce(
+      'pause',
+      () => ws.pause(true),
+      () => ws.pause(false),
+    );
+    await stopsAtOnce(
+      'assisted mode',
+      () => ws.settings({ automationMode: 'assistive' }),
+      () => ws.settings({ automationMode: 'automated' }),
+    );
+
     // First interruption: close the app once a few pulls are in.
     await until('the first pulls', (s) => done(s) >= 4);
     await close();
@@ -220,7 +249,8 @@ async function exercise() {
     );
     console.log(
       `Passed the batch run: 20 sections on one account in ${viewer.length} paced page loads, ` +
-        'closed twice mid-run, every job finished once, nothing half-saved, bundle delivered.',
+        'paused and switched to assisted mode mid-run, closed twice mid-run, every job finished once, ' +
+        'nothing half-saved, bundle delivered.',
     );
   } finally {
     await ws?.stop().catch(() => {});

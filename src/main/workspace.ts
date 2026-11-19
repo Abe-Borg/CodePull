@@ -94,6 +94,8 @@ export class Workspace implements Omit<Bridge, 'subscribe'> {
   /** Accounts whose window the user opened. The queue leaves them alone until Done. */
   private browsing = new Set<string>();
   private watching = new Set<string>();
+  /** Accounts whose watch window the user hid. It stays hidden until the option is set again. */
+  private unwatched = new Set<string>();
   private timer?: NodeJS.Timeout;
   private lastHealthCheck = 0;
   constructor(
@@ -141,8 +143,17 @@ export class Workspace implements Omit<Bridge, 'subscribe'> {
       now: () => clock.now(),
       started: (accountId) => {
         // Only on request: the user asked to watch pulls as they happen.
-        if (store.settings().showBrowser)
-          void this.driver.show(accountId, label(accountId), undefined, false).catch(() => {});
+        if (!store.settings().showBrowser || this.unwatched.has(accountId)) return;
+        if (this.driver.isWindowVisible(accountId)) return;
+        void this.driver
+          .show(accountId, label(accountId), undefined, false)
+          .then(() =>
+            this.driver.announce(
+              accountId,
+              'CodePull is pulling with this account. You can watch. Choose Done to hide this window.',
+            ),
+          )
+          .catch(() => {});
       },
       findPage: (job, signal) => this.findPage(job, signal),
     });
@@ -172,8 +183,13 @@ export class Workspace implements Omit<Bridge, 'subscribe'> {
       models: () => store.models(),
     });
     this.driver.on({
-      done: (accountId) => void this.accountDone(accountId).catch(() => {}),
+      done: (accountId) => {
+        if (this.scheduler.isWorking(accountId) && !this.browsing.has(accountId))
+          this.unwatched.add(accountId);
+        void this.accountDone(accountId).catch(() => {});
+      },
       changed,
+      controlled: (accountId) => this.scheduler.isWorking(accountId) && !this.browsing.has(accountId),
     });
   }
   /** Begin background work: recover interrupted state and start the queue. */
@@ -448,8 +464,15 @@ export class Workspace implements Omit<Bridge, 'subscribe'> {
       if (model && !models.some((m) => m.id === model)) throw Error('Select a model your key can use.');
     this.store.set('preferences', mergeSettings(this.store.settings(), values));
     this.log('app', 'settings.saved', { keys: Object.keys(values) });
+    // Turning automation off is a stop, not a wind-down: the pull in flight returns to the queue.
+    if (values.automationMode === 'assistive' || values.acceptedTerms === false) this.haltWorkers();
+    if (values.showBrowser !== undefined) this.unwatched.clear();
     this.scheduler.wake();
     this.changed();
+  }
+  /** Stop every pull in flight. Each returns to the queue for the same account. */
+  private haltWorkers() {
+    for (const a of this.store.accounts()) this.scheduler.interrupt(a.id);
   }
   private requireSiteNotice() {
     if (!this.store.settings().acceptedTerms)
@@ -668,6 +691,7 @@ export class Workspace implements Omit<Bridge, 'subscribe'> {
     this.store.set('paused', z.boolean().parse(paused));
     // Resuming is the user's acknowledgement of a challenge or rate limit.
     if (!paused) this.scheduler.setSitePaused(false);
+    else this.haltWorkers();
     this.scheduler.wake();
     this.changed();
   }

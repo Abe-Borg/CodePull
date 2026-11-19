@@ -67,6 +67,8 @@ export interface DriverEvents {
   done(accountId: string): void;
   /** A window was shown or hidden. */
   changed(): void;
+  /** True while the queue is driving this account and the user has not taken its window. */
+  controlled(accountId: string): boolean;
 }
 
 /**
@@ -76,7 +78,7 @@ export interface DriverEvents {
 export class ElectronViewDriver {
   private views = new Map<string, AccountView>();
   private configured = new WeakMap<Electron.Session, { accountId: string }>();
-  private events: DriverEvents = { done() {}, changed() {} };
+  private events: DriverEvents = { done() {}, changed() {}, controlled: () => false };
   constructor(private siteFor: (accountId: string) => SitePolicy) {}
   on(events: Partial<DriverEvents>) {
     this.events = { ...this.events, ...events };
@@ -241,11 +243,17 @@ export class ElectronViewDriver {
       e.preventDefault();
       const u = new URL(value);
       if (u.origin !== 'https://controls.invalid') return;
+      if (u.pathname === '/return') return this.hide(accountId, true);
+      // While the queue is pulling with this account the window is for watching.
+      if (this.events.controlled(accountId))
+        return void this.setToolbar(
+          a,
+          'CodePull is pulling with this account. To browse, pause the queue or open this account from Accounts.',
+        );
       const history = wc.navigationHistory;
       if (u.pathname === '/back' && history.canGoBack()) history.goBack();
       if (u.pathname === '/forward' && history.canGoForward()) history.goForward();
       if (u.pathname === '/banner') this.identifyBanner(a);
-      if (u.pathname === '/return') this.hide(accountId, true);
       if (u.pathname === '/go') {
         const url = u.searchParams.get('address') ?? '';
         if (site.permittedNavigation(url, true))
