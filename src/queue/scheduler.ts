@@ -107,7 +107,6 @@ export class Scheduler {
   private enabled() {
     return (
       !this.stopped &&
-      this.deps.settings().automationMode === 'automated' &&
       this.deps.settings().acceptedTerms &&
       !this.deps.store.get('paused', false) &&
       !this.sitePaused

@@ -203,8 +203,6 @@ async function exercise() {
     );
     await ws.settings({
       acceptedTerms: true,
-      automationAcknowledged: true,
-      automationMode: 'automated',
     });
     await ws.account('add', '', 'Work subscription');
     const [account] = (await ws.state()).accounts;

@@ -172,11 +172,6 @@ export function createAgentServices(deps: AgentServiceDeps) {
         'needs_user',
         'The user has not accepted the source-access notice in Settings.',
       );
-    if (s.automationMode !== 'automated')
-      throw new ServiceError(
-        'needs_user',
-        'Assisted mode is on: CodePull does not browse by itself. Queue the pull and the user will capture it by hand.',
-      );
     // A stop on the site holds for every account and for Claude as much as for the queue.
     const why = deps.halted();
     if (why) throw new ServiceError('needs_user', why);

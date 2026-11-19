@@ -154,7 +154,6 @@ export const upcodes: SiteAdapter = Object.freeze({
   displayName: NAME,
   version: ADAPTER_VERSION,
   enabled: true,
-  supportedModes: Object.freeze(['automated', 'assistive'] as const),
   allowedHosts,
   loginAllowedHosts,
   forbiddenUrlPatterns: Object.freeze([forbidden]),

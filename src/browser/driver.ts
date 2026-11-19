@@ -358,7 +358,7 @@ export class ElectronViewDriver {
     return !!a && this.visible(a);
   }
   /**
-   * Show the account's window for the user: sign-in, assisted browsing, or watching a pull.
+   * Show the account's window for the user: sign-in, capture by hand, or watching a pull.
    * With `navigate` false nothing is loaded: a watch window shows whatever app code loads next.
    */
   async show(

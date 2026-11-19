@@ -250,7 +250,6 @@ export function PlanReview({ initial, back }: { initial: Plan; back: () => void 
   const toBrowse = included.length - fromLibrary;
   const pace = state.settings.pacing;
   const perLoad = pace.minDelaySec + pace.jitterSec / 2;
-  const automated = state.automation.mode === 'automated';
   const done = progress(jobs);
   const uncertain = plan.facts.filter((f) => f.confidence !== 'stated').length;
   const factLabels = new Map(plan.facts.map((f) => [f.id, f.label]));
@@ -787,15 +786,12 @@ export function PlanReview({ initial, back }: { initial: Plan; back: () => void 
                   <br />
                   {!toBrowse
                     ? 'Nothing needs a page load.'
-                    : automated
-                      ? `${plural(toBrowse, 'section')} will be read from UpCodes: about ${duration(toBrowse * perLoad)} at your pacing, one page load about every ${Math.round(perLoad)} seconds.`
-                      : `You capture ${plural(toBrowse, 'section')} by hand in the pull queue.`}
+                    : `${plural(toBrowse, 'section')} will be read from UpCodes: about ${duration(toBrowse * perLoad)} at your pacing, one page load about every ${Math.round(perLoad)} seconds.`}
                   {project && (
                     <>
                       <br />
                       {follows
-                        ? `Cross-references can add up to ${total} more` +
-                          (automated ? `, about ${duration(total * perLoad)} more at most.` : '.')
+                        ? `Cross-references can add up to ${total} more, about ${duration(total * perLoad)} more at most.`
                         : 'Only the selected sections are pulled.'}
                     </>
                   )}
@@ -845,11 +841,7 @@ export function PlanReview({ initial, back }: { initial: Plan; back: () => void 
                   onClick={() =>
                     void run('Approving plan…', async () => {
                       await window.codepull.approve(effective());
-                      notify(
-                        automated
-                          ? 'Plan approved. Its pulls are running in the queue.'
-                          : 'Plan approved. Capture each section in the queue.',
-                      );
+                      notify('Plan approved. Its pulls are running in the queue.');
                       navigate('Pull queue');
                     })
                   }

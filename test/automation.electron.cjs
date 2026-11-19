@@ -104,13 +104,9 @@ async function exercise() {
   };
   try {
     ws.start();
+    // Nothing touches the site before the source-access notice is accepted.
+    assert.equal((await ws.state()).settings.acceptedTerms, false);
     await ws.settings({ acceptedTerms: true });
-    // Nothing is opened automatically until the user chooses that, knowing the site's position.
-    assert.equal((await ws.state()).settings.automationMode, 'assistive');
-    await assert.rejects(ws.settings({ automationMode: 'automated' }), /needs your acknowledgment/);
-    assert.equal((await ws.state()).settings.automationMode, 'assistive');
-    await ws.settings({ automationAcknowledged: true, automationMode: 'automated' });
-    assert.equal((await ws.state()).settings.automationMode, 'automated');
     await ws.account('add', '', 'Account A');
     await ws.account('add', '', 'Account B');
     const [A, B] = (await ws.state()).accounts;
@@ -573,8 +569,9 @@ async function exercise() {
     assert.ok(outline.includes('"heading":true'));
     for (const word of ['placeholder', 'Sample', 'sample']) assert.ok(!outline.includes(word), word);
 
-    // 12. Assisted mode: nothing navigates by itself. The user selects, the same checks apply.
-    await ws.settings({ automationMode: 'assistive' });
+    // 12. Capture by hand, the recovery for a pull that could not be read. With the queue paused
+    // nothing navigates by itself; the user selects, and the same checks apply.
+    await ws.pause(true);
     const loadsBefore = a.state.requests.length;
     const byHand = await quick(A.id, target(E, '700.12'), {
       forceRefresh: true,
@@ -631,7 +628,7 @@ async function exercise() {
     assert.equal(jobFor(await ws.state(), wrongPage).blockedReason, 'user_action_required');
     await ws.job('cancel', misplaced.id);
     await ws.account('done', A.id);
-    await ws.settings({ automationMode: 'automated' });
+    await ws.pause(false);
 
     // 13. A capture interrupted by a crash returns to the queue for the same account.
     const interrupted = await quick(A.id, target(E, '700.16'), { forceRefresh: true });
@@ -659,7 +656,7 @@ async function exercise() {
         'reuse of a loaded chapter at the page-load limit, a stop that only Resume clears, a human check served as "denied", ' +
         'a server fault retried, an account stopped after three unreadable pulls, a watch window that loads nothing, ' +
         'network retry, not-found stop, manual reassignment, ' +
-        'forbidden addresses, text-free diagnostics, assisted capture and crash recovery.',
+        'forbidden addresses, text-free diagnostics, capture by hand and crash recovery.',
     );
   } finally {
     await ws.stop().catch(() => {});

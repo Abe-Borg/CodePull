@@ -190,11 +190,10 @@ app
         listSiteAdapters().map((a) => a.id),
         ['upcodes'],
       );
-      assert.deepEqual(adapter.supportedModes, ['automated', 'assistive']);
       assert.throws(() => getSiteAdapter('unknown'), /enabled/);
       await reader(win);
 
-      // A highlighted range read the assisted way.
+      // A highlighted range, as a user captures by hand.
       await win.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(fixture.html));
       await win.webContents.executeJavaScript(fixture.select);
       const selected = await win.webContents.executeJavaScriptInIsolatedWorld(1007, [
@@ -409,7 +408,7 @@ app
       await driver.closeAccount('fixture-b', true);
       await driver.closeAccount('catalog', true);
       console.log(
-        'Passed the page reader (kept, set-aside and gap content, run-in headings, subsections, articles), assisted selection, ' +
+        'Passed the page reader (kept, set-aside and gap content, run-in headings, subsections, articles), a highlighted selection, ' +
           'CSS-counter list markers, session and block detection, guarded navigation, two-account isolation, and catalog reading.',
       );
       app.exit(0);

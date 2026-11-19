@@ -1000,7 +1000,7 @@ export function readLocated(kit: DomKit, spec: LocateSpec, edition: string): Dom
   };
 }
 
-/** Assisted capture: read exactly what the user highlighted. */
+/** Capture by hand: read exactly what the user highlighted. */
 export function readSelection(
   kit: DomKit,
   edition: string,

@@ -3,8 +3,6 @@ import type { CrossReference } from '../document/references';
 import type { OutlineEntry } from '../extract/page';
 import type { BlockReason, TextBasis } from '../shared/bridge';
 
-export type AccessMode = 'assistive' | 'automated';
-
 export interface CaptureTarget {
   jurisdiction: string;
   codeId: string;
@@ -53,7 +51,7 @@ export class BlockedError extends Error {
     this.name = 'BlockedError';
   }
 }
-/** Assisted capture found nothing highlighted. The caller may read the section from the open page instead. */
+/** Capture by hand found nothing highlighted. The caller may read the section from the open page instead. */
 export class NoSelection extends BlockedError {
   constructor(message: string) {
     super('user_action_required', message);
@@ -199,7 +197,6 @@ export interface SiteAdapter {
   readonly version: string;
   /** Release switch. A disabled adapter is never offered or driven. */
   readonly enabled: boolean;
-  readonly supportedModes: readonly AccessMode[];
   readonly allowedHosts: readonly string[];
   /** Extra hosts allowed only while the user is signing in by hand. */
   readonly loginAllowedHosts: readonly string[];
@@ -236,7 +233,7 @@ export interface SiteAdapter {
   extractPageMeta(ctx: PageCtx, opened: OpenedPage, edition: string): Promise<PageMeta>;
   /** DOM to verified-ready tree. Throws SectionNotFound when the heading is not on the page. */
   extractSection(ctx: PageCtx, opened: OpenedPage, target: CaptureTarget): Promise<SourceCapture>;
-  /** Assisted mode: read what the user highlighted in the visible account window. */
+  /** Capture by hand: read what the user highlighted in the visible account window. */
   captureSelection(
     ctx: PageCtx,
     target: CaptureTarget,

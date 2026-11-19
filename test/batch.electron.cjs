@@ -87,8 +87,6 @@ async function exercise() {
     open();
     await ws.settings({
       acceptedTerms: true,
-      automationAcknowledged: true,
-      automationMode: 'automated',
     });
     await ws.account('add', '', 'Batch account');
     await ws.account('add', '', 'Idle account');
@@ -132,7 +130,7 @@ async function exercise() {
     await ws.approve((await ws.state()).plans.find((p) => p.id === planId));
     assert.equal((await ws.state()).jobs.filter((j) => j.planId === planId).length, 20);
 
-    // Pause, and the switch to assisted mode, stop work at once. The pull in flight returns to the
+    // Pause, and withdrawing the source-access notice, stop work at once. The pull in flight returns to the
     // queue, and nothing loads or completes while stopped.
     const stopsAtOnce = async (label, stop, resume) => {
       await stop();
@@ -156,9 +154,9 @@ async function exercise() {
       () => ws.pause(false),
     );
     await stopsAtOnce(
-      'assisted mode',
-      () => ws.settings({ automationMode: 'assistive' }),
-      () => ws.settings({ automationMode: 'automated' }),
+      'notice withdrawn',
+      () => ws.settings({ acceptedTerms: false }),
+      () => ws.settings({ acceptedTerms: true }),
     );
 
     // First interruption: close the app once a few pulls are in.
@@ -253,7 +251,7 @@ async function exercise() {
     );
     console.log(
       `Passed the batch run: 20 sections on one account in ${viewer.length} paced page loads, ` +
-        'paused and switched to assisted mode mid-run, closed twice mid-run, every job finished once, ' +
+        'paused and the notice withdrawn mid-run, closed twice mid-run, every job finished once, ' +
         'nothing half-saved, bundle delivered.',
     );
   } finally {

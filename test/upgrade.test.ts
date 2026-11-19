@@ -75,8 +75,7 @@ test('a workspace made by 0.1.3 opens with its accounts, plans, queue, library a
   assert.equal(settings.acceptedTerms, true);
   assert.equal(settings.stalenessDays, 90);
   assert.equal(settings.autoRefreshStale, true);
-  assert.equal(settings.automationMode, 'assistive');
-  assert.equal(settings.automationAcknowledged, false);
+  assert.equal(settings.visualFallback, false);
   assert.equal(db.get('paused', false), true, 'a paused queue stays paused');
 });
 

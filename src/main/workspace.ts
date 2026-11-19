@@ -424,7 +424,6 @@ export class Workspace implements Omit<Bridge, 'subscribe'> {
       sampleAvailable: true,
       runs: this.store.runs.list(12).map((r) => this.runView(r)),
       automation: {
-        mode: settings.automationMode,
         sitePaused: this.scheduler.sitePaused,
         activeWorkers: this.scheduler.activeWorkers(),
         adapterVersion: this.adapter.version,
@@ -478,23 +477,10 @@ export class Workspace implements Omit<Bridge, 'subscribe'> {
     const models = this.store.models();
     for (const model of [values.model, values.plannerModel])
       if (model && !models.some((m) => m.id === model)) throw Error('Select a model your key can use.');
-    // The site asks automated tools to stay away. Automated access is the user's informed choice.
-    if (
-      values.automationMode === 'automated' &&
-      !(values.automationAcknowledged ?? this.store.settings().automationAcknowledged)
-    )
-      throw Error(
-        'Automated access needs your acknowledgment first. Read the note under Automated in Settings and tick it.',
-      );
     this.store.set('preferences', mergeSettings(this.store.settings(), values));
     this.log('app', 'settings.saved', { keys: Object.keys(values) });
-    // Turning automation off is a stop, not a wind-down: the pull in flight returns to the queue.
-    if (
-      values.automationMode === 'assistive' ||
-      values.acceptedTerms === false ||
-      values.automationAcknowledged === false
-    )
-      this.haltWorkers();
+    // Withdrawing the notice is a stop, not a wind-down: the pull in flight returns to the queue.
+    if (values.acceptedTerms === false) this.haltWorkers();
     if (values.showBrowser !== undefined) this.unwatched.clear();
     this.scheduler.wake();
     this.changed();
@@ -510,8 +496,6 @@ export class Workspace implements Omit<Bridge, 'subscribe'> {
   private halted(): string | undefined {
     const s = this.store.settings();
     if (!s.acceptedTerms) return 'Review and accept the source-access notice in Settings first.';
-    if (s.automationMode !== 'automated')
-      return 'Assisted mode is on: CodePull does not open pages by itself.';
     if (this.scheduler.sitePaused)
       return 'Pulling is paused for every account: the site asked for a human check or asked CodePull to slow down. The user must resume it.';
     if (this.store.get('paused', false)) return 'Pulling is paused. The user must resume the queue.';
@@ -644,9 +628,7 @@ export class Workspace implements Omit<Bridge, 'subscribe'> {
             at,
             text: cached.length
               ? 'Already in the library. No page was loaded.'
-              : this.store.settings().automationMode === 'automated'
-                ? 'Queued. The pull runs at a human pace.'
-                : 'Queued for capture by hand in the pull queue.',
+              : 'Queued. The pull runs at a human pace.',
           },
         ],
         summary: cached.length

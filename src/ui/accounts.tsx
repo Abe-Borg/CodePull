@@ -62,10 +62,6 @@ export function AccountsPage() {
             <h2>
               UpCodes <span className="count">{state.accounts.length}</span>
             </h2>
-            <Badge
-              value={state.automation.mode === 'automated' ? 'Automated access' : 'Assisted access'}
-              tone="plain"
-            />
           </div>
           {!state.accounts.length ? (
             <Empty icon={UsersRound} title="No account yet">

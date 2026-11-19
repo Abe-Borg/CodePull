@@ -1,6 +1,5 @@
 /** View-model contract between the trusted main process and the sandboxed renderer. No secrets cross it. */
 
-export type AutomationMode = 'automated' | 'assistive';
 export type TextSharing = 'none' | 'outline' | 'excerpts';
 export type TextBasis = 'jurisdiction_adopted' | 'model_via_unamended_page';
 export type ScopeKind = 'section' | 'subsection' | 'article' | 'chapter' | 'custom';
@@ -182,14 +181,17 @@ export interface Settings {
   autoRefreshStale: boolean;
   /** Superseded revisions kept per exact key. */
   keepVersions: number;
-  acceptedTerms: boolean;
-  automationMode: AutomationMode;
   /**
-   * The user read that the site asks automated tools not to access it, and chose automated access
-   * with that knowledge. Automated mode is unavailable without it.
+   * The user accepted the source-access notice, which also states the site's own position on
+   * automated access. Nothing touches the site before this.
    */
-  automationAcknowledged: boolean;
+  acceptedTerms: boolean;
   textSharing: TextSharing;
+  /**
+   * Let Claude look at screenshots of a page when the reader cannot find a section or its chapter.
+   * Screenshots show code text, so this is off until the user turns it on.
+   */
+  visualFallback: boolean;
   pacing: Pacing;
   budgets: Budgets;
   /** Show the account's browser window while the queue is pulling. */
@@ -253,7 +255,6 @@ export interface State {
   sampleAvailable: boolean;
   runs: AgentRun[];
   automation: {
-    mode: AutomationMode;
     /** Set after a challenge or rate limit until the user resumes the queue. */
     sitePaused: boolean;
     activeWorkers: number;

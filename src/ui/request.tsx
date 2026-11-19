@@ -110,11 +110,9 @@ export function TargetFields({
   const account = state.accounts.find((a) => a.id === accountId);
   const cannotRead = !state.settings.acceptedTerms
     ? 'Accept the source-access notice in Settings to read the list from UpCodes.'
-    : state.automation.mode !== 'automated'
-      ? 'With assisted access CodePull opens no pages, so type the short name from the page address.'
-      : !account || ['needs_login', 'expired', 'blocked'].includes(account.status)
-        ? 'Choose a signed-in account to read the list from UpCodes.'
-        : '';
+    : !account || ['needs_login', 'expired', 'blocked'].includes(account.status)
+      ? 'Choose a signed-in account to read the list from UpCodes.'
+      : '';
   function readFromSite() {
     setReading(true);
     setProblem('');
@@ -328,11 +326,8 @@ export function SetupChecklist({ compact = false }: { compact?: boolean }) {
       id: 'notice',
       done: state.settings.acceptedTerms,
       title: 'Source-access notice',
-      status: state.settings.acceptedTerms
-        ? 'Accepted · ' +
-          (state.settings.automationMode === 'automated' ? 'automated access' : 'assisted access')
-        : 'Not reviewed yet',
-      detail: 'Confirm you may access and export the material, and choose automated or assisted access.',
+      status: state.settings.acceptedTerms ? 'Accepted' : 'Not reviewed yet',
+      detail: 'Confirm you may access and export the material you pull.',
       action: 'Review notice',
       page: 'Settings',
     },
@@ -727,18 +722,11 @@ export function RequestPage() {
           <section className="panel">
             <div className="panel-body stack-small">
               <h2 className="small-heading">How pulls run</h2>
-              {state.automation.mode === 'automated' ? (
-                <p className="hint">
-                  Automated access. CodePull opens each page in your own UpCodes session, about one page
-                  every {Math.round(pace.minDelaySec + pace.jitterSec / 2)} seconds, and stops as soon as
-                  the site asks for anything.
-                </p>
-              ) : (
-                <p className="hint">
-                  Assisted access. You open each page and highlight the section in the account window.
-                  CodePull checks what you selected and saves it.
-                </p>
-              )}
+              <p className="hint">
+                CodePull opens each page in your own UpCodes session, about one page every{' '}
+                {Math.round(pace.minDelaySec + pace.jitterSec / 2)} seconds, and stops as soon as the
+                site asks for anything. You can leave it running.
+              </p>
               <p className="hint">
                 CodePull never buys, starts a trial or signs up for anything, and never switches a pull
                 to another account by itself.

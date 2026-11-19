@@ -634,32 +634,23 @@ async function exercise() {
         note: t.text(input.closest('label').querySelector('small')),
       }));
 
-      // Assisted is where the app starts. Automated access is offered with the site's position
-      // stated, and cannot be saved without the acknowledgment.
-      const mode = (name) =>
-        t.find('label.choice', (el) => t.text(el).startsWith(name)).querySelector('input');
-      if (!mode('Assisted').checked || mode('Automated').checked)
-        throw Error('Assisted access is not the starting choice.');
-      if (t.has('UpCodes asks automated tools not to access its site.'))
-        throw Error('The caution shows before automated access is chosen.');
-      mode('Automated').click();
-      await t.waitFor('the caution', () =>
-        t.has('UpCodes asks automated tools not to access its site.'),
-      );
-      document.querySelector('input[name="acceptedTerms"]').click();
-      await t.click('Save settings');
-      await t.waitFor('the refusal', () =>
-        t.has('Automated access needs your acknowledgment. Nothing was saved.'),
-      );
-      t.expect('Tick this to use automated access, or choose Assisted.');
-      if (t.has('Notice accepted')) throw Error('Settings were saved without the acknowledgment.');
+      // There is one way of working. The notice states the site's own position on automated
+      // access, and the screenshot fallback is off until the user turns it on.
+      if (t.find('label.choice', (el) => /^(Assisted|Automated)/.test(t.text(el))))
+        throw Error('An access-mode choice is still offered.');
+      t.expect([
+        'CodePull opens each page for you in your own signed-in session',
+        'robots.txt asks automated tools not to access its site',
+        'Let Claude look at the page when CodePull cannot find a section on it',
+      ]);
+      if (document.querySelector('input[name="visualFallback"]').checked)
+        throw Error('The screenshot fallback starts on.');
       const refusedMode = await window.codepull.settings({ automationMode: 'automated' }).then(
         () => 'accepted',
         (e) => e.message,
       );
-      if (!/needs your acknowledgment/.test(refusedMode))
-        throw Error('The main process answered: ' + refusedMode);
-      document.querySelector('input[name="automationAcknowledged"]').click();
+      if (refusedMode === 'accepted') throw Error('The main process took an access-mode setting.');
+      document.querySelector('input[name="acceptedTerms"]').click();
       await t.click('Save settings');
       await t.waitFor('the saved settings', () => t.has('Settings saved.') && t.has('Notice accepted'));
       t.expect([
@@ -707,8 +698,7 @@ async function exercise() {
       }
     assert.equal(store.settings().pacing.minDelaySec, 12, 'the refused value was not saved');
     assert.equal(store.settings().acceptedTerms, true);
-    assert.equal(store.settings().automationMode, 'automated');
-    assert.equal(store.settings().automationAcknowledged, true);
+    assert.equal(store.settings().visualFallback, false);
 
     // 3. An account: added, signed in by hand in its own window, confirmed with Done.
     await ui(async () => {
@@ -748,7 +738,7 @@ async function exercise() {
         const items = t.all('[aria-label="Setup checklist"] li');
         return items.length === 3 && items.every((li) => li.dataset.done === 'true') && items;
       });
-      t.expect(['Key saved', 'Accepted · automated access', '1 signed in'], steps[0].closest('section'));
+      t.expect(['Key saved', 'Accepted', '1 signed in'], steps[0].closest('section'));
       t.expect('Work subscription', t.find('.topbar .account-indicator'));
     });
 
@@ -1542,19 +1532,16 @@ async function exercise() {
     }, job.id);
     clock.hold = false;
 
-    // 10. Assisted access: nothing is opened by the app; the user opens, highlights and captures.
+    // 10. Capture by hand, the recovery for a pull CodePull could not read. With the queue paused
+    // nothing is opened by the app; the user opens the page, highlights and captures.
     await ui(async () => {
       const t = window.t;
-      await t.go('Settings');
-      t.find('label.choice', (el) => t.text(el).startsWith('Assisted'))
-        .querySelector('input')
-        .click();
-      await t.waitFor('the unsaved change', () => t.has('You have unsaved changes.'));
-      await t.click('Save settings');
-      await t.waitFor('the saved mode', () => t.has('Settings saved.') && t.has('Everything is saved.'));
+      await t.go('Pull queue');
+      await t.click('Pause all');
+      await t.waitFor('the paused queue', () => t.button('Resume'));
       await t.idle();
     });
-    assert.equal(store.settings().automationMode, 'assistive');
+    assert.equal(store.get('paused', false), true);
     const loads = siteA.state.requests.length;
     await ui((request) => window.t.startExact(request), {
       section: '700.12',
@@ -1564,22 +1551,20 @@ async function exercise() {
     job = await jobIn('700.12', 'queued');
     await ui(async (id) => {
       const t = window.t;
-      t.expect('Queued for capture by hand in the pull queue.', t.panel());
+      t.expect('Queued. The pull runs at a human pace.', t.panel());
       await t.go('Pull queue');
-      t.expect([
-        'You open each source page and highlight the section.',
-        'Assisted access is on, so CodePull opens no page by itself.',
-      ]);
-      if (document.querySelector('.pace-card'))
-        throw Error('Automatic pacing is shown in assisted access.');
       const row = () => t.find('.job-row', (el) => el.dataset.job === id);
-      t.expect(['Waiting', 'highlight the whole section'], row());
-      if (!t.button('Capture selection', row())) throw Error('The capture step is missing.');
+      t.expect('Waiting', row());
+      if (t.button('Capture selection', row()))
+        throw Error('Capture steps show before they are asked for.');
+      await t.click('Capture by hand', row);
+      await t.waitFor('the capture steps', () => t.button('Capture selection', row()));
+      t.expect('highlight the whole section', row());
       await new Promise((resolve) => setTimeout(resolve, 500));
       window.scrollTo(0, 0);
     }, job.id);
-    await shot('09-assisted-queue.png');
-    assert.equal(siteA.state.requests.length, loads, 'assisted access loaded nothing by itself');
+    await shot('09-capture-by-hand.png');
+    assert.equal(siteA.state.requests.length, loads, 'a paused queue loaded nothing by itself');
     assert.equal((await ws.state()).jobs.find((j) => j.id === job.id).status, 'queued');
     await ui(async (id) => {
       const t = window.t;
@@ -1608,25 +1593,21 @@ async function exercise() {
       );
       await t.click('Open pull', row);
       await t.waitFor('the captured pull', () => t.find('h1', (el) => t.text(el) === 'Section 700.12'));
-      // Back to automated access, and close the account window the user opened.
+      // Close the account window the user opened, and let the queue run again.
       await t.go('Accounts');
       const account = () => t.find('.job-row', (el) => el.dataset.account === 'Work subscription');
       await t.click('Done, check sign-in', account);
       await t.waitFor('the closed window', () => !t.text(account()).includes('Window open'));
       await t.idle();
-      await t.go('Settings');
-      t.find('label.choice', (el) => t.text(el).startsWith('Automated'))
-        .querySelector('input')
-        .click();
-      await t.waitFor('the unsaved change', () => t.has('You have unsaved changes.'));
-      await t.click('Save settings');
-      await t.waitFor('automated access again', () => t.has('Everything is saved.'));
+      await t.go('Pull queue');
+      await t.click('Resume');
+      await t.waitFor('the running queue', () => t.button('Pause all'));
       await t.idle();
     }, job.id);
     const captured = (await ws.state()).jobs.find((j) => j.id === job.id);
     assert.equal(captured.status, 'complete');
     assert.deepEqual(tree(captured.pullId).meta.heuristicsUsed, ['user_selected_section_boundary']);
-    assert.equal(store.settings().automationMode, 'automated');
+    assert.equal(store.get('paused', false), false);
 
     // 11. The library: every badge, the pull date, and the two clean-up actions.
     const fire = (await ws.state()).pulls.find((p) => p.target.codeId === 'example-fire-code-2024');
@@ -1897,7 +1878,7 @@ async function exercise() {
         'model text, a narrowed subsection with its note, a cross-reference queued from the viewer, a Claude question ' +
         'answered with an option, a project plan with a corrected fact, a re-plan, edits and approval, queue progress, ' +
         'expired sign-in with Sign in and Retry, explicit re-assignment, the site-paused banner and Resume, Pause all, ' +
-        'the pacing countdown, cancelling a running pull, assisted capture by hand, library badges and clean-up, ' +
+        'the pacing countdown, cancelling a running pull, capture by hand, library badges and clean-up, ' +
         'a limit question, stopping and restarting a request, a refused credential, the sample, a finished plan and ' +
         'its bundle, the other account actions, diagnostics, the app without a key, a workspace that began in ' +
         '0.1.3, and a screen that could not be drawn.',
