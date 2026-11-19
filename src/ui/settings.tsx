@@ -1,5 +1,6 @@
 import {
   Database,
+  Download,
   Gauge,
   Info,
   KeyRound,
@@ -11,10 +12,10 @@ import {
   Wrench,
 } from 'lucide-react';
 import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from 'react';
-import type { Budgets, Pacing, Settings, TextSharing } from '../shared/bridge';
+import type { Budgets, Pacing, Settings, TextSharing, UpdateCheck } from '../shared/bridge';
 import { Badge, Busy, Confirm, Modal, Notice, PageTitle } from './components';
 import { useWorkspace } from './context';
-import { money } from './format';
+import { calendarDate, dateTime, money } from './format';
 import { budgetLimits, fasterThanDefault, libraryLimits, pacingLimits, type Limit } from './limits';
 
 /** The page's working copy. Numbers stay as typed until Save, so a half-typed value is not lost. */
@@ -202,6 +203,107 @@ function Choice<T extends string>({
         <small>{children}</small>
       </span>
     </label>
+  );
+}
+
+/** What the last update check found, in one sentence. */
+function updateLine(update: UpdateCheck | undefined, version: string) {
+  if (!update)
+    return 'CodePull checks only when you ask. It asks GitHub for the latest release and sends nothing about your work.';
+  const when = ' Checked ' + dateTime(update.checkedAt) + '.';
+  const latest = update.latest;
+  if (update.status === 'current') return `You have the latest version, ${version}.` + when;
+  if (update.status === 'ahead' && latest)
+    return `This copy, ${version}, is newer than the latest release, ${latest.version}.` + when;
+  if (update.status === 'available' && latest)
+    return `${latest.name} is available. You have ${version}.` + when;
+  return 'The last check could not finish.' + when;
+}
+/** Check for updates, and what to do when there is one. Nothing is downloaded or installed here. */
+function Updates() {
+  const { state, busy, run, notify } = useWorkspace();
+  const update = state.update;
+  const latest = update?.latest;
+  const label = 'Checking for updates…';
+  const check = () =>
+    void run(label, async () => {
+      const result = await window.codepull.checkForUpdates();
+      notify(
+        result.status === 'available' && result.latest
+          ? `CodePull ${result.latest.version} is available.`
+          : result.status === 'current'
+            ? 'You have the latest version.'
+            : result.status === 'ahead'
+              ? 'This copy is newer than the latest release.'
+              : 'Could not check for updates.',
+      );
+    });
+  return (
+    <div className="stack" role="group" aria-label="Updates">
+      <div className="row-between">
+        <div className="grow">
+          <strong>Updates</strong>
+          <p className="hint" role="status">
+            {updateLine(update, state.version)}
+          </p>
+        </div>
+        <button type="button" className="button" disabled={!!busy} onClick={check}>
+          {busy === label ? (
+            <Busy label={label} />
+          ) : (
+            <>
+              <RefreshCw size={14} />
+              Check for updates
+            </>
+          )}
+        </button>
+      </div>
+      {update?.status === 'failed' && update.error && (
+        <Notice tone="warn">
+          <strong>Could not check for updates.</strong> {update.error}
+        </Notice>
+      )}
+      {update?.status === 'available' && latest && (
+        <div className="update-card">
+          <div className="row-between">
+            <div className="grow">
+              <strong>
+                {latest.name}
+                {latest.publishedAt && <> · published {calendarDate(latest.publishedAt)}</>}
+              </strong>
+              <ol className="update-steps">
+                <li>
+                  Open the download page and download{' '}
+                  {latest.installer ? <code>{latest.installer}</code> : 'the file for your system'}.
+                </li>
+                <li>Quit CodePull, then run what you downloaded.</li>
+                <li>
+                  It installs over this version. Your library, accounts, plans and settings stay where
+                  they are, and the new version opens them.
+                </li>
+              </ol>
+            </div>
+            <button
+              type="button"
+              className="button primary"
+              disabled={!!busy}
+              onClick={() =>
+                void run('Opening the download page…', () => window.codepull.openDownloadPage())
+              }
+            >
+              <Download size={14} />
+              Open download page
+            </button>
+          </div>
+          {latest.notes && (
+            <details className="release-notes">
+              <summary>What is new in {latest.version}</summary>
+              <div className="release-notes-text">{latest.notes}</div>
+            </details>
+          )}
+        </div>
+      )}
+    </div>
   );
 }
 
@@ -736,6 +838,8 @@ export function SettingsPage() {
                 <dd>{state.automation.adapterVersion}</dd>
               </div>
             </dl>
+            <Updates />
+            <div className="rule" />
             <h3>What leaves this computer</h3>
             <ul className="list-clean">
               <li>
@@ -747,6 +851,11 @@ export function SettingsPage() {
                 project notes and details of each step Claude takes, such as code names and section
                 numbers. What it may see from a page follows the text-sharing setting, now “
                 {sharing.find((s) => s.value === state.settings.textSharing)?.title}”.
+              </li>
+              <li>
+                <strong>One request to GitHub</strong>, only when you choose Check for updates: it asks
+                for the latest CodePull release and carries this version number, as any web request
+                carries your network address.
               </li>
             </ul>
             <p className="hint">

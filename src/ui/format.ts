@@ -27,6 +27,11 @@ export function dateTime(iso?: string) {
   if (!iso || !Number.isFinite(Date.parse(iso))) return '—';
   return captureDateTime(iso);
 }
+/** A day, written out: "19 November 2026" in the reader's own order. */
+export function calendarDate(iso?: string) {
+  if (!iso || !Number.isFinite(Date.parse(iso))) return '';
+  return new Date(iso).toLocaleDateString(undefined, { year: 'numeric', month: 'long', day: 'numeric' });
+}
 export function clockTime(iso?: string) {
   if (!iso || !Number.isFinite(Date.parse(iso))) return '';
   return new Date(iso).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });

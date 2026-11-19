@@ -118,6 +118,12 @@ original plan and any signed-in notes stay out of the repository (see `.gitignor
   words to `test/fixtures/site.cjs` for each new case.
 - **The combined bundle PDF** copies verified pages unchanged and is checked page for page
   (`src/document/combine.ts`). Never restamp or re-render those pages.
+- **The update check runs only when the user chooses Check for updates** (`Workspace.checkForUpdates`,
+  `src/main/updates.ts`, [decision 9](docs/adr/0009-update-check.md)). Never add a check at start-up
+  or on a timer, and never download or install. The page `openDownloadPage` opens is built from the
+  version number by `releasePage`, never taken from GitHub's answer or the screens. It is the only
+  `shell.openExternal` in `src`; `test/security.test.ts` fails on another. Tests answer with a recorded
+  GitHub (`WorkspaceOptions.releases`), so nothing reaches GitHub in CI.
 - **Install dependencies with Node 24's npm**, as CI does. An older npm rewrites unrelated parts of
   `package-lock.json`.
 

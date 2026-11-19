@@ -32,6 +32,8 @@ const bridge: Bridge = {
   catalog: (action: string, ...rest: unknown[]) => invoke('catalog', action, ...rest),
   diagnostics: (action, accountId) => invoke('diagnostics', action, accountId),
   wipeAll: (confirm) => invoke('wipeAll', confirm),
+  checkForUpdates: () => invoke('checkForUpdates'),
+  openDownloadPage: () => invoke('openDownloadPage'),
   subscribe: (listener) => {
     const handler = () => listener();
     ipcRenderer.on('codepull:changed', handler);
