@@ -6,7 +6,7 @@ in plain words. The app reads the section exactly as printed, checks its own wor
 its source address and the date it was pulled.
 
 It can also read a description of a project, propose the sections that project needs, and pull the
-ones you approve into one bundle.
+ones you approve into one bundle. Or it can pull a whole code, one document per chapter and appendix.
 
 It opens the pages itself, in your own signed-in session, at the pace of a person, so you can start a
 batch and walk away. If the site signs you out, it signs in again with the password you saved. If its
@@ -50,12 +50,26 @@ It runs on Windows, macOS and Linux. Windows is the main target.
 - **Pulls whole sections, word for word.** The text comes from the page and from nowhere else. No
   model writes, completes or corrects it. Italic amendments, bracketed agency tags, list markers,
   notes, exceptions and tables are kept as printed, including any misspelling on the page.
+- **Keeps the page's formatting.** A defined term such as *public way* stays one italic run, plural
+  included. Mixed fractions (1¹/₂), units (m², ft³) and marks (®, ™) keep their superscripts and
+  subscripts, in text and in tables, and characters such as ½ or m² stay as printed. An amended
+  heading, list number or titled paragraph keeps the italics the page gives it.
+- **Lays out pages the way a reader needs them.** A label such as "Exceptions:", a lead-in that ends
+  with a colon, or a table caption never ends a page alone; it moves with what follows. A table that
+  runs onto another page repeats its header rows. A table too wide for the page is set smaller until
+  it fits, or, below 70 %, on a landscape page of its own. Nothing is clipped.
 - **Checks its own work.** The app compares what it read with what the browser itself would select
   over the same range, then reads the finished PDF and Word file back and compares them with the
   source. A pull that fails a check is not saved. A pull with something to look at is marked
   **Needs review**, with the reason.
-- **Marks what it could not reproduce.** A figure, a diagram or an unusual table becomes a visible
-  gap in the document and a line in the pull's report. Nothing is filled in.
+- **Keeps figures and equations as the pictures the page drew.** A figure, a diagram or an equation
+  is captured from the page as an image, at the size the page prints it, and placed in both
+  documents. Nothing in a picture is retyped, read or recognised.
+- **Marks what it could not reproduce.** A picture that could not be captured, a nested table or
+  embedded media becomes a visible gap in the document and a line in the pull's report. Nothing is
+  filled in.
+- **Leaves site clutter out.** Promotion boxes, product carousels, badges and cards of related
+  diagrams placed inside a section are recognised by their structure and never reach a document.
 - **Keeps documents clean.** A PDF or Word file holds the code text, one header line (code, chapter,
   article) and page numbers. The reason for the pull, its date, source address and account are kept in
   the app and in a small `.pull.json` file written beside every export.
@@ -80,6 +94,16 @@ It runs on Windows, macOS and Linux. Windows is the main target.
 - **Delivers a bundle.** A plan exports as a folder: the documents, one combined PDF of all of them,
   an index with every reason, a report of gaps and anything that was not pulled, the project facts,
   and a manifest.
+- **Pulls a whole code.** Choose **Whole code**: the app reads the code's contents and plans one PDF
+  per chapter and appendix, in order, and tells you the page loads and roughly how long before you
+  approve. A chapter printed as reserved gets no document. The bundle lists every chapter as TEXT,
+  RESERVED or GAP, with its pages and checksum.
+- **Reissues documents when the app improves.** One pass makes every document of a delivered bundle
+  again from the saved captures, with no page loads. Only documents that changed are rebuilt. The
+  earlier files are kept, and the new bundle's index records the old and new checksums.
+- **Shows the source beside anything flagged.** For a pull marked **Needs review**, the viewer shows a
+  picture of the source page beside each flagged block, so a check takes seconds. These pictures stay
+  in your library and never go into a document, a bundle or a request to Claude.
 
 ## What it never does
 
@@ -157,6 +181,17 @@ On **New request**, choose **Quick pull**. There are three ways to say what you 
 
 Then pick the **Source account**, choose **PDF** or **PDF and Word document**, and choose **Start**.
 
+**A whole code.** Choose **Whole code**, pick the jurisdiction, code and edition, the account and the
+documents, and choose **Read the contents**. The app reads the code's contents (one paced page load,
+or the list it saved in the last week) and drafts a plan with one item per chapter and appendix, in
+the order the contents give. A chapter the contents mark as reserved gets no item and is never
+loaded. The plan opens for review: it lists every chapter and says how many page loads the pull takes
+and roughly how long at your pacing, counting the hourly and daily limits. Nothing is pulled until you
+approve. Each chapter is one job in the queue, with the same pacing and stop rules as any pull; a
+chapter whose page prints it as reserved finishes with no document, and one that cannot be pulled is
+shown in the queue like any stopped pull. Cross-references are not followed: everything a chapter
+cites is in the code you are pulling.
+
 The request shows its progress in plain lines: checking the library, opening the page, reading the
 section, checking the documents. Page loads are paced, so a pull that needs a new page can take half a
 minute. You do not need to stay: the pull runs in the queue and the result goes to the library.
@@ -169,7 +204,8 @@ When the pull is done, choose **Open pull** to see the section, its checks and i
 **Options**
 
 - **Scope.** A whole section with all its subsections is the default. You can ask for one subsection,
-  such as `695.4(B)`, a whole article or a whole chapter.
+  such as `695.4(B)`, a whole article or a whole chapter. A whole chapter (or appendix, by its letter)
+  is one document; a very long chapter is given more time to read.
 - **Text basis.** *As adopted by the jurisdiction* is the jurisdiction's own text, amendments
   included. *Model code text* is the unamended model code. The app accepts a page as model text only
   when the page's own banner says the code is adopted **without** amendments, and it records that
@@ -201,10 +237,10 @@ pulls are done, choose **Export bundle** and pick a folder. You get:
 | File | What it holds |
 |---|---|
 | `pdf/` and `docx/` | One document per section, with its `.pull.json` |
-| `INDEX.md`, `INDEX.csv` | Every section with its reason, status, pull date, account and source address |
-| `GAPS.md` | What stopped, failed or was not pulled, what needs review, gaps inside pulls, sections reused from the library, and cross-references that were not followed, with the reason |
+| `INDEX.md`, `INDEX.csv` | Every section with its reason, status, pull date, account, source address, page count and PDF checksum. For a whole code, `INDEX.md` also lists every chapter in order as TEXT, RESERVED or GAP, with its pages and checksum |
+| `GAPS.md` | What stopped, failed or was not pulled, chapters printed as reserved, what needs review, gaps inside pulls, sections reused from the library, and cross-references that were not followed, with the reason |
 | `FACTS.md` | The project facts, your notes as entered, and open questions |
-| `manifest.json` | The same record for software: limits, counts, checksums, and where each section starts in the combined PDF |
+| `manifest.json` | The same record for software: limits, counts, checksums, where each section starts in the combined PDF, and for a whole code each chapter's status, source address, pull date, pages and checksum |
 | `COMBINED-with-contents.pdf` | Every section document in one file, in plan order, after a contents page CodePull makes. Bookmarked by section |
 
 The combined PDF holds each section's verified pages unchanged, so each section keeps its own page
@@ -213,6 +249,14 @@ of the combined file it starts on. It holds no reasons, dates or sources; those 
 After merging, the app compares every page with the same page of its section's own PDF.
 
 **Save ZIP** packs a bundle into one file after checking that nothing in it has changed.
+
+**Reissue documents** makes every document of the plan's last bundle again from the saved captures,
+with no page loads, and writes a new bundle beside it. Each document's content is compared with the
+copy that was delivered: only a document that changed is rebuilt, and the rest are the delivered files,
+unchanged. The new bundle's `INDEX.md`, `INDEX.csv` and `manifest.json` give, for each document, the
+delivered checksum, the current one and **Reissued** yes or no. The delivered bundle is left as it
+was, and the library keeps every earlier file as an earlier version. No document says it was
+reissued. Use it after an update that improves how documents are made.
 
 ## The pull queue
 
@@ -266,7 +310,9 @@ code, section or words in the text.
 
 Open a pull to see:
 
-- The section as it will print.
+- The section as it will print. For a pull marked **Needs review**, each flagged block (a gap, or a
+  block a check points at) has a picture of the source page beside it, taken when the section was
+  read. If the account window did not draw the page then, there is no picture.
 - **Source details**: address, date, account, the adoption banner as printed, versions of the app and
   of the page reader.
 - The checks, each passed, flagged or skipped, and any gaps.
@@ -277,7 +323,8 @@ Open a pull to see:
   changed**.
 
 From there you can **Export PDF**, **Export Word document**, **Pull again**, **Make documents again**
-from the saved copy without visiting the site, **Mark as reviewed**, save a partial pull that keeps
+from the saved copy without visiting the site (a document that comes out the same is kept as it was;
+one that changed replaces it and the earlier file is kept), **Mark as reviewed**, save a partial pull that keeps
 only some parts (with your reason, which is recorded), or remove it.
 
 **Export index** writes a spreadsheet of what you hold: code, edition, jurisdiction, section, date and
@@ -301,6 +348,12 @@ was running returns to waiting and loses nothing.
 
 If you tick **Show the account window while CodePull is pulling**, you can watch. The window is for
 watching: its address bar is inactive while the app is working.
+
+When a section has a figure, a diagram or an equation, the app captures it from the page as drawn.
+A hidden window draws nothing, so the account window appears for a moment, without taking the focus,
+and hides again. The same happens to keep a picture of the source beside a flagged block. If the
+window still draws nothing, the figure stays a gap in the document and the flagged block has no
+picture; the pull is otherwise the same.
 
 ### Saved passwords
 
@@ -433,6 +486,8 @@ Everything is on your computer, in the app's data folder. On Windows that is `%A
 |---|---|
 | Plans, the queue, the library index, the activity log | `app.db` |
 | Documents and the saved section trees | `artifacts\` |
+| Pictures of figures and equations, beside each tree, named by checksum | `artifacts\<year>\<pull>\images\` |
+| Pictures of the source for flagged blocks, for review in the app only | `artifacts\<year>\<pull>\review\` |
 | Anthropic API key, encrypted | `anthropic-key.bin` |
 | Saved site passwords, encrypted by the operating system, one file per account | `site-passwords\` |
 | Your site sign-in for each account | `Partitions\acct-…` |
@@ -494,11 +549,12 @@ with invented text, and against a recorded Claude.
 | `npm run smoke` | The app starts, the screens mount, the database and key storage work |
 | `npm run test:golden` | Documents made from the sample match the reference layout |
 | `npm run test:browser` | The page reader: headings, lists, tables, amendments, gaps, selection, session and stop detection, navigation rules, two accounts kept apart |
-| `npm run test:automation` | Pulls through the queue: finding pages, pacing, chapter reuse, every stop, signing in again with a saved password (and stopping on a refused password, a verification code or a repeat sign-out), capture by hand, crash recovery |
+| `npm run test:automation` | Pulls through the queue: finding pages, pacing, chapter reuse, every stop, signing in again with a saved password (and stopping on a refused password, a verification code or a repeat sign-out), capture by hand, a whole code chapter by chapter with its chapter index, crash recovery |
 | `npm run test:batch` | Twenty sections on one account, paused, the notice withdrawn and closed twice mid-run, and a combined PDF of all twenty |
 | `npm run test:visual` | The screenshot fallback with a recorded Claude: numbered marks, refused links, a linked chapter, a wrong start refused by the reader, the pull saved for review |
-| `npm run test:workflow` | The whole product with a recorded Claude: request, question, project plan, approval, cross-references, bundle and its combined PDF |
-| `npm run test:review` | The screens, including saving and forgetting a password and the screenshot-fallback switch |
+| `npm run test:workflow` | The whole product with a recorded Claude: request, question, project plan, approval, cross-references, bundle and its combined PDF, and a reissue pass that loads no page |
+| `npm run test:review` | The screens, including saving and forgetting a password, the screenshot-fallback switch, and a whole code drafted with its estimate |
+| `npm run test:fidelity` | What the page prints is what the documents print: the formatting checklist, keep-with-next pagination, figures and equations as pictures, whole chapters and appendices, reproducible documents and a reissue pass, review pictures, site chrome inside a section, and wide, long and spanned tables. Each document is read back: the PDF with pdf.js (fonts, sizes, positions), the Word file as XML |
 
 Every rule in [What it never does](#what-it-never-does) has a test named for it. Search `test/` for
 `rule_R`.
@@ -523,8 +579,8 @@ systems.
 | `src/browser` | Account windows, navigation rules, pacing |
 | `src/sites` | The contract a code site must meet, and the UpCodes module |
 | `src/extract` | The page reader, the builder that turns lines into a section tree, and the screenshot marks |
-| `src/document` | The section tree, PDF and Word rendering, verification, the combined bundle PDF |
-| `src/pull` | The pull procedure: find the page, read, verify, stage |
+| `src/document` | The section tree, PDF and Word rendering (pictures, fitted tables, keep-with-next), verification, reproducible output, the combined bundle PDF |
+| `src/pull` | The pull procedure: find the page, read, verify, stage; a reserved chapter ends here with no document |
 | `src/queue` | The scheduler |
 | `src/agent` | The Claude tool loop: prompts, tools, limits, safety checks, and the screenshot fallback's navigator |
 | `src/db` | The database and its migrations |
@@ -548,7 +604,8 @@ Each of these is optional or later work in the plan this app was built from.
 
 | Not built | What happens instead |
 |---|---|
-| A screenshot of the source beside each pull | Compare with the page yourself. The source address is one click away |
+| A picture of the source beside every block of every pull | Pictures are kept only for blocks a check flags. For the rest, compare with the page yourself. The source address is one click away |
+| A figure taller or wider than the account window | It stays a gap. Capture by hand with the window enlarged, or compare with the page |
 | Automatic updates | Build or download a new version yourself. An update check would contact GitHub, which the app does not do today |
 | A signed installer | Windows SmartScreen warns the first time. Signing needs a code-signing certificate bought in your name or your company's |
 | Encryption of the library | Files are protected by your operating-system account |

@@ -21,7 +21,7 @@ npm start            # build and launch
 
 On Linux without a display, prefix Electron commands with `xvfb-run -a`. As root, the runner adds
 `--no-sandbox` itself. Single checks: `npm run test:browser`, `test:automation`, `test:workflow`,
-`test:review`, `test:golden`, `smoke`.
+`test:review`, `test:golden`, `test:fidelity`, `smoke`.
 
 ## Rules the product exists to keep
 
@@ -79,6 +79,8 @@ original plan and any signed-in notes stay out of the repository (see `.gitignor
 - **Bump `ADAPTER_VERSION`** (`src/sites/upcodes/urls.ts`) when what the reader returns could change.
 - **A new bridge operation touches four places:** `src/shared/bridge.ts`, `src/main/preload.ts`, the
   `actions` list in `src/main/index.ts`, and `Workspace`. `test/security.test.ts` checks they agree.
+  The screens test keeps its own copy of the action list (`test/review-renderer.electron.cjs`): add
+  the name there too, or the screen gets "No handler registered".
 - **Validate at the boundary.** Everything arriving from the screens or from Claude's tool arguments
   is parsed with zod before use.
 - **Models are discovered from the user's key.** Do not hard-code a model id in `src`. First
@@ -101,6 +103,19 @@ original plan and any signed-in notes stay out of the repository (see `.gitignor
   page it leads to is checked with `permittedAutomated` and loaded through the paced driver; the text
   is read by `captureSelection`. A hidden window paints nothing, so `driver.look` shows it without
   focus and `stopLooking` hides it.
+- **Documents are reproducible.** The same tree must give the same PDF and Word bytes: reissue decides
+  what changed by checksum. Never put a time, a random ID or a path into a rendered file;
+  `src/document/stable.ts` removes the two times Chromium and the Word writer add.
+- **Image blocks need their pictures.** The bytes live beside the tree as `images/<sha256>.png`, never
+  in it. Anything that renders a tree passes them (`Library.images`); a missing or altered picture fails
+  V7 instead of printing a gap. Pictures are captured from what the window drew
+  (`captureElements`), never downloaded.
+- **Review pictures stay local.** `review/<block id>.png` is shown in the viewer only. Never write it
+  into a document, an export, a bundle, `.pull.json` or anything sent to Claude; only its count enters
+  the verification report (V9).
+- **Formatting is checked in the finished files.** `test/fidelity.electron.cjs` reads the PDF with
+  pdf.js (font names need `fontExtraProperties`) and the Word XML. Add a fixture section with invented
+  words to `test/fixtures/site.cjs` for each new case.
 - **The combined bundle PDF** copies verified pages unchanged and is checked page for page
   (`src/document/combine.ts`). Never restamp or re-render those pages.
 - **Install dependencies with Node 24's npm**, as CI does. An older npm rewrites unrelated parts of
