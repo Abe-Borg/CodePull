@@ -217,17 +217,37 @@ function checkText(actual: string, expected: string) {
   };
 }
 
+/**
+ * The lines a page begins with that repeat a table's header rows, as Chromium prints them on
+ * every page a table spans. Zero unless the expected text does not itself continue with them.
+ */
+function repeatedHead(lines: string[], heads: string[], expectedRest: string): number {
+  const squash = (s: string) => s.replace(/ /g, '');
+  const rest = squash(expectedRest);
+  for (const head of heads) {
+    const want = squash(head);
+    if (!want || rest.startsWith(want)) continue;
+    let seen = '';
+    for (let i = 0; i < lines.length && seen.length < want.length; i++) {
+      seen += squash(lines[i]!);
+      if (seen === want) return i + 1;
+    }
+  }
+  return 0;
+}
+
 export async function verifyPdf(bytes: Buffer, tree: SectionTree, includeAdoptionTable = false) {
   const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs');
   const task = pdfjs.getDocument({ data: new Uint8Array(bytes), useSystemFonts: false, verbosity: 0 });
   const pdf = await task.promise;
-  const lines: string[] = [];
+  const pages: string[][] = [];
   let footerOk = true;
   try {
     for (let number = 1; number <= pdf.numPages; number++) {
       const page = await pdf.getPage(number);
       const viewport = page.getViewport({ scale: 1 });
       const text = await page.getTextContent();
+      const lines: string[] = [];
       let line = '',
         footer = '';
       for (const item of text.items) {
@@ -245,14 +265,25 @@ export async function verifyPdf(bytes: Buffer, tree: SectionTree, includeAdoptio
       }
       if (normalizeForCompare(footer) !== String(number)) footerOk = false;
       if (line) lines.push(line);
+      pages.push(lines.map(normalizeForCompare).filter(Boolean));
     }
     const expected = expectedDocument(tree, includeAdoptionTable);
+    const heads = exportBlocks(tree, includeAdoptionTable).flatMap((b) =>
+      b.type === 'table' && b.header.length
+        ? [normalizeForCompare(b.header.map((row) => row.map((c) => c.text).join(' ')).join(' '))]
+        : [],
+    );
     let actual = '';
-    for (const printed of lines.map(normalizeForCompare).filter(Boolean)) {
-      // A physical wrap can land inside a long identifier. Only physical breaks are optional.
-      // Intraline spaces, punctuation, and every glyph must still match in both directions.
-      if (actual && expected[actual.length] === ' ') actual += ' ';
-      actual += printed;
+    for (const [index, lines] of pages.entries()) {
+      // A table that runs onto this page repeats its header rows at the top. They are printed
+      // once more than the tree holds them, so they are set aside, and only there.
+      const skip = index ? repeatedHead(lines, heads, expected.slice(actual.length)) : 0;
+      for (const printed of lines.slice(skip)) {
+        // A physical wrap can land inside a long identifier. Only physical breaks are optional.
+        // Intraline spaces, punctuation, and every glyph must still match in both directions.
+        if (actual && expected[actual.length] === ' ') actual += ' ';
+        actual += printed;
+      }
     }
     const result = checkText(actual, expected);
     return {

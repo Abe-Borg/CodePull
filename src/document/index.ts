@@ -85,7 +85,11 @@ async function printHtml(html: string, directory: string): Promise<Buffer> {
   win.webContents.on('will-navigate', (event) => event.preventDefault());
   try {
     await win.loadFile(temp);
-    await win.webContents.executeJavaScript('document.fonts.ready.then(() => true)');
+    // The page number's font is used only in the page margin, which is laid out at print time.
+    // Load it first, or the first document of a session can print without its page numbers.
+    await win.webContents.executeJavaScript(
+      'document.fonts.load(\'8.5pt "DejaVu Sans"\', "0123456789").then(() => document.fonts.ready).then(() => true)',
+    );
     return await win.webContents.printToPDF({
       pageSize: 'Letter',
       preferCSSPageSize: true,

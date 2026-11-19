@@ -14,7 +14,7 @@ import {
   type IRunOptions,
 } from 'docx';
 import { type Block, type Mark, type SectionTree, type Span, exportBlocks } from './tree';
-import { printedRuns } from './html';
+import { keepsWithNext, printedRuns } from './html';
 
 const color = '2B2F36';
 function run(text: string, style: IRunOptions = {}): TextRun {
@@ -36,6 +36,8 @@ function rich(text: string, spans: Span[], style: IRunOptions = {}): TextRun[] {
 function wordBlock(b: Block): (Paragraph | Table)[] {
   const left = b.depth * 270;
   const indent = { left };
+  // A lead-in such as "Exceptions:" stays on the page of what follows it.
+  const keepNext = keepsWithNext(b);
   switch (b.type) {
     case 'heading': {
       const style = { bold: true, size: b.depth === 0 ? 25 : b.depth === 1 ? 22 : 21 };
@@ -72,6 +74,7 @@ function wordBlock(b: Block): (Paragraph | Table)[] {
       return [
         new Paragraph({
           indent: { left, firstLine: b.variant === 'body' ? 0 : 210 },
+          keepNext,
           children: [...children, ...rich(b.text, b.spans)],
         }),
       ];
@@ -81,6 +84,7 @@ function wordBlock(b: Block): (Paragraph | Table)[] {
         return [
           new Paragraph({
             indent,
+            keepNext,
             children: rich(b.text, b.spans),
             spacing: { before: 60, after: 150 },
           }),
@@ -88,6 +92,7 @@ function wordBlock(b: Block): (Paragraph | Table)[] {
       return [
         new Paragraph({
           indent: { left: left + 150, right: 150 },
+          keepNext,
           shading: { fill: 'F5F7F9' },
           spacing: { before: 90, after: 90 },
           children: rich(b.text, b.spans, { size: 18, color: '5B6470' }),
@@ -100,6 +105,7 @@ function wordBlock(b: Block): (Paragraph | Table)[] {
       return [
         new Paragraph({
           indent: { left: start, hanging },
+          keepNext,
           tabStops: [{ type: 'left', position: start }],
           spacing: { before: 30, after: 105 },
           children: [
@@ -123,6 +129,9 @@ function wordBlock(b: Block): (Paragraph | Table)[] {
     case 'table': {
       const row = (cells: (typeof b.rows)[number], header: boolean) =>
         new TableRow({
+          // Word repeats header rows at the top of every page the table spans.
+          tableHeader: header,
+          cantSplit: true,
           children: cells.map(
             (c) =>
               new TableCell({

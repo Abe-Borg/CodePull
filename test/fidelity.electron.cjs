@@ -12,7 +12,7 @@ const { DOMParser } = require('@xmldom/xmldom');
 const { ElectronViewDriver, pacedDriver } = require('../dist/browser/driver.js');
 const { Pacing } = require('../dist/browser/pacing.js');
 const { getSiteAdapter } = require('../dist/sites/registry.js');
-const { writeVerifiedArtifacts } = require('../dist/document');
+const { writeVerifiedArtifacts, treeToHtml, printPage } = require('../dist/document');
 const site = require('./fixtures/site.cjs');
 
 const work = fs.mkdtempSync(path.join(os.tmpdir(), 'codepull-fidelity-'));
@@ -30,10 +30,10 @@ const check = (name, fn) => checks.push({ name, fn });
 
 let pdfjs;
 /** Every text item of a PDF with its font, size and position (y from the top of the page). */
-async function readPdf(file) {
+async function readPdf(source) {
   pdfjs ??= await import('pdfjs-dist/legacy/build/pdf.mjs');
   const task = pdfjs.getDocument({
-    data: new Uint8Array(fs.readFileSync(file)),
+    data: new Uint8Array(Buffer.isBuffer(source) ? source : fs.readFileSync(source)),
     verbosity: 0,
     fontExtraProperties: true,
   });
@@ -57,6 +57,7 @@ async function readPdf(file) {
           return {
             s: item.str,
             x: item.transform[4],
+            w: item.width,
             y: viewport.height - item.transform[5],
             size: Math.hypot(item.transform[0], item.transform[1]),
             font,
@@ -76,6 +77,26 @@ async function readPdf(file) {
 }
 /** The page's body text items, without the page number in the bottom margin. */
 const body = (page) => page.items.filter((i) => i.y < page.height - 61 && i.s.trim());
+/** The page's body lines, top to bottom; the items of one line in reading order. */
+function pageLines(page) {
+  const rows = [];
+  for (const item of body(page)) {
+    const row = rows.find((r) => Math.abs(r.y - item.y) < 3);
+    if (row) row.items.push(item);
+    else rows.push({ y: item.y, items: [item] });
+  }
+  return rows
+    .sort((a, b) => a.y - b.y)
+    .map((r) =>
+      r.items
+        .sort((a, b) => a.x - b.x)
+        // Items set apart on the line, such as a list marker and its text, read with a space.
+        .map((i, n, all) => (n && i.x > all[n - 1].x + all[n - 1].w + 1.5 ? ' ' : '') + i.s)
+        .join('')
+        .replace(/\s+/g, ' ')
+        .trim(),
+    );
+}
 const allText = (pages) => pages.flatMap((p) => p.items.map((i) => i.s)).join('');
 /**
  * Runs of consecutive items that satisfy `test`, joined into their text. A run that wraps onto
@@ -370,6 +391,156 @@ check('formatting: nested list markers drawn by CSS counters print exactly as re
     .map((p) => p[0].text);
   for (const m of ['(1)', 'a.', 'b.', '(i)', '(ii)', '(2)']) assert.ok(markers.includes(m), m);
 });
+
+// ───────── 2. Keep-with-next pagination ─────────
+
+const longMeta = () => ({
+  headerLine: 'Example Mechanical Code 2024 · Chapter 4 Long Samples',
+  codeTitle: 'Example Mechanical Code 2024',
+  jurisdiction: M.jurisdiction,
+  codeId: M.codeId,
+  edition: M.edition,
+  chapterLabel: 'Chapter 4 Long Samples',
+  targetCanonical: '401.1',
+  scope: { kind: 'section' },
+  sourceUrl: site.origin + site.mech4 + '#401.1',
+  pulledAt: new Date().toISOString(),
+  extractorVersion: 'test',
+  heuristicsUsed: [],
+});
+let serial = 0;
+const id = (prefix) => prefix + ++serial;
+const heading401 = () => ({
+  id: id('h'),
+  depth: 0,
+  type: 'heading',
+  marker: '401.1',
+  text: 'Long Samples',
+  spans: [],
+});
+const para = (text) => ({ id: id('p'), depth: 0, type: 'paragraph', variant: 'body', text, spans: [] });
+const item = (marker, text, level = 1) => ({
+  id: id('l'),
+  depth: 1,
+  type: 'list_item',
+  level,
+  marker,
+  text,
+  spans: [],
+});
+const sampleTable = (rows) => ({
+  id: id('t'),
+  depth: 0,
+  type: 'table',
+  caption: 'Table 401.2 Sample Clearances',
+  header: [[{ text: 'Sample item' }, { text: 'Sample clearance' }]],
+  rows: Array.from({ length: rows }, (_, i) => [
+    { text: 'Sample row ' + (i + 1) },
+    { text: (i + 1) * 3 + ' units' },
+  ]),
+});
+/**
+ * Print the same tail after 18 to 32 filler lines, so that at some offset its first line falls
+ * at the foot of page 1. Returns each document's body lines, page by page.
+ */
+async function sweep(tail) {
+  const dir = fs.mkdtempSync(path.join(work, 'sweep-'));
+  const runs = [];
+  for (let k = 18; k <= 32; k++) {
+    const tree = {
+      schemaVersion: 1,
+      meta: longMeta(),
+      blocks: [
+        heading401(),
+        ...Array.from({ length: k }, (_, i) => para('Filler sample line number ' + (i + 1) + '.')),
+        ...tail(),
+      ],
+    };
+    const pages = await readPdf(await printPage(treeToHtml(tree), dir));
+    runs.push({ k, pages: pages.map(pageLines) });
+  }
+  return runs;
+}
+/** The last body line of every page that has a page after it. */
+const pageEnds = (runs) =>
+  runs.flatMap(({ k, pages }) => pages.slice(0, -1).map((lines) => ({ k, last: lines.at(-1) })));
+
+check(
+  'pagination: an "Exceptions:" line never ends a page alone; it moves with the exceptions',
+  async () => {
+    const runs = await sweep(() => [
+      { id: id('x'), depth: 1, type: 'note', kind: 'exception', text: 'Exceptions:', spans: [] },
+      item('1.', 'The first sample exception applies to placeholder rooms only.'),
+      item('2.', 'The second sample exception applies to placeholder closets.'),
+    ]);
+    for (const { k, last } of pageEnds(runs)) assert.notEqual(last, 'Exceptions:', 'offset ' + k);
+    assert.ok(
+      runs.some((r) => r.pages[1]?.[0] === 'Exceptions:'),
+      'at one offset the label reached the foot of the page and moved to the next with its items',
+    );
+  },
+);
+
+check(
+  'pagination: a list number never ends a page apart from its text, nor a lead-in apart from its items',
+  async () => {
+    const long = 'Long sample condition that wraps across several lines of the document body. ';
+    const runs = await sweep(() => [
+      item('(1)', 'Short sample condition.'),
+      item('(2)', long.repeat(4).trim()),
+      item('(3)', 'Lead-in sample condition with lettered items below:'),
+      item('a.', 'Lettered sample item one.', 2),
+      item('b.', 'Lettered sample item two.', 2),
+    ]);
+    for (const { k, last } of pageEnds(runs)) {
+      assert.ok(!/^(?:\(\d\)|[ab]\.)$/.test(last), 'offset ' + k + ': a marker alone ends the page');
+      assert.ok(!/^\(3\) Lead-in/.test(last), 'offset ' + k + ': the lead-in ends the page alone');
+    }
+    assert.ok(runs.some((r) => /^\([123]\) /.test(r.pages[1]?.[0] ?? '')));
+  },
+);
+
+check(
+  'pagination: a table caption and its header row never end a page without the first data row',
+  async () => {
+    const runs = await sweep(() => [sampleTable(10)]);
+    for (const { k, last } of pageEnds(runs)) {
+      assert.notEqual(last, 'Table 401.2 Sample Clearances', 'offset ' + k + ': the caption is alone');
+      assert.notEqual(last.replace(/ /g, ''), 'SampleitemSampleclearance', 'offset ' + k);
+    }
+    assert.ok(runs.some((r) => r.pages[1]?.[0] === 'Table 401.2 Sample Clearances'));
+  },
+);
+
+check(
+  'pagination: a table that spans pages repeats its header rows, and both documents still verify',
+  async () => {
+    const table = sampleTable(70);
+    const tree = { schemaVersion: 1, meta: longMeta(), blocks: [heading401(), table] };
+    const rawLines = [
+      '401.1 Long Samples',
+      table.caption,
+      'Sample item Sample clearance',
+      ...table.rows.map((r) => r.map((c) => c.text).join(' ')),
+    ];
+    const result = await writeVerifiedArtifacts({
+      tree,
+      rawLines,
+      accountLabel: 'Fixture account',
+      appVersion: 'test',
+      boundaryConfirmed: true,
+      outputDir: path.join(work, 'out', 'repeat-' + Date.now()),
+    });
+    assert.equal(result.report.checks.V2.ok, true);
+    assert.equal(result.report.checks.V3.ok, true);
+    const pages = (await readPdf(result.pdfPath)).map(pageLines);
+    assert.ok(pages.length >= 2, 'the table spans pages');
+    for (const lines of pages.slice(1))
+      assert.equal(lines[0].replace(/ /g, ''), 'SampleitemSampleclearance', 'header row on each page');
+    const docx = await readDocx(result.docxPath);
+    assert.match(docx.xml, /<w:tblHeader(?: w:val="(?:true|1)")?\/>/, 'Word repeats the header row');
+  },
+);
 
 // ───────── 6. Site chrome inside a section ─────────
 

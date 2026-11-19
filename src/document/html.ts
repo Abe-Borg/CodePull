@@ -120,16 +120,26 @@ function blockHtml(b: Block): string {
               '</tr>',
           )
           .join('');
+      // Header rows are a real table head: Chromium repeats it on every page the table spans.
       return (
         '<table>' +
         (b.caption ? '<caption>' + escapeHtml(b.caption) + '</caption>' : '') +
+        (b.header.length ? '<thead>' + rows(b.header, 'th') + '</thead>' : '') +
         '<tbody>' +
-        rows(b.header, 'th') +
         rows(b.rows, 'td') +
         '</tbody></table>'
       );
     }
   }
+}
+
+/**
+ * A label that must not end a page alone: an "Exception(s):" line or any other lead-in that ends
+ * with a colon, such as a list item that introduces the items below it. It moves with what follows.
+ */
+export function keepsWithNext(b: Block): boolean {
+  if (b.type === 'note' || b.type === 'list_item' || b.type === 'paragraph') return /:\s*$/.test(b.text);
+  return false;
 }
 
 let bundledFonts: string | undefined;
@@ -180,6 +190,7 @@ p{margin:0 0 9px;orphans:2;widows:2}.lp{text-indent:14px}
 .gap{color:#b5bcc4;text-align:center;letter-spacing:4px;margin:18px 0}
 table{width:100%;border-collapse:collapse;margin:6px 0 12px}caption{text-align:left;font-weight:bold;break-after:avoid}
 th,td{border:1px solid #bbc2c9;padding:3px 5px;vertical-align:top;text-align:left}th{background:#eff1f4}tr{break-inside:avoid}
+thead{break-after:avoid}tbody>tr:first-child{break-before:avoid}.kn{break-after:avoid}
 @media screen{body{max-width:6.5in;margin:32px auto;padding:0 24px}}
 `;
 
@@ -187,10 +198,12 @@ export function treeToHtml(
   tree: SectionTree,
   opts: { viewer?: boolean; includeAdoptionTable?: boolean; embedFonts?: boolean } = {},
 ): string {
-  const body = exportBlocks(tree, opts.includeAdoptionTable).map((b) => {
+  const blocks = exportBlocks(tree, opts.includeAdoptionTable);
+  const body = blocks.map((b, i) => {
     const indent = (b.type === 'heading' ? Math.max(0, b.depth - 1) : b.depth) * 18;
     const attr = opts.viewer ? ' data-block-id="' + escapeHtml(b.id) + '"' : '';
-    return '<div' + attr + ' style="margin-left:' + indent + 'px">' + blockHtml(b) + '</div>';
+    const keep = i < blocks.length - 1 && keepsWithNext(b) ? ' class="kn"' : '';
+    return '<div' + attr + keep + ' style="margin-left:' + indent + 'px">' + blockHtml(b) + '</div>';
   });
   const css = (opts.embedFonts === false ? '' : fonts()) + printStyle;
   return (
