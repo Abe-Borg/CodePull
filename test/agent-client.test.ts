@@ -244,18 +244,20 @@ test('budgets come from settings and usage is counted per attempt', () => {
   const settings = settingsWith();
   assert.deepEqual(limitsFor('request', settings), {
     maxIterations: budgetLimits.requestIterations.initial,
-    maxInputTokens: budgetLimits.requestInputTokens.initial,
-    maxOutputTokens: budgetLimits.requestOutputTokens.initial,
     wallClockMs: 15 * 60_000,
     maxToolErrorsInARow: 3,
-    maxTokensPerCall: 16_000,
+    fallbackTokensPerCall: 64_000,
   });
   const plan = limitsFor('project_plan', settings);
   assert.equal(plan.maxIterations, budgetLimits.planIterations.initial);
-  assert.equal(plan.maxInputTokens, budgetLimits.planInputTokens.initial);
-  assert.equal(plan.maxTokensPerCall, 32_000);
   assert.deepEqual(limitsFor('xref_expand', settings), limitsFor('request', settings));
   assert.deepEqual(limitsFor('fallback_nav', settings), limitsFor('request', settings));
+  // Tokens are not a setting any more: only steps, time and the plan size are.
+  assert.deepEqual(Object.keys(budgetLimits).sort(), [
+    'maxPlanItems',
+    'planIterations',
+    'requestIterations',
+  ]);
 
   const limits = limitsFor('request', settings);
   const usage = {
@@ -267,13 +269,13 @@ test('budgets come from settings and usage is counted per attempt', () => {
   };
   assert.equal(budgetStop(usage, limits, 1, 0), undefined);
   assert.equal(budgetStop({ ...usage, iterations: 14 }, limits, 1, 0), 'iterations');
-  assert.equal(budgetStop({ ...usage, cacheWrite: 10_000 }, limits, 1, 0), 'input_tokens');
-  assert.equal(budgetStop({ ...usage, output: 24_000 }, limits, 1, 0), 'output_tokens');
-  assert.equal(budgetStop(usage, limits, 1, 15 * 60_000), 'wall_clock');
+  // However many tokens a run uses, tokens alone never stop it.
   assert.equal(
-    budgetStop({ ...usage, iterations: 27, output: 47_000 }, limits, 2, 29 * 60_000),
+    budgetStop({ ...usage, input: 50_000_000, cacheRead: 9_000_000, output: 3_000_000 }, limits, 1, 0),
     undefined,
   );
+  assert.equal(budgetStop(usage, limits, 1, 15 * 60_000), 'wall_clock');
+  assert.equal(budgetStop({ ...usage, iterations: 27 }, limits, 2, 29 * 60_000), undefined);
   assert.equal(budgetStop({ ...usage, iterations: 14 }, limits, 0, 0), 'iterations');
 
   const pricing = { priced: { input: 2, output: 10, cacheRead: 0.1, cacheWrite: 2.5 } };

@@ -166,12 +166,6 @@ export function createAgentServices(deps: AgentServiceDeps) {
     return words.every((w) => hay.includes(w));
   }
   function browsing() {
-    const s = deps.settings();
-    if (!s.acceptedTerms)
-      throw new ServiceError(
-        'needs_user',
-        'The user has not accepted the source-access notice in Settings.',
-      );
     // A stop on the site holds for every account and for Claude as much as for the queue.
     const why = deps.halted();
     if (why) throw new ServiceError('needs_user', why);

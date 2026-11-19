@@ -131,13 +131,13 @@ export const pacingLimits = {
   intraChapterDelayMs: { min: 500, max: 60_000, initial: 1500 },
   activeWorkers: { min: 1, max: 4, initial: 2 },
 } as const satisfies Record<keyof Pacing, { min: number; max: number; initial: number }>;
+/**
+ * Claude's working limits. Tokens are not capped by the app: a run ends when Claude is done, at its
+ * step limit, or at its time limit, and at a limit it asks whether to continue.
+ */
 export const budgetLimits = {
   requestIterations: { min: 2, max: 40, initial: 14 },
-  requestInputTokens: { min: 20_000, max: 2_000_000, initial: 150_000 },
-  requestOutputTokens: { min: 2_000, max: 200_000, initial: 24_000 },
   planIterations: { min: 2, max: 60, initial: 24 },
-  planInputTokens: { min: 40_000, max: 4_000_000, initial: 400_000 },
-  planOutputTokens: { min: 4_000, max: 400_000, initial: 64_000 },
   maxPlanItems: { min: 1, max: 60, initial: 30 },
 } as const satisfies Record<keyof Budgets, { min: number; max: number; initial: number }>;
 
@@ -164,7 +164,6 @@ export const defaultSettings: Settings = {
   stalenessDays: 0,
   autoRefreshStale: false,
   keepVersions: 3,
-  acceptedTerms: false,
   textSharing: 'outline',
   // Screenshots carry code text to Claude, so they are never sent until the user allows it (R9).
   visualFallback: false,
@@ -180,7 +179,6 @@ export const settingsPatch = z
     stalenessDays: z.number().int().min(0).max(3650),
     autoRefreshStale: z.boolean(),
     keepVersions: z.number().int().min(1).max(50),
-    acceptedTerms: z.boolean(),
     textSharing: z.enum(['none', 'outline', 'excerpts']),
     visualFallback: z.boolean(),
     pacing: bounded(pacingLimits),

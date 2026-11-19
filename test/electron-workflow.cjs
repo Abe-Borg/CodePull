@@ -191,20 +191,6 @@ async function exercise() {
     assert.equal(state.hasKey, true);
     assert.ok(!JSON.stringify(await ws.state()).includes(KEY), 'the key never reaches the renderer');
 
-    // Claude is not used until the data-use notice is accepted, and never without an account.
-    await assert.rejects(
-      ws.startRun({
-        mode: 'quick',
-        request: 'fire pump sources',
-        accountId: '',
-        includeDocx: false,
-        forceRefresh: false,
-      }),
-      /accept the data-use notice/,
-    );
-    await ws.settings({
-      acceptedTerms: true,
-    });
     await ws.account('add', '', 'Work subscription');
     const [account] = (await ws.state()).accounts;
     const site = fixture.createSite();
@@ -872,12 +858,46 @@ async function exercise() {
     assert.deepEqual(state.models, []);
     assert.ok((await ws.search('placeholder')).length >= 3);
     assert.ok(state.usage.input > 0 && state.usage.estCostUsd > 0);
+
+    // 8. Deleting all content keeps settings, the key, accounts and their sign-ins, and the app goes
+    // on working without a restart.
+    await ws.key('set', KEY);
+    await ws.settings({ stalenessDays: 45 });
+    const kept = await ws.state();
+    assert.ok(kept.pulls.length && kept.plans.length && kept.jobs.length && kept.runs.length);
+    const jar = session.fromPartition('persist:acct-' + account.id).cookies;
+    const cookies = (await jar.get({})).length;
+    const files = (dir) =>
+      fs.existsSync(dir)
+        ? fs
+            .readdirSync(dir, { withFileTypes: true })
+            .flatMap((e) => (e.isDirectory() ? files(path.join(dir, e.name)) : [e.name]))
+        : [];
+    assert.ok(files(path.join(workDir, 'artifacts')).length > 0);
+    await assert.rejects(ws.clearContent('delete'), /DELETE|Invalid/);
+    await ws.clearContent('DELETE');
+    state = await ws.state();
+    assert.deepEqual([state.pulls, state.plans, state.jobs, state.runs], [[], [], [], []]);
+    assert.deepEqual(files(path.join(workDir, 'artifacts')), [], 'no document is left on disk');
+    assert.equal(state.hasKey, true, 'the API key stays');
+    assert.equal(state.settings.stalenessDays, 45, 'settings stay');
+    assert.deepEqual(
+      state.accounts.map((a) => [a.id, a.label, a.status]),
+      kept.accounts.map((a) => [a.id, a.label, a.status]),
+      'accounts stay as they were',
+    );
+    assert.equal((await jar.get({})).length, cookies, 'the sign-in session is untouched');
+    assert.deepEqual(state.usage, kept.usage, "this month's Claude usage stays true");
+    // Nothing is left behind that the queue or a request could trip over: the next pull just works.
+    const again = await settled(await exact('90.2'));
+    assert.equal(again.status, 'complete', again.detail);
+    assert.equal((await ws.state()).pulls.length, 1);
     console.log(
       'Passed the product workflow: model discovery and key lifecycle, a plain-language request through the tool loop, ' +
         'a clarifying question, project facts and a drafted plan, the approval gate, automated batch pulls, ' +
         'cross-reference following, bundle contents and checksums, tool arguments that cannot name an address, ' +
         'text sharing held at its level, facts kept across a question, a Claude search for a page the catalog ' +
-        'could not place, and credential refusal.',
+        'could not place, credential refusal, and deleting all content while keeping settings and sign-ins.',
     );
   } finally {
     await ws.stop().catch(() => {});

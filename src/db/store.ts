@@ -578,13 +578,14 @@ export class Store {
       isModelText: !!r.is_model_text,
       status: str(r, 'verify_status'),
       changed: !!r.text_changed,
+      dismissed: !!r.dismissed_at,
     };
   }
   pulls(query = '') {
     const words = [...new Set(query.match(/[\p{L}\p{N}]+/gu))];
     const select = `SELECT id, pulled_at, needs_review, reviewed_at, jurisdiction, code_id, edition,
       target_canonical, scope_kind, custom_scope_json, text_basis, code_title, header_line, source_url,
-      account_label, is_sample, is_model_text, verify_status, text_changed,
+      account_label, is_sample, is_model_text, verify_status, text_changed, dismissed_at,
       coalesce(json_extract(verify_report_json, '$.stats.gaps'), 0) AS gap_count
       FROM pulls WHERE ${active}`;
     return (
@@ -596,6 +597,63 @@ export class Store {
           )
         : this.all(`${select} ORDER BY pulled_at DESC`)
     ).map((r) => this.summary(r));
+  }
+  /**
+   * Take a request or a pull off the home screen's recent list, or every one when no ID is given.
+   * Nothing else changes. A request still working or waiting for an answer stays on the list.
+   */
+  dismiss(list: 'requests' | 'pulls', id?: string) {
+    const at = now();
+    if (list === 'pulls') {
+      if (id) this.run('UPDATE pulls SET dismissed_at=? WHERE id=? AND dismissed_at IS NULL', at, id);
+      else this.run('UPDATE pulls SET dismissed_at=? WHERE dismissed_at IS NULL', at);
+      return;
+    }
+    const finished = "status NOT IN ('running','awaiting_user') AND dismissed_at IS NULL";
+    if (!id) {
+      this.run(`UPDATE agent_runs SET dismissed_at=? WHERE ${finished}`, at);
+      return;
+    }
+    const row = this.one('SELECT status FROM agent_runs WHERE id=?', id);
+    if (!row) throw Error('Request not found.');
+    if (row.status === 'running' || row.status === 'awaiting_user')
+      throw Error('This request is still working. Stop it first.');
+    this.run(`UPDATE agent_runs SET dismissed_at=? WHERE id=? AND ${finished}`, at, id);
+  }
+  /**
+   * Delete everything the user pulled, planned, queued or asked, and the activity log. Accounts and
+   * their session records, settings and the site catalog stay. A request's row keeps only its token
+   * counts and cost, so this month's usage stays true; rows without request text are not listed.
+   */
+  clearContent() {
+    this.tx(() => {
+      for (const sql of [
+        'DELETE FROM job_items',
+        'DELETE FROM queue_jobs',
+        'DELETE FROM reissues',
+        'DELETE FROM artifacts',
+        'DELETE FROM bundles',
+        `UPDATE agent_runs SET request_text=NULL, plan_id=NULL, messages_json='[]',
+           pending_question_json=NULL, log_json='[]', summary=NULL,
+           result_json='{"pullIds":[],"jobIds":[]}', options_json='{"includeDocx":false,"forceRefresh":false}',
+           dismissed_at=NULL,
+           status=CASE WHEN status IN ('running','awaiting_user') THEN 'cancelled' ELSE status END`,
+        'DELETE FROM pull_items',
+        'DELETE FROM plans',
+        'DELETE FROM projects',
+        'DELETE FROM pulls_fts',
+        'UPDATE pulls SET superseded_by=NULL, derived_from=NULL',
+        'DELETE FROM pulls',
+        'DELETE FROM logs',
+      ])
+        this.db.exec(sql);
+    });
+  }
+  /** Requests the user took off the home screen's recent list. */
+  dismissedRuns(): Set<string> {
+    return new Set(
+      this.all('SELECT id FROM agent_runs WHERE dismissed_at IS NOT NULL').map((r) => str(r, 'id')),
+    );
   }
   pullRow(id: string) {
     const r = this.one("SELECT * FROM pulls WHERE id=? AND status!='deleted'", id);

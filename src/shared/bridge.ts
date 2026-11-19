@@ -159,6 +159,8 @@ export interface Pull extends PullReview {
   isModelText: boolean;
   status: string;
   changed: boolean;
+  /** Taken off the home screen's recent list by the user. It stays in the library. */
+  dismissed: boolean;
 }
 export interface Check {
   id: string;
@@ -197,13 +199,12 @@ export interface Pacing {
   /** Accounts that may pull at the same time (hard maximum 4). */
   activeWorkers: number;
 }
+/** Claude's working limits. Tokens are not capped: a run is bounded by its steps and its time. */
 export interface Budgets {
+  /** Model calls one plain-language request may make before it stops and asks to continue. */
   requestIterations: number;
-  requestInputTokens: number;
-  requestOutputTokens: number;
+  /** Model calls one project plan may make before it stops and asks to continue. */
   planIterations: number;
-  planInputTokens: number;
-  planOutputTokens: number;
   /** Largest plan Claude may draft (hard maximum 60). */
   maxPlanItems: number;
 }
@@ -216,11 +217,6 @@ export interface Settings {
   autoRefreshStale: boolean;
   /** Superseded revisions kept per exact key. */
   keepVersions: number;
-  /**
-   * The user accepted the source-access notice, which also states the site's own position on
-   * automated access. Nothing touches the site before this.
-   */
-  acceptedTerms: boolean;
   textSharing: TextSharing;
   /**
    * Let Claude look at screenshots of a page when the reader cannot find a section or its chapter.
@@ -274,6 +270,8 @@ export interface AgentRun {
   model: string;
   createdAt: string;
   updatedAt: string;
+  /** Taken off the home screen's recent list by the user. Its plan, pulls and cost stay. */
+  dismissed: boolean;
 }
 export interface State {
   accounts: Account[];
@@ -423,6 +421,16 @@ export interface Bridge {
   diagnostics(action: 'export' | 'outline', accountId?: string): Promise<boolean>;
   /** Remove the database rows, documents, browser profiles and saved key, then quit. */
   wipeAll(confirm: 'WIPE'): Promise<void>;
+  /**
+   * Delete every pull, document, plan, queued job, request, bundle, catalog entry and log line.
+   * Settings, the API key, accounts, their saved passwords and their sign-in sessions stay.
+   */
+  clearContent(confirm: 'DELETE'): Promise<void>;
+  /**
+   * Take one entry, or every entry, off the home screen's recent list. Nothing is deleted: a pull
+   * stays in the library, and a request keeps its plan, its pulls and its cost.
+   */
+  dismiss(list: 'requests' | 'pulls', id?: string): Promise<void>;
 }
 declare global {
   interface Window {
