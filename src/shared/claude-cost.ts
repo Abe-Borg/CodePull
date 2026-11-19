@@ -24,10 +24,9 @@ const PER_MILLION = 1_000_000;
 const inputRate = (price: ModelPrice) => Math.max(price.input, price.cacheWrite, price.cacheRead);
 
 /**
- * The most one run can cost when it stops at these token limits. Every input token is priced at the
- * dearest input rate, although most of a run's input is read from the cache at a small fraction of
- * it. That margin also covers the input of the one model call a run makes past its input limit
- * before the limit is checked again.
+ * The most one run can cost when it sends at most these tokens and receives at most these. Every
+ * input token is priced at the dearest input rate: a search's requests may miss the cache, and are
+ * then billed as cache writes.
  */
 export function runCeiling(price: ModelPrice, inputTokens: number, outputTokens: number): number {
   return (
@@ -63,8 +62,10 @@ export function pullCeiling(
 ): PullCeiling | undefined {
   const price = priceOf(outlook, model);
   if (!price) return undefined;
-  // A search runs with `limitsFor('fallback_nav')`: the request limits. The limit is checked before
-  // each model call, so one reply may cross the output limit.
+  // A search runs with `limitsFor('fallback_nav')`: the request limits. Its input limit is checked
+  // against each request before it is sent, so its input never passes the limit. Its output limit is
+  // checked before each request too, so the last reply may cross it by up to one reply. The look
+  // checks its own input limit the same way, and has no more steps than its output allows for.
   const search = runCeiling(
     price,
     budgets.requestInputTokens,
@@ -106,7 +107,12 @@ export function project(
 }
 
 /** Nothing spent. */
-export const noSpend = (): ClaudeSpend => ({ estCostUsd: 0, tokens: 0, running: false });
+export const noSpend = (): ClaudeSpend => ({
+  estCostUsd: 0,
+  tokens: 0,
+  unpricedTokens: 0,
+  running: false,
+});
 
 /** The sum of several pieces of work. */
 export function addSpend(...spends: (ClaudeSpend | undefined)[]): ClaudeSpend {
@@ -115,10 +121,22 @@ export function addSpend(...spends: (ClaudeSpend | undefined)[]): ClaudeSpend {
     if (!spend) continue;
     total.estCostUsd += spend.estCostUsd;
     total.tokens += spend.tokens;
+    total.unpricedTokens += spend.unpricedTokens;
     total.running ||= spend.running;
   }
   return total;
 }
+
+/**
+ * One row per queue job. Two plans that ask for the same section share one job, and the job list
+ * holds it once for each of them, with the same Claude spend.
+ */
+export function uniqueJobs(jobs: readonly Job[]): Job[] {
+  return [...new Map(jobs.map((job) => [job.id, job])).values()];
+}
+
+/** What a set of jobs cost, each job counted once. */
+export const spentOn = (jobs: readonly Job[]) => addSpend(...uniqueJobs(jobs).map((job) => job.claude));
 
 /** Running now: the job's own Claude run is working, not a run left over from before a restart. */
 export const claudeWorking = (job: Job) =>
@@ -153,11 +171,12 @@ export function queueOutlook(
   outlook: ClaudeOutlook,
   ceiling: PullCeiling | undefined,
 ): QueueOutlook {
-  const remaining = jobs.filter(stillToRun).length;
+  const unique = uniqueJobs(jobs);
+  const remaining = unique.filter(stillToRun).length;
   return {
-    spent: addSpend(...jobs.map((job) => job.claude)),
+    spent: spentOn(unique),
     remaining,
-    working: jobs.filter(claudeWorking),
+    working: unique.filter(claudeWorking),
     ...project(remaining, outlook, ceiling),
   };
 }

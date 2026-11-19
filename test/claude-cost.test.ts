@@ -15,6 +15,7 @@ import {
   averagePerPull,
   claudeWorking,
   HISTORY_MIN,
+  spentOn,
   project,
   pullCeiling,
   queueOutlook,
@@ -137,15 +138,15 @@ const job = (status: Job['status'], claude?: Job['claude']): Job => ({
 });
 
 test('the queue adds up what was spent and projects only the pulls still to run', () => {
-  const live = { estCostUsd: 0.04, tokens: 9_000, running: true };
+  const live = { estCostUsd: 0.04, tokens: 9_000, unpricedTokens: 0, running: true };
   const jobs = [
     job('queued'),
     job('searching', live),
-    job('complete', { estCostUsd: 0.1, tokens: 20_000, running: false }),
-    job('blocked', { estCostUsd: 0.2, tokens: 30_000, running: false }),
+    job('complete', { estCostUsd: 0.1, tokens: 20_000, unpricedTokens: 0, running: false }),
+    job('blocked', { estCostUsd: 0.2, tokens: 30_000, unpricedTokens: 0, running: false }),
     job('failed'),
     // A run recorded as working on a job that is no longer running is not Claude working now.
-    job('cancelled', { estCostUsd: 0, tokens: 100, running: true }),
+    job('cancelled', { estCostUsd: 0, tokens: 100, unpricedTokens: 100, running: true }),
   ];
   assert.deepEqual(
     jobs.map(stillToRun),
@@ -156,6 +157,7 @@ test('the queue adds up what was spent and projects only the pulls still to run'
   const q = queueOutlook(jobs, outlook(), ceiling);
   close(q.spent.estCostUsd, 0.34);
   assert.equal(q.spent.tokens, 59_100);
+  assert.equal(q.spent.unpricedTokens, 100);
   assert.equal(q.spent.running, true);
   assert.equal(q.remaining, 2);
   close(q.ceilingUsd!, 2 * ceiling.total);
@@ -165,6 +167,18 @@ test('the queue adds up what was spent and projects only the pulls still to run'
     ['searching'],
   );
   assert.equal(claudeWorking(jobs[5]!), false);
+
+  // Two plans that ask for the same section share one job, listed once for each plan. It is
+  // counted once: its cost, its place among the pulls still to run, and Claude working on it.
+  const shared = [
+    ...jobs,
+    ...jobs.slice(0, 3).map((j) => ({ ...j, planId: 'p2', itemId: randomUUID() })),
+  ];
+  const again = queueOutlook(shared, outlook(), ceiling);
+  assert.deepEqual(again.spent, q.spent);
+  assert.equal(again.remaining, 2);
+  assert.equal(again.working.length, 1);
+  assert.deepEqual(spentOn(shared), q.spent);
 });
 
 function workspace(t: TestContext, migrations = path.resolve('src/db/migrations')) {
@@ -296,6 +310,50 @@ test('each pull, plan and the history carry what Claude cost on them, live while
   const again = w.open();
   assert.equal(again.runs.get(search.id)!.jobId, first.job.id);
   assert.equal(again.runs.get(look.id)!.jobId, first.job.id);
+});
+
+test('a run on a model with no listed price is an unknown cost, never a free one', (t) => {
+  const db = workspace(t).open();
+  const account = db.addAccount('Engineering');
+  const priced = approved(db, account, '40.2');
+  const unpriced = approved(db, account, '40.3');
+  claudeRun(db, { jobId: priced.job.id });
+  // `estimateCost` prices a model the list does not have at nothing.
+  claudeRun(db, {
+    jobId: unpriced.job.id,
+    model: 'model-without-a-price',
+    usage: { iterations: 1, input: 5_000, output: 300, cacheRead: 0, cacheWrite: 0, estCostUsd: 0 },
+  });
+  const jobs = new Map(db.jobs().map((j) => [j.id, j]));
+  assert.equal(jobs.get(priced.job.id)!.claude!.unpricedTokens, 0);
+  assert.deepEqual(jobs.get(unpriced.job.id)!.claude, {
+    estCostUsd: 0,
+    tokens: 5_300,
+    unpricedTokens: 5_300,
+    running: false,
+  });
+  // The projection learns only from pulls whose cost is known.
+  db.finish(priced.job.id, 'complete', 'Saved.');
+  db.finish(unpriced.job.id, 'complete', 'Saved.');
+  const history = db.claudeHistory();
+  assert.equal(history.pulls, 1);
+  assert.equal(history.helped, 1);
+  close(history.estCostUsd, 0.1);
+});
+
+test('a section two plans ask for is one pull, and its Claude cost is counted once', (t) => {
+  const db = workspace(t).open();
+  const account = db.addAccount('Engineering');
+  const first = approved(db, account, '40.2');
+  const second = approved(db, account, '40.2');
+  assert.equal(second.job.id, first.job.id, 'the second plan waits on the same pull');
+  claudeRun(db, { jobId: first.job.id });
+  const rows = db.jobs().filter((j) => j.id === first.job.id);
+  assert.equal(rows.length, 2, 'listed once for each plan');
+  close(spentOn(rows).estCostUsd, 0.1);
+  const q = queueOutlook(rows, outlook(), pullCeiling(outlook(), budgets, false));
+  close(q.spent.estCostUsd, 0.1);
+  assert.equal(q.remaining, 1);
 });
 
 test('runs recorded by the previous version are linked to their pulls from the log and the look’s own result', (t) => {

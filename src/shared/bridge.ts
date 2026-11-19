@@ -148,9 +148,12 @@ export interface Job {
 }
 /** Claude calls made for one piece of work, as recorded so far. An estimate from the price list. */
 export interface ClaudeSpend {
+  /** What the priced runs cost. Runs on a model with no listed price add nothing here. */
   estCostUsd: number;
   /** Input (cached or not) and output tokens. */
   tokens: number;
+  /** Tokens of runs whose model had no listed price: their cost is unknown, not nothing. */
+  unpricedTokens: number;
   /** One of the runs is still working. */
   running: boolean;
 }
@@ -295,7 +298,10 @@ export interface ClaudeOutlook {
   look: { inputTokens: number; outputTokens: number };
   /** The output ceiling of one model call in a search for a page. */
   searchTokensPerCall: number;
-  /** The last finished pulls (at most `HISTORY_PULLS`), how many Claude helped with, and its cost. */
+  /**
+   * The last finished pulls (at most `HISTORY_PULLS`), how many Claude helped with, and its cost.
+   * A pull Claude worked on with a model that had no listed price is left out: its cost is unknown.
+   */
   history: { pulls: number; helped: number; estCostUsd: number };
 }
 export interface AgentRun {

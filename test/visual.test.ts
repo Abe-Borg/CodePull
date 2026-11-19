@@ -67,7 +67,7 @@ function setup(
       .at(-1)!
       .messages.at(-1)!
       .content.find((b) => b.type === 'tool_result')?.content ?? '';
-  return { run, calls, opened, lastResult };
+  return { run, calls, opened, lastResult, page };
 }
 const start = { name: 'mark_start', input: { mark: 1 } };
 const end = { name: 'mark_end', input: { mark: 2, include: false } };
@@ -116,16 +116,46 @@ test('a link the app may not open is refused without opening anything', async ()
   assert.match(lastResult(), /not an openable link/);
 });
 
-test('a look stops at its input limit, so what it can cost has a ceiling', async () => {
+test('a look never sends past its input limit, so what it can cost has a ceiling', async () => {
   const scroll = { name: 'scroll', input: { direction: 'down' } };
-  const each = Math.ceil(VISUAL_LIMITS.inputTokens / 2);
+  // Two requests of 40,000 fit in 100,000; a third would not, so it is never sent.
   const { run, calls } = setup([scroll, scroll, scroll, scroll], async () => captured, {
-    input_tokens: each,
+    input_tokens: 40_000,
     output_tokens: 2,
   });
   await assert.rejects(
     run(),
     (error) => error instanceof VisualGiveUp && /token limit/.test(error.message),
   );
-  assert.equal(calls.length, 2, 'Claude was asked again after the limit was reached');
+  assert.equal(calls.length, 2);
+  assert.ok(2 * 40_000 <= VISUAL_LIMITS.inputTokens);
+});
+
+test('a larger screenshot counts toward the next request before it is sent', async () => {
+  const scroll = { name: 'scroll', input: { direction: 'down' } };
+  const png = (width: number, height: number) => {
+    const bytes = Buffer.alloc(24);
+    bytes.write('\x89PNG\r\n\x1a\n', 0, 'latin1');
+    bytes.write('IHDR', 12, 'ascii');
+    bytes.writeUInt32BE(width, 16);
+    bytes.writeUInt32BE(height, 20);
+    return bytes;
+  };
+  const same = setup([scroll, scroll, scroll], async () => captured, {
+    input_tokens: 40_000,
+    output_tokens: 2,
+  });
+  same.page.screenshot = async () => png(1000, 800);
+  await assert.rejects(same.run(), VisualGiveUp);
+  assert.equal(same.calls.length, 2);
+  // The window grew: its next screenshot adds (4000 x 4000 - 1000 x 800) / 750 tokens, which leaves
+  // no room for a second request of the same size.
+  const shots = [png(1000, 800), png(4000, 4000)];
+  const grown = setup([scroll, scroll, scroll], async () => captured, {
+    input_tokens: 40_000,
+    output_tokens: 2,
+  });
+  grown.page.screenshot = async () => shots.shift() ?? png(4000, 4000);
+  await assert.rejects(grown.run(), VisualGiveUp);
+  assert.equal(grown.calls.length, 1);
 });

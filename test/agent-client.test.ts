@@ -249,13 +249,21 @@ test('budgets come from settings and usage is counted per attempt', () => {
     wallClockMs: 15 * 60_000,
     maxToolErrorsInARow: 3,
     maxTokensPerCall: 16_000,
+    inputBeforeSending: false,
   });
   const plan = limitsFor('project_plan', settings);
   assert.equal(plan.maxIterations, budgetLimits.planIterations.initial);
   assert.equal(plan.maxInputTokens, budgetLimits.planInputTokens.initial);
   assert.equal(plan.maxTokensPerCall, 32_000);
   assert.deepEqual(limitsFor('xref_expand', settings), limitsFor('request', settings));
-  assert.deepEqual(limitsFor('fallback_nav', settings), limitsFor('request', settings));
+  // The queue's search for a page has the request limits, and checks its input limit against each
+  // request before sending it, so the queue can say what it costs at most.
+  assert.deepEqual(
+    { ...limitsFor('fallback_nav', settings), inputBeforeSending: false },
+    limitsFor('request', settings),
+  );
+  assert.equal(limitsFor('fallback_nav', settings).inputBeforeSending, true);
+  assert.equal(limitsFor('request', settings).inputBeforeSending, false);
 
   const limits = limitsFor('request', settings);
   const usage = {
@@ -275,6 +283,12 @@ test('budgets come from settings and usage is counted per attempt', () => {
     undefined,
   );
   assert.equal(budgetStop({ ...usage, iterations: 14 }, limits, 0, 0), 'iterations');
+  // A request that would carry the run past its input limit is not sent, where that is checked.
+  const search = limitsFor('fallback_nav', settings);
+  assert.equal(budgetStop(usage, limits, 1, 0, 20_000), undefined, 'a watched run checks after');
+  assert.equal(budgetStop(usage, search, 1, 0, 1), undefined, 'exactly at the limit is allowed');
+  assert.equal(budgetStop(usage, search, 1, 0, 2), 'input_tokens');
+  assert.equal(budgetStop({ ...usage, cacheWrite: 10_000 }, search, 1, 0), 'input_tokens');
 
   const pricing = { priced: { input: 2, output: 10, cacheRead: 0.1, cacheWrite: 2.5 } };
   const response = {

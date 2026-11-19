@@ -377,7 +377,8 @@ plan's progress line shows its total. **Change limits** opens Settings, where th
 limits shows the most one pull can cost as you change them.
 
 These are estimates from the price list in the app, not a bill. If the list has no price for your
-model, amounts show as unknown. Without an API key the queue never calls Claude: a pull it cannot find
+model, amounts show as unknown, and so does work Claude already did on such a model (or "over" the
+part that had a price). Without an API key the queue never calls Claude: a pull it cannot find
 stops and waits for you, and the panel says so.
 
 ### Pulls that need attention

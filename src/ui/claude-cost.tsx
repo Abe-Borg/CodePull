@@ -1,13 +1,14 @@
 import { ArrowRight, LoaderCircle } from 'lucide-react';
-import type { Job, Plan } from '../shared/bridge';
+import type { ClaudeSpend, Job, Plan } from '../shared/bridge';
 import {
-  addSpend,
   claudeWorking,
   HISTORY_MIN,
   project,
   pullCeiling,
   queueOutlook,
+  spentOn,
   stillToRun,
+  uniqueJobs,
 } from '../shared/claude-cost';
 import { Notice } from './components';
 import { useWorkspace } from './context';
@@ -15,6 +16,22 @@ import { compact, money, plural, sectionLabel } from './format';
 
 /** An amount, or "unknown" when the price list has no price for the model. */
 export const estimate = (usd: number | undefined) => (usd === undefined ? 'unknown' : money(usd));
+
+/**
+ * What was spent, as an amount. Runs on a model with no listed price make it "over" the priced part,
+ * or unknown when nothing was priced: never a smaller figure than was really spent.
+ */
+export const spentValue = (spend: ClaudeSpend) =>
+  !spend.unpricedTokens
+    ? money(spend.estCostUsd)
+    : spend.estCostUsd > 0
+      ? 'over ' + money(spend.estCostUsd)
+      : 'unknown';
+/** "est. $0.12", "est. over $0.12" or "cost unknown". */
+const costText = (spend: ClaudeSpend) => {
+  const value = spentValue(spend);
+  return value === 'unknown' ? 'cost unknown' : 'est. ' + value;
+};
 
 /** Why the queue cannot call Claude now, or nothing when it can. */
 function unavailable(state: ReturnType<typeof useWorkspace>['state']) {
@@ -61,8 +78,14 @@ export function ClaudeCostPanel({ jobs, scope }: { jobs: Job[]; scope: string })
           <div className="cost-figures">
             <Figure
               label="Spent so far"
-              value={money(q.spent.estCostUsd)}
-              note={compact(q.spent.tokens) + ' tokens'}
+              value={spentValue(q.spent)}
+              note={
+                compact(q.spent.tokens) +
+                ' tokens' +
+                (q.spent.unpricedTokens
+                  ? ', ' + compact(q.spent.unpricedTokens) + ' with no listed price'
+                  : '')
+              }
             />
             <Figure
               label="Likely for the rest"
@@ -90,8 +113,8 @@ export function ClaudeCostPanel({ jobs, scope }: { jobs: Job[]; scope: string })
           {q.working.map((job) => (
             <p className="cost-live" key={job.id} data-job={job.id}>
               <LoaderCircle size={13} className="spin" aria-hidden="true" />
-              Claude is working on {sectionLabel(job.target)} of {job.target.codeId}: est.{' '}
-              {money(job.claude!.estCostUsd)} so far · {compact(job.claude!.tokens)} tokens
+              Claude is working on {sectionLabel(job.target)} of {job.target.codeId}:{' '}
+              {costText(job.claude!)} so far · {compact(job.claude!.tokens)} tokens
             </p>
           ))}
           {off ? (
@@ -130,8 +153,8 @@ export function JobClaude({ job }: { job: Job }) {
   return (
     <p className={working ? 'cost-live' : 'hint'}>
       {working && <LoaderCircle size={13} className="spin" aria-hidden="true" />}
-      {working ? 'Claude is working on this pull' : 'Claude was asked to help with this pull'}: est.{' '}
-      {money(job.claude.estCostUsd)}
+      {working ? 'Claude is working on this pull' : 'Claude was asked to help with this pull'}:{' '}
+      {costText(job.claude)}
       {working ? ' so far' : ''} · {compact(job.claude.tokens)} tokens
     </p>
   );
@@ -139,8 +162,8 @@ export function JobClaude({ job }: { job: Job }) {
 
 /** " · Claude est. $0.12" for a plan's progress line, or nothing when Claude was not asked. */
 export function planClaudeNote(jobs: Job[]) {
-  const spent = addSpend(...jobs.map((j) => j.claude));
-  return spent.tokens ? ' · Claude est. ' + money(spent.estCostUsd) : '';
+  const spent = spentOn(jobs);
+  return spent.tokens ? ' · Claude ' + costText(spent) : '';
 }
 
 /**
@@ -165,7 +188,11 @@ export function PlanClaude({
   const outlook = state.claude;
   const ceiling = pullCeiling(outlook, state.settings.budgets, state.settings.visualFallback);
   const drafting = plan.claude?.tokens ? plan.claude : undefined;
-  const drafted = drafting ? ` Drafting this plan cost est. ${money(drafting.estCostUsd)}.` : '';
+  const drafted = drafting
+    ? drafting.unpricedTokens && !drafting.estCostUsd
+      ? ' What drafting this plan cost is unknown.'
+      : ` Drafting this plan cost est. ${spentValue(drafting)}.`
+    : '';
   if (plan.status === 'draft') {
     if (!pulls) return <>Claude: nothing, because nothing needs a page load.{drafted}</>;
     if (unavailable(state))
@@ -188,13 +215,13 @@ export function PlanClaude({
       </>
     );
   }
-  const spent = addSpend(...jobs.map((j) => j.claude));
-  const remaining = jobs.filter(stillToRun).length;
+  const spent = spentOn(jobs);
+  const remaining = uniqueJobs(jobs).filter(stillToRun).length;
   const rest = project(remaining, outlook, ceiling).ceilingUsd;
   return (
     <>
-      Claude: est. {money(spent.estCostUsd)} on these pulls so far
-      {drafting && ` and ${money(drafting.estCostUsd)} drafting the plan`}
+      Claude: {costText(spent)} on these pulls so far
+      {drafting && ` and ${costText(drafting)} drafting the plan`}
       {remaining > 0 && `. At most ${estimate(rest)} for the ${plural(remaining, unit)} still to run`}.
     </>
   );

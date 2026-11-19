@@ -160,6 +160,14 @@ export async function lookForSection(deps: VisualDeps): Promise<SourceCapture> {
   };
   let started = false;
   let loads = 0;
+  /**
+   * An upper bound on the input of the next request, so the look never sends past its input limit:
+   * the last request, its reply, and the text added since. Each request carries one screenshot of
+   * the same window, which replaces the one before; a larger one adds its extra pixels at the
+   * documented rate of one token per 750.
+   */
+  let nextInput = 0;
+  let shotPixels = 0;
   const transcript: Message[] = [];
   let note = 'This is the page CodePull has open.';
 
@@ -171,6 +179,10 @@ export async function lookForSection(deps: VisualDeps): Promise<SourceCapture> {
     } finally {
       await page.clearMarks();
     }
+    // Compared with the screenshot in the last request, which this one replaces.
+    const pixels = pngPixels(png);
+    if (pixels > shotPixels && shotPixels) nextInput += Math.ceil((pixels - shotPixels) / 750);
+    if (pixels) shotPixels = pixels;
     const openable = marks.filter((m) => m.kind === 'link' && m.href && deps.permitted(m.href));
     const text = [
       note,
@@ -197,7 +209,8 @@ export async function lookForSection(deps: VisualDeps): Promise<SourceCapture> {
     deps.signal?.throwIfAborted();
     if (step > VISUAL_LIMITS.actions)
       throw new VisualGiveUp(`Claude did not find the section within ${VISUAL_LIMITS.actions} steps.`);
-    if (usage.input + usage.cacheRead + usage.cacheWrite >= VISUAL_LIMITS.inputTokens)
+    const sent = usage.input + usage.cacheRead + usage.cacheWrite;
+    if (nextInput ? sent + nextInput > VISUAL_LIMITS.inputTokens : sent >= VISUAL_LIMITS.inputTokens)
       throw new VisualGiveUp('Claude did not find the section within the token limit for one look.');
     // Only the latest screenshot is sent. Earlier ones are replaced by a line.
     const latest = transcript.findLastIndex((m) => m.content.some((b) => b.type === 'image'));
@@ -225,6 +238,11 @@ export async function lookForSection(deps: VisualDeps): Promise<SourceCapture> {
     usage = addUsage(usage, reply.usage, deps.model, deps.pricing);
     usage.iterations += 1;
     deps.usage(usage);
+    nextInput =
+      (reply.usage.input_tokens ?? 0) +
+      (reply.usage.cache_read_input_tokens ?? 0) +
+      (reply.usage.cache_creation_input_tokens ?? 0) +
+      (reply.usage.output_tokens ?? 0);
     if (reply.stop_reason === 'refusal') throw new VisualGiveUp('Claude declined to look at this page.');
     const call = reply.content.find((b) => b.type === 'tool_use');
     if (!call || call.type !== 'tool_use') throw new VisualGiveUp('Claude did not point at anything.');
@@ -310,14 +328,23 @@ export async function lookForSection(deps: VisualDeps): Promise<SourceCapture> {
       note = call.name === 'scroll' ? 'The page after scrolling.' : note;
       view = await look();
     }
-    transcript.push({
+    const answer: Message = {
       role: 'user',
       content: [
         { type: 'tool_result', tool_use_id: call.id, content: result },
         ...(fresh ? view.blocks : [{ type: 'text' as const, text: 'The page has not changed.' }]),
       ],
-    });
+    };
+    transcript.push(answer);
+    // A token is never shorter than a byte. The line that replaces the earlier screenshot is counted too.
+    nextInput += Buffer.byteLength(JSON.stringify(withoutImages(answer))) + 64;
   }
+}
+
+/** Width times height of a PNG, from its header. 0 when the bytes are not a PNG. */
+function pngPixels(png: Buffer): number {
+  if (png.length < 24 || png.toString('ascii', 12, 16) !== 'IHDR') return 0;
+  return png.readUInt32BE(16) * png.readUInt32BE(20);
 }
 
 /** The reader refused the selection itself: a boundary Claude can move. Never a stop. */

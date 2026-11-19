@@ -45,6 +45,34 @@ test('a run started for a queued pull records the pull, so its cost shows on it'
   assert.ok(!('jobId' in h.runs.get(other)!), 'a request is not tied to a pull');
 });
 
+test('the queue’s search for a page never sends past its input limit; a watched request may', async () => {
+  const script = () =>
+    scriptedClient([
+      { calls: [lookup('a')], usage: { input_tokens: 6_000 } },
+      { calls: [lookup('b')], usage: { input_tokens: 7_000 } },
+      { text: 'Done.', usage: { input_tokens: 8_000 } },
+    ]);
+  const sent = (run: { usage: { input: number; cacheRead: number; cacheWrite: number } }) =>
+    run.usage.input + run.usage.cacheRead + run.usage.cacheWrite;
+  const searchClient = script();
+  const searchHarness = harness({ budgets: { requestInputTokens: 20_000 } as never });
+  const search = await createRuntime(searchHarness.deps(searchClient)).start(
+    request('Find § 1.1', { kind: 'fallback_nav', jobId: 'job-1' }),
+  ).done;
+  // The third request would carry the second (7,000), its reply and the new results: over 20,000.
+  assert.equal(searchClient.calls.length, 2);
+  assert.equal(search.status, 'awaiting_user');
+  assert.match(search.question?.text ?? '', /limit of 20,000 input tokens/);
+  assert.ok(sent(search) <= 20_000, String(sent(search)));
+
+  const requestClient = script();
+  const watched = await createRuntime(
+    harness({ budgets: { requestInputTokens: 20_000 } as never }).deps(requestClient),
+  ).start(request('x 1.1')).done;
+  assert.equal(requestClient.calls.length, 3, 'a watched request checks after each request');
+  assert.ok(sent(watched) > 20_000);
+});
+
 test('a request loop sends a frozen, cached prefix and an append-only transcript', async () => {
   const h = harness();
   const client = scriptedClient([

@@ -99,7 +99,8 @@ original plan and any signed-in notes stay out of the repository (see `.gitignor
 - **A Claude call made for a queued pull names the pull** (`RunSpec.jobId`, or `jobId` on a run the
   caller records itself). Without it, its cost is missing from the pull, the plan and the queue's
   Claude cost panel. Keep every such call bounded by limits that `pullCeiling` in
-  `src/shared/claude-cost.ts` prices, or the queue's "at most" figure stops being true.
+  `src/shared/claude-cost.ts` prices, with its input limit checked against each request before it is
+  sent (`Limits.inputBeforeSending`), or the queue's "at most" figure stops being true.
 - **Saved site passwords:** page programs in `src/sites/upcodes/sign-in.ts` take field names only;
   `test/security.test.ts` checks it. Sign-in uses `ctx.driver.openSignIn` and `ctx.driver.pace` so
   it is paced and halted like any load. Never retry a failed sign-in by itself.

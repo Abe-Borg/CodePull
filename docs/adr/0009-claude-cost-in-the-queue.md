@@ -27,19 +27,31 @@ therefore mostly zero, with an unpredictable number of bounded exceptions.
   queue never grants a search another allowance, so one pull has a ceiling: the search at the request
   limits plus one reply past the output limit, and the look at its fixed limits when it is on. The
   queue shows that ceiling times the pulls still waiting or running.
-- **The look at the page gained an input limit** (`VISUAL_LIMITS.inputTokens`, 100,000 in all, checked
-  before each request). It had a step limit and an output limit per step but no bound on input, so
-  its ceiling depended on screenshot sizes. The step limit is normally reached first.
-- **Every input token is priced at the dearest input rate** (a cache write) in the ceiling. Most of a
-  search's input is a cache read at a twentieth of that or less, so the margin is large; it also
-  covers the input of the one model call a run makes past its input limit before the limit is checked
-  again. The ceiling errs high, never low.
+- **The input limit is checked before a request is sent**, for the search (`Limits.inputBeforeSending`,
+  set for `fallback_nav` only) and for the look. A limit checked only against what was already sent
+  lets the last request carry the run past it, by as much as that request's whole input. Before each
+  request the run adds an upper bound on it: the last request's input, its reply, and the bytes of what
+  was added since (a token is never shorter than a byte; for the look, a larger screenshot adds its
+  extra pixels at one token per 750). The first request, the fixed instructions, is far below the
+  smallest input limit. Requests and plans the user is watching keep the old check, so their limits
+  behave as before.
+- **The look at the page gained an input limit** (`VISUAL_LIMITS.inputTokens`, 100,000 in all). It
+  had a step limit and an output limit per step but no bound on input, so its ceiling depended on
+  screenshot sizes. The step limit is normally reached first.
+- **Every input token is priced at the dearest input rate** (a cache write) in the ceiling: a request
+  that misses the cache is billed that way. Most of a search's input is a cache read at a twentieth of
+  that or less, so the ceiling errs high, never low.
 - **A projection beside the ceiling.** The pulls still to run times what Claude cost per pull over the
   last 200 finished pulls (`Store.claudeHistory`), shown once at least 10 have finished, and never
   above the ceiling.
 - **Unknown is not zero.** A model with no entry in `assets/pricing.json` shows its amounts as
-  unknown, with tokens still counted. Without a key, an available model or the accepted notice, the
-  queue makes no Claude calls and says so.
+  unknown, with tokens still counted. A recorded run that used tokens and was costed at nothing ran on
+  such a model (`estimateCost` prices it at 0): its tokens are counted as unpriced
+  (`ClaudeSpend.unpricedTokens`), what was spent shows as unknown or "over" the priced part, and its
+  pull is left out of the history the projection learns from. Without a key, an available model or
+  the accepted notice, the queue makes no Claude calls and says so.
+- **One pull, counted once.** Two plans that ask for the same section share one queue job, and the
+  job list holds it once for each plan. Sums over the queue go through `uniqueJobs`.
 - **The arithmetic is shared and runs in the screens** (`src/shared/claude-cost.ts`). The main process
   sends only inputs: the model, the prices of the models the key offers, the look's limits and the
   history. Settings can then show the ceiling for limits the user is still typing.

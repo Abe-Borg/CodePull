@@ -13,6 +13,12 @@ export interface Limits {
   maxToolErrorsInARow: number;
   /** Output ceiling for one model call, before the model's own maximum is applied. */
   maxTokensPerCall: number;
+  /**
+   * Check the input limit against the request about to be sent, not only against what was sent
+   * before it, so the run never sends past the limit. Set for the queue's search for a page, which
+   * nobody watches: the queue shows the most it can cost (`src/shared/claude-cost.ts`).
+   */
+  inputBeforeSending: boolean;
 }
 
 export const wallClockMs = 15 * 60_000;
@@ -28,6 +34,7 @@ export function limitsFor(kind: RunKind, settings: Settings): Limits {
     wallClockMs,
     maxToolErrorsInARow,
     maxTokensPerCall: plan ? 32_000 : 16_000,
+    inputBeforeSending: kind === 'fallback_nav',
   };
 }
 
@@ -91,16 +98,23 @@ export function addUsage(
 
 export type BudgetStop = 'iterations' | 'input_tokens' | 'output_tokens' | 'wall_clock';
 
-/** Which limit, if any, the run has reached with the allowances granted so far. */
+/**
+ * Which limit, if any, the run has reached with the allowances granted so far. `nextInput` is an
+ * upper bound on the input of the request about to be sent; it counts only where the limits say
+ * the input limit is checked before sending.
+ */
 export function budgetStop(
   usage: RunUsage,
   limits: Limits,
   allowances: number,
   activeMs: number,
+  nextInput = 0,
 ): BudgetStop | undefined {
   const granted = Math.max(1, allowances);
   if (usage.iterations >= limits.maxIterations * granted) return 'iterations';
-  if (usage.input + usage.cacheRead + usage.cacheWrite >= limits.maxInputTokens * granted)
+  const sent = usage.input + usage.cacheRead + usage.cacheWrite;
+  const cap = limits.maxInputTokens * granted;
+  if (limits.inputBeforeSending && nextInput > 0 ? sent + nextInput > cap : sent >= cap)
     return 'input_tokens';
   if (usage.output >= limits.maxOutputTokens * granted) return 'output_tokens';
   if (activeMs >= limits.wallClockMs * granted) return 'wall_clock';

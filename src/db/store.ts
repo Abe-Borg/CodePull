@@ -36,11 +36,17 @@ function readSpend(r: Row): ClaudeSpend | undefined {
   return {
     estCostUsd: Number(r.claude_cost ?? 0),
     tokens: Number(r.claude_tokens ?? 0),
+    unpricedTokens: Number(r.claude_unpriced ?? 0),
     running: Number(r.claude_active ?? 0) > 0,
   };
 }
+/**
+ * A run that used tokens and was costed at nothing ran on a model the price list does not have
+ * (`estimateCost` prices an unknown model at 0). Its cost is unknown.
+ */
+const UNPRICED = `CASE WHEN est_cost_usd<=0 THEN ${RUN_TOKENS} ELSE 0 END`;
 const spendColumns = `COUNT(*) claude_runs,SUM(est_cost_usd) claude_cost,SUM(${RUN_TOKENS}) claude_tokens,
-  SUM(status='running') claude_active`;
+  SUM(${UNPRICED}) claude_unpriced,SUM(status='running') claude_active`;
 export const scopeOf = (t: Target) =>
   t.scope === 'custom'
     ? { kind: 'custom', ...t.selection }
@@ -520,7 +526,7 @@ export class Store {
               j.max_attempts,j.not_before,j.note AS job_note,j.updated_at,
               p.id AS available_pull_id,p.pulled_at,p.reviewed_at,p.needs_review,
               json_extract(p.verify_report_json,'$.stats.gaps') AS gap_count,
-              c.claude_runs,c.claude_cost,c.claude_tokens,c.claude_active
+              c.claude_runs,c.claude_cost,c.claude_tokens,c.claude_unpriced,c.claude_active
        FROM queue_jobs j JOIN job_items l ON l.job_id=j.id JOIN pull_items i ON i.id=l.item_id
        LEFT JOIN pulls p ON p.id=i.resolved_pull_id AND p.status!='deleted'
        LEFT JOIN (SELECT job_id,${spendColumns} FROM agent_runs WHERE job_id IS NOT NULL GROUP BY job_id) c
@@ -562,15 +568,18 @@ export class Store {
   }
   /**
    * The last finished pulls, newest first: how many there were, how many Claude was asked to help
-   * with, and what it cost on them. The queue projects what is still to run from this.
+   * with, and what it cost on them. The queue projects what is still to run from this. A pull whose
+   * Claude cost is unknown (a model with no listed price) is left out rather than counted as free.
    */
   claudeHistory(limit = HISTORY_PULLS): ClaudeOutlook['history'] {
     const r = this.one(
       `SELECT COUNT(*) pulls,COALESCE(SUM(runs>0),0) helped,COALESCE(SUM(cost),0) cost FROM (
          SELECT (SELECT COUNT(*) FROM agent_runs r WHERE r.job_id=j.id) runs,
-                (SELECT COALESCE(SUM(est_cost_usd),0) FROM agent_runs r WHERE r.job_id=j.id) cost
+                (SELECT COALESCE(SUM(est_cost_usd),0) FROM agent_runs r WHERE r.job_id=j.id) cost,
+                (SELECT COALESCE(SUM(${UNPRICED}),0) FROM agent_runs r WHERE r.job_id=j.id) unpriced
          FROM queue_jobs j WHERE j.status IN ('complete','blocked','failed')
-         ORDER BY j.updated_at DESC LIMIT ?)`,
+         ORDER BY j.updated_at DESC LIMIT ?)
+       WHERE unpriced=0`,
       limit,
     );
     return {

@@ -122,15 +122,20 @@ access to the library or the catalog, and is recorded as a `fallback_nav` run fo
 ## What Claude costs while the queue works
 
 A pull calls Claude at most twice, and only when the app cannot place it: a `fallback_nav` search at
-the request limits, then the look at the page within `VISUAL_LIMITS`. Both stop at their limits; the
-queue's search is never granted another allowance. So one pull has a cost ceiling, and
+the request limits, then the look at the page within `VISUAL_LIMITS`. Both stop at their limits, and
+both check the input limit against the request they are about to send, not only against what was
+sent before (`Limits.inputBeforeSending`); the queue's search is never granted another allowance. So
+one pull has a cost ceiling, and
 `src/shared/claude-cost.ts` works out, from the limits and the model's listed prices:
 
 - the ceiling for one pull (`pullCeiling`), priced with every input token at the dearest input rate;
 - the most the pulls still to run can cost (that ceiling times the waiting and running pulls);
 - what they are likely to cost, at the average Claude cost per pull over the last 200 finished pulls
   (`Store.claudeHistory`), once at least 10 have finished;
-- what was spent, from each job's runs (`Job.claude`, summed in `Store.jobs`).
+- what was spent, from each job's runs (`Job.claude`, summed in `Store.jobs`), each job counted once
+  although the job list holds a job shared by two plans once for each (`uniqueJobs`). Tokens of runs
+  costed at nothing, on a model with no listed price, are kept apart as unpriced, so the spend shows
+  as unknown rather than free.
 
 `Workspace.state` sends the inputs (`State.claude`: the model, the prices of the models the key
 offers, the fixed look limits and the history); the screens do the arithmetic, so the Settings screen

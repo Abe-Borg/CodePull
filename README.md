@@ -432,9 +432,9 @@ asked about one pull only when the app cannot place it, and then only twice at m
 
 1. **A search of the code's contents for the page.** It runs at the request limits in **Settings →
    Claude** (input and output tokens for one request). Nobody is watching it, so at a limit it stops
-   instead of asking.
+   instead of asking, and it does not send a request that would carry it past its input limit.
 2. **A look at the page**, if **Let Claude look at the page** is on. It has fixed limits: 15 steps,
-   1,024 output tokens a step and 100,000 input tokens in all.
+   1,024 output tokens a step and 100,000 input tokens in all, also checked before each request.
 
 So what Claude can cost on one pull has a ceiling, and a large queue's ceiling is that times the pulls
 still to run. While pulls are waiting or running, **Pull queue** shows a **Claude cost** panel:
@@ -448,13 +448,15 @@ still to run. While pulls are waiting or running, **Pull queue** shows a **Claud
 The panel covers every plan and request that still has pulls open, or only one plan when you filter
 the queue by plan. A line under the figures shows each pull Claude is working on now and what it has
 cost so far. Each pull that Claude was asked about shows its own cost, and each plan's progress line
-adds its total.
+adds its total. A section two plans asked for is one pull, and its cost is counted once.
 
 The ceiling prices every input token at the model's dearest input rate (a cache write), although most
-of a search's input is read from the cache at a small fraction of that. The margin also covers the
-one reply a run may send past its limit before the limit is checked again. It uses the prices of the
+of a search's input is read from the cache at a small fraction of that. Output is allowed one reply
+past the output limit, because that limit is checked before each request. It uses the prices of the
 model for requests. When the price list has no price for that model, amounts show as unknown and
-tokens are still counted. When there is no API key, the model is not available to the key, or the
+tokens are still counted. Claude work already done on a model with no listed price shows as unknown
+too, or as "over" the part that was priced, and is left out of the likely figure rather than counted
+as free. When there is no API key, the model is not available to the key, or the
 source-access notice is not accepted, the queue makes no Claude calls and the ceiling is $0.00: a pull
 it cannot find stops and waits for you.
 
