@@ -202,10 +202,9 @@ export class Store {
       siteId: str(r, 'site_id'),
       label: str(r, 'label'),
       isDefault: !!r.is_default,
-      status:
-        r.session_state === 'unknown' && (r.status === 'needs_login' || r.status === 'ok')
-          ? 'unconfirmed'
-          : str(r, 'status'),
+      // "Not confirmed" is a signed-in account whose page gave no proof. An account that is known
+      // to need a sign-in stays that way until a page shows otherwise.
+      status: r.session_state === 'unknown' && r.status === 'ok' ? 'unconfirmed' : str(r, 'status'),
       checkedAt: r.last_checked_at ? str(r, 'last_checked_at') : undefined,
       sessionCheckReason: r.session_state === 'unknown' ? str(r, 'last_failure_reason') : undefined,
     }));
@@ -268,9 +267,11 @@ export class Store {
       state === 'signed_in' ? ts : null,
       reason,
     );
+    // Reading a page says whether the account is signed in. It never clears a stop: an account
+    // stopped on a paywall, a human check or a slow-down stays stopped until the user resumes it.
     if (state !== 'unknown')
       this.run(
-        'UPDATE accounts SET status=?,updated_at=? WHERE id=?',
+        "UPDATE accounts SET status=?,updated_at=? WHERE id=? AND status!='blocked'",
         state === 'signed_in' ? 'ok' : 'needs_login',
         ts,
         id,
@@ -734,21 +735,23 @@ export class Store {
   }
   /** Put a stopped job back in the queue for the same account. */
   retryJob(id: string) {
-    this.tx(() => {
-      this.run(
-        "UPDATE queue_jobs SET status='queued',attempt=0,blocked_reason=NULL,not_before=NULL,finished_at=NULL,checkpoint_json='{}',updated_at=?,blocked_detail='Waiting in the queue.' WHERE id=?",
-        now(),
-        id,
-      );
-      this.run(
-        "UPDATE plans SET status='approved',completed_at=NULL WHERE id IN (SELECT plan_id FROM pull_items WHERE id IN (SELECT item_id FROM job_items WHERE job_id=?))",
-        id,
-      );
-      this.run(
-        'UPDATE pull_items SET result=NULL,result_detail=NULL WHERE id IN (SELECT item_id FROM job_items WHERE job_id=?)',
-        id,
-      );
-    });
+    this.tx(() => this.resetJob(id));
+  }
+  /** Inside the caller's transaction. */
+  private resetJob(id: string) {
+    this.run(
+      "UPDATE queue_jobs SET status='queued',attempt=0,blocked_reason=NULL,not_before=NULL,finished_at=NULL,checkpoint_json='{}',updated_at=?,blocked_detail='Waiting in the queue.' WHERE id=?",
+      now(),
+      id,
+    );
+    this.run(
+      "UPDATE plans SET status='approved',completed_at=NULL WHERE id IN (SELECT plan_id FROM pull_items WHERE id IN (SELECT item_id FROM job_items WHERE job_id=?))",
+      id,
+    );
+    this.run(
+      'UPDATE pull_items SET result=NULL,result_detail=NULL WHERE id IN (SELECT item_id FROM job_items WHERE job_id=?)',
+      id,
+    );
   }
   /**
    * Move a stopped job to another of the user's accounts. Only ever called for an explicit user
@@ -763,6 +766,15 @@ export class Store {
     const key = str(row, 'dedup_key').split('|');
     // exact key (7 parts) | account | text basis | refresh
     key[7] = accountId;
+    if (
+      this.one(
+        "SELECT id FROM queue_jobs WHERE dedup_key=? AND id!=? AND status IN ('queued','searching','extracting','checking','blocked')",
+        key.join('|'),
+        id,
+      )
+    )
+      throw Error('That account already has this pull waiting.');
+    // One step: the job either moves and returns to the queue, or nothing changes.
     this.tx(() => {
       this.run(
         'UPDATE queue_jobs SET account_id=?,dedup_key=? WHERE id=?',
@@ -775,8 +787,18 @@ export class Store {
         accountId,
         id,
       );
+      this.resetJob(id);
     });
-    this.retryJob(id);
+  }
+  /** Hold every waiting pull of an account until a time, e.g. while the network is down. */
+  deferAccount(accountId: string, until: string) {
+    this.run(
+      "UPDATE queue_jobs SET not_before=?,updated_at=? WHERE account_id=? AND status='queued' AND (not_before IS NULL OR not_before<?)",
+      until,
+      now(),
+      accountId,
+      until,
+    );
   }
   setAccountStatus(id: string, status: 'needs_login' | 'ok' | 'expired' | 'blocked') {
     this.run('UPDATE accounts SET status=?,updated_at=? WHERE id=?', status, now(), id);

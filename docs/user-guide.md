@@ -271,6 +271,10 @@ A pull that stops shows a reason and the buttons that deal with it.
 | Check failed | **Retry** |
 | Network problem | **Retry** |
 
+If three pulls in a row on one account cannot be read, the account itself is stopped, so the queue
+does not keep loading pages from a site that has changed or is failing. Look at the site in the
+account window, then choose **Resume account**.
+
 A stopped pull is never retried by itself, and never moves to another account by itself.
 **Re-assign to…** lets you move it to another of your accounts. **Cancel** drops it.
 
@@ -293,7 +297,7 @@ at the top stays until you choose **Resume**.
 |---|---|
 | **Open sign-in window** | Shows this account's browser window. Anything the app was doing with this account stops until you choose **Done** |
 | **Check now** | Reads the open page again to see whether you are signed in |
-| **Resume** | Clears a stop on this account after you have dealt with it |
+| **Resume** | Clears a stop on this account after you have dealt with it. Nothing else clears a stop: not closing the window, not a sign-in check |
 | **Make default** | New requests start with this account |
 | **Rename** | Changes the label. Earlier pulls keep the label they were made with |
 | **Save page outline** | Saves the structure of the page in this account's window, with no text, for troubleshooting |

@@ -181,6 +181,8 @@ export interface SiteDriver {
   renderedMarkers(accountId: string, capture: import('../extract/page').DomCapture): Promise<void>;
   /** A short settle between two extractions from the same loaded page. */
   settle(accountId: string, signal?: AbortSignal): Promise<void>;
+  /** What is showing is not a readable page. The next read of it must load it afresh. */
+  invalidate(accountId: string): void;
 }
 export interface PageCtx {
   driver: SiteDriver;
@@ -207,6 +209,10 @@ export interface SiteAdapter {
   readonly homeUrl: string;
 
   permittedNavigation(url: string, interactive?: boolean): boolean;
+  /** The pages app code may load by itself: codes, chapters and code lists. Nothing else. */
+  permittedAutomated(url: string): boolean;
+  /** Why the site sent an automated load to an address that was refused. */
+  refusedDestination(url: string): BlockReason;
   parseViewerURL(url: string): ViewerIdentity | null;
   listJurisdictions(): JurisdictionInfo[];
   /** Pure. Ordered candidates; the first is preferred. */

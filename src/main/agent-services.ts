@@ -23,7 +23,7 @@ import {
 } from '../document';
 import { derivePartialSection } from '../document/partial';
 import { DeferError, type PullService } from '../pull/pull-service';
-import type { Fact, Plan, PlanItem, Settings, Target } from '../shared/bridge';
+import type { Fact, Plan, PlanItem, Pull, Settings, Target } from '../shared/bridge';
 import { flattenFacts, type ProjectFacts } from '../shared/project-facts';
 import { section as sectionSchema } from '../shared/validation';
 import { BlockedError, Halted, TakenByUser, type SiteAdapter } from '../sites/adapter';
@@ -138,6 +138,33 @@ export function createAgentServices(deps: AgentServiceDeps) {
       );
     return found;
   }
+  /**
+   * A short name as the site writes it in page addresses. A tool argument is never used as any
+   * other part of an address, so it cannot name a path, a query or a pattern.
+   */
+  function slugArg(value: string, what: string): string {
+    const name = value.trim().toLowerCase();
+    if (!/^[a-z0-9]+(?:[-_][a-z0-9]+)*$/.test(name))
+      throw new ServiceError(
+        'invalid_args',
+        what + ' must be a short name as list_site_codes returns it, such as ca-electric-code-2022.',
+      );
+    return name;
+  }
+  /** Whether a pull's identity, and its titles when those are shared, contain every word asked for. */
+  function matchesIdentity(p: Pull, query: string, titles: boolean): boolean {
+    const words = query.toLowerCase().match(/[\p{L}\p{N}.()]+/gu) ?? [];
+    const hay = [
+      p.target.codeId,
+      p.target.jurisdiction,
+      p.target.edition,
+      p.target.section,
+      ...(titles ? [p.title, p.headerLine] : []),
+    ]
+      .join(' ')
+      .toLowerCase();
+    return words.every((w) => hay.includes(w));
+  }
   function browsing() {
     const s = deps.settings();
     if (!s.acceptedTerms)
@@ -220,7 +247,8 @@ export function createAgentServices(deps: AgentServiceDeps) {
       pulled_at: tree.meta.pulledAt,
       adoption_status: adoptionOf(tree.meta.adoptionBannerRaw),
       untrusted_adoption_banner: tree.meta.adoptionBannerRaw,
-      untrusted_header_line: tree.meta.headerLine,
+      // Chapter and article titles are headings too. At `none` they stay on this computer.
+      untrusted_header_line: titles ? tree.meta.headerLine : '',
       outline: tree.blocks
         .filter((b) => b.type === 'heading')
         .slice(0, 60)
@@ -331,7 +359,7 @@ export function createAgentServices(deps: AgentServiceDeps) {
         if (parsed.success) {
           const target: Target = {
             jurisdiction: jurisdictionSlug(adapter, args.jurisdiction),
-            codeId: args.code_id.toLowerCase(),
+            codeId: slugArg(args.code_id, 'code_id'),
             edition: args.edition,
             section: parsed.data,
             scope: parsed.data.includes('(') ? 'subsection' : 'section',
@@ -342,8 +370,14 @@ export function createAgentServices(deps: AgentServiceDeps) {
         }
       }
       const query = [args.query, args.section].filter(Boolean).join(' ');
-      return store
-        .pulls(query)
+      // A search over the saved text would tell Claude which pulls contain a word. Below the
+      // `excerpts` setting it looks only at what identifies a pull, and at titles when those are shared.
+      const sharing = deps.settings().textSharing;
+      const found =
+        sharing === 'excerpts'
+          ? store.pulls(query)
+          : store.pulls().filter((p) => matchesIdentity(p, query, sharing !== 'none'));
+      return found
         .filter(
           (p) =>
             !p.isSample &&
@@ -356,7 +390,7 @@ export function createAgentServices(deps: AgentServiceDeps) {
         .map((p) => hit(store.pullRow(p.id)));
     },
     async listSiteCodes(args, ctx) {
-      const jurisdiction = jurisdictionSlug(adapter, args.jurisdiction);
+      const jurisdiction = slugArg(jurisdictionSlug(adapter, args.jurisdiction), 'jurisdiction');
       const cached = catalog.codes(SITE, jurisdiction);
       const wantsLoad = args.refresh || !cached || cached.stale;
       let accountId: string | undefined;
@@ -435,8 +469,10 @@ export function createAgentServices(deps: AgentServiceDeps) {
       }
     },
     async siteSearch(args, ctx): Promise<SearchHit[]> {
-      const jurisdiction = args.jurisdiction ? jurisdictionSlug(adapter, args.jurisdiction) : undefined;
-      const codeId = args.code_id?.toLowerCase();
+      const jurisdiction = args.jurisdiction
+        ? slugArg(jurisdictionSlug(adapter, args.jurisdiction), 'jurisdiction')
+        : undefined;
+      const codeId = args.code_id ? slugArg(args.code_id, 'code_id') : undefined;
       ctx.progress('Searching the contents of ' + (codeId ?? 'the saved catalog') + '…');
       // A code whose contents were never read gets them read once, at the account's pace.
       if (jurisdiction && codeId && !catalog.facts(SITE, jurisdiction, codeId)?.complete) {
@@ -492,9 +528,15 @@ export function createAgentServices(deps: AgentServiceDeps) {
           kind: h.kind,
           jurisdiction: h.jurisdiction,
           code_id: h.codeId,
-          section: h.kind === 'section' ? h.section : undefined,
+          section:
+            h.kind === 'section'
+              ? h.section
+              : h.kind === 'chapter'
+                ? 'Chapter ' + h.chapter?.n
+                : undefined,
+          // A code's name identifies it. Chapter and section titles are headings: not at `none`.
           untrusted_title:
-            deps.settings().textSharing === 'none' && h.kind === 'section' ? '' : h.title.slice(0, 120),
+            deps.settings().textSharing === 'none' && h.kind !== 'code' ? '' : h.title.slice(0, 120),
         };
       });
     },
@@ -546,12 +588,24 @@ export function createAgentServices(deps: AgentServiceDeps) {
         let staged = outcome.staged;
         let note = outcome.note;
         if (custom) {
-          const partial = derivePartialSection(
-            outcome.capture.tree,
-            outcome.capture.rawLines,
-            without(outcome.capture.tree, args.scope!.skip_markers!),
-            args.scope!.reason!.trim(),
-          );
+          let partial: ReturnType<typeof derivePartialSection>;
+          try {
+            partial = derivePartialSection(
+              outcome.capture.tree,
+              outcome.capture.rawLines,
+              without(outcome.capture.tree, args.scope!.skip_markers!),
+              args.scope!.reason!.trim(),
+            );
+            if (partial.tree.meta.scope.kind !== 'custom') throw Error('No part was left out.');
+          } catch (error) {
+            // The whole section was staged to build the partial one from. Do not leave it behind.
+            await library.discard(staged);
+            throw new ServiceError(
+              'invalid_args',
+              'The partial pull could not be built from skip_markers: ' +
+                (error instanceof Error ? error.message : 'they match nothing in this section.'),
+            );
+          }
           const scope = partial.tree.meta.scope;
           if (scope.kind !== 'custom')
             throw new ServiceError('internal', 'The partial scope could not be built.');
@@ -917,11 +971,12 @@ export function createAgentServices(deps: AgentServiceDeps) {
               }),
             untrusted_context: share ? r.context.slice(0, 200) : undefined,
           })),
-        extract_locators: [...new Set(all.filter((r) => r.kind === 'extract').map((r) => r.raw))].slice(
-          0,
-          40,
-        ),
-        external: [...new Set(all.filter((r) => r.kind === 'external').map((r) => r.raw))].slice(0, 40),
+        extract_locators: [
+          ...new Set(all.filter((r) => r.kind === 'extract').map((r) => r.raw.slice(0, 40))),
+        ].slice(0, 40),
+        external: [
+          ...new Set(all.filter((r) => r.kind === 'external').map((r) => r.raw.slice(0, 80))),
+        ].slice(0, 40),
       };
     },
     readExcerpt(args) {

@@ -1,7 +1,6 @@
 import path from 'node:path';
 import { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
-import { randomUUID } from 'node:crypto';
 import { treeToHtml } from './html';
 import { renderDocx } from './word';
 import { type SectionTree, validateTree } from './tree';
@@ -62,7 +61,8 @@ async function printHtml(html: string, directory: string): Promise<Buffer> {
   const { BrowserWindow, session } = require('electron') as typeof import('electron');
   const temp = path.join(directory, 'print.html');
   await writeFile(temp, html, { encoding: 'utf8', mode: 0o600 });
-  const profile = session.fromPartition('document-' + randomUUID());
+  // One in-memory profile for every document. It holds no site session and reaches no network.
+  const profile = session.fromPartition('codepull-documents');
   profile.setPermissionRequestHandler((_wc, _permission, callback) => callback(false));
   const win = new BrowserWindow({
     show: false,

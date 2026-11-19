@@ -7,6 +7,7 @@ const fire = '/viewer/colorado/example-fire-code-2024';
 const chapter1 = electrical + '/chapter/1/general';
 const chapter6 = electrical + '/chapter/6/special-equipment';
 const chapter7 = electrical + '/chapter/7/special-conditions';
+const chapter8 = electrical + '/chapter/8/communications';
 const chapter9 = fire + '/chapter/9/fire-protection';
 
 const page = (title, body, head = '') =>
@@ -39,7 +40,8 @@ const electricalRoot = page(
    <li><a href="${chapter1}">Chapter 1 General</a></li>
    <li><a href="${chapter6}">Chapter 6 Special Equipment</a>
      <a href="${chapter6}#695.3">695.3 Placeholder Sources</a></li>
-   <li><a href="${chapter7}">Chapter 7 Special Conditions</a></li></ol></nav></main>${footer}`,
+   <li><a href="${chapter7}">Chapter 7 Special Conditions</a></li>
+   <li><a href="${chapter8}">Chapter 8 Communications</a></li></ol></nav></main>${footer}`,
 );
 const fireRoot = page(
   'Example Fire Code 2024 | UpCodes',
@@ -111,6 +113,12 @@ const chapterOne = page(
    <h2 class="article">Article 110 General Sample Requirements</h2>
    <h2 id="110.1">110.1 Scope</h2><p>This sample article covers general placeholder requirements.</p></main>${footer}`,
 );
+// A chapter page that loads and prints no numbered section at all: a layout the reader cannot use.
+const chapterEight = page(
+  'Chapter 8 Communications | Example Electrical Code 2022 | UpCodes',
+  `${chrome('Example Electrical Code 2022')}<div><span>Adopts With Amendments</span></div><main>
+   <h1>Chapter 8 Communications</h1><p>This sample chapter is shown in a form the reader does not know.</p></main>${footer}`,
+);
 const chapterSeven = page(
   'Chapter 7 Special Conditions | Example Electrical Code 2022 | UpCodes',
   `${chrome('Example Electrical Code 2022')}<div><span>Adopts With Amendments</span></div><main>
@@ -159,6 +167,10 @@ function createSite() {
     limited: false,
     paywalled: false,
     challenged: false,
+    // A human check served with a "denied" status, as real ones often are.
+    challenged403: false,
+    // The next N code pages answer with a server fault.
+    serverErrors: 0,
     offline: 0,
   };
   const html = (body, status = 200) =>
@@ -173,6 +185,7 @@ function createSite() {
     [chapter1]: chapterOne,
     [chapter6]: chapterSix,
     [chapter7]: chapterSeven,
+    [chapter8]: chapterEight,
     [chapter9]: chapterNine,
     '/login': signIn,
   };
@@ -185,6 +198,14 @@ function createSite() {
     }
     if (state.limited) return html('Too many requests', 429);
     if (url.pathname.startsWith('/viewer/')) {
+      if (state.serverErrors > 0) {
+        state.serverErrors--;
+        return html(
+          page('Bad gateway', '<h1>502 Bad Gateway</h1><p>The server is having trouble.</p>'),
+          502,
+        );
+      }
+      if (state.challenged403) return html(challenge, 403);
       if (state.expired) return html(signIn);
       if (state.paywalled) return html(paywall);
       if (state.challenged) return html(challenge);
@@ -194,4 +215,14 @@ function createSite() {
   }
   return { state, handle };
 }
-module.exports = { origin, electrical, fire, chapter1, chapter6, chapter7, chapter9, createSite };
+module.exports = {
+  origin,
+  electrical,
+  fire,
+  chapter1,
+  chapter6,
+  chapter7,
+  chapter8,
+  chapter9,
+  createSite,
+};

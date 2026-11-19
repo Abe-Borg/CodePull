@@ -86,7 +86,10 @@ interface Header {
   pending?: { toolUseId: string; results: (ToolResultBlock | null)[] };
   /** The transcript was reduced after the run ended and can no longer be resumed. */
   compacted?: boolean;
+  /** The most text sharing this run has worked under. Its transcript may hold text shared then. */
+  sharing?: Settings['textSharing'];
 }
+const sharingRank: Record<Settings['textSharing'], number> = { none: 0, outline: 1, excerpts: 2 };
 interface Live {
   run: RunRecord;
   header: Header;
@@ -448,6 +451,17 @@ export function createRuntime(deps: RuntimeDeps): AgentRuntime {
 
     for (;;) {
       signal.throwIfAborted();
+      // The whole transcript goes out with every call. If the user has lowered text sharing since
+      // this run began, what it gathered under the old setting must not be sent again.
+      const sharing = deps.settings().textSharing;
+      const worked = header.sharing ?? sharing;
+      if (sharingRank[sharing] < sharingRank[worked])
+        return finish(
+          state,
+          'failed',
+          'Text sharing was lowered while this request was running. Start it again: nothing gathered under the old setting is sent again.',
+        );
+      header.sharing = sharing;
       const stop: BudgetStop | undefined = budgetStop(
         run.usage,
         limits,

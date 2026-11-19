@@ -14,7 +14,9 @@ const smoke = process.argv.includes('--smoke');
 const smokeDir = smoke ? mkdtempSync(path.join(os.tmpdir(), 'codepull-smoke-')) : undefined;
 app.setName('CodePull');
 if (smokeDir) app.setPath('userData', smokeDir);
-if (!smoke && !app.requestSingleInstanceLock()) app.quit();
+// Only one CodePull may hold the database. A second launch hands over to the first and does nothing else.
+const primary = smoke || app.requestSingleInstanceLock();
+if (!primary) app.quit();
 const ui = path.join(__dirname, '../ui/index.html');
 let main: BrowserWindow | null = null,
   store: Store | undefined,
@@ -53,7 +55,7 @@ function windowForApp() {
   win.on('closed', () => {
     main = null;
     void workspace.stopAllDrafts();
-    void workspace.driver.closeAll();
+    void workspace.closeAccountWindows();
   });
   main = win;
   return win;
@@ -175,6 +177,7 @@ async function runSmoke(win: BrowserWindow, dir: string) {
 app
   .whenReady()
   .then(async () => {
+    if (!primary) return;
     Menu.setApplicationMenu(null);
     const dir = app.getPath('userData');
     mkdirSync(dir, { recursive: true });
@@ -216,6 +219,10 @@ app.on('activate', () => {
 });
 app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') app.quit();
+});
+app.on('before-quit', () => {
+  // Account windows hide when closed, so that a session outlives a visit. Not when quitting.
+  if (workspace) workspace.driver.quitting = true;
 });
 let stopping: Promise<void> | undefined;
 app.on('will-quit', (event) => {

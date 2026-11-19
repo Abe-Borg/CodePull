@@ -429,12 +429,14 @@ export function QueuePage() {
                       <li>
                         <span>
                           In that window, highlight the whole section: from its number and heading to the
-                          end of its last line.
+                          end of its last line. Or highlight nothing, and leave the page that prints the
+                          section open.
                         </span>
                       </li>
                       <li>
                         <span>
-                          Capture what you highlighted. It gets the same checks as an automatic pull.
+                          Capture it. CodePull reads what you highlighted, or finds the section on the
+                          open page. It gets the same checks as an automatic pull.
                         </span>
                         <button
                           className="button primary"

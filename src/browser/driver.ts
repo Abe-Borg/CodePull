@@ -13,6 +13,10 @@ export interface SitePolicy {
   readonly loginUrl: string;
   readonly allowedHosts: readonly string[];
   permittedNavigation(url: string, interactive?: boolean): boolean;
+  /** The pages app code may load by itself. */
+  permittedAutomated(url: string): boolean;
+  /** Why the site sent an automated load to an address that was refused. */
+  refusedDestination(url: string): BlockedError['reason'];
   /** Whether `text` is the complete printed adoption label of a viewer page. */
   adoptionLabel?(text: string): boolean;
   isViewer?(url: string): boolean;
@@ -30,6 +34,7 @@ const secure = {
 };
 const toolbarHeight = 88;
 const IDLE_MS = 10 * 60_000;
+const EVALUATE_MS = 20_000;
 const toolbar = (site: string) =>
   `<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; form-action https://controls.invalid"><title>CodePull account browser</title>
 <style>*{box-sizing:border-box}body{margin:0;background:#f7f8f5;color:#243930;font:14px system-ui}nav{display:flex;align-items:center;gap:8px;padding:10px 14px 5px}a,button{border:1px solid #c6d2c9;border-radius:5px;padding:6px 10px;background:white;text-decoration:none;color:#243930;white-space:nowrap;font:inherit}a.primary{background:#00794c;border-color:#00794c;color:white}form{display:flex;gap:5px;flex:1}input{flex:1;min-width:80px;border:1px solid #c6d2c9;border-radius:5px;padding:6px 9px;font:inherit}p{margin:3px 14px;color:#3d5349;font-size:12px}a:focus-visible,input:focus-visible,button:focus-visible{outline:2px solid #00794c}</style>
@@ -67,7 +72,7 @@ export interface DriverEvents {
   done(accountId: string): void;
   /** A window was shown or hidden. */
   changed(): void;
-  /** True while the queue is driving this account and the user has not taken its window. */
+  /** True unless the user opened this account's window themselves. App code drives it, they watch. */
   controlled(accountId: string): boolean;
 }
 
@@ -79,6 +84,8 @@ export class ElectronViewDriver {
   private views = new Map<string, AccountView>();
   private configured = new WeakMap<Electron.Session, { accountId: string }>();
   private events: DriverEvents = { done() {}, changed() {}, controlled: () => false };
+  /** Set when the app is quitting, so account windows close instead of hiding. */
+  quitting = false;
   constructor(private siteFor: (accountId: string) => SitePolicy) {}
   on(events: Partial<DriverEvents>) {
     this.events = { ...this.events, ...events };
@@ -103,8 +110,12 @@ export class ElectronViewDriver {
     const a = this.views.get(accountId);
     if (a) void this.setToolbar(a, text);
   }
-  private interactive(a: AccountView) {
+  private visible(a: AccountView) {
     return !a.host.isDestroyed() && a.host.isVisible();
+  }
+  /** The user has this window: it is showing, and they opened it. A watch window is never theirs. */
+  private interactive(a: AccountView) {
+    return this.visible(a) && !this.events.controlled(a.accountId);
   }
   private stop(a: AccountView, error: BlockedError) {
     a.navigationError = error;
@@ -132,7 +143,8 @@ export class ElectronViewDriver {
           details.resourceType === 'mainFrame'
             ? !site.permittedNavigation(details.url, interactive)
             : siteRequest &&
-              details.method !== 'GET' &&
+              // A frame is a page inside the page: hold it to the same rule as the page.
+              (details.method !== 'GET' || details.resourceType === 'subFrame') &&
               !site.permittedNavigation(details.url, interactive);
         done({ cancel: block });
       });
@@ -171,16 +183,28 @@ export class ElectronViewDriver {
     };
     resize();
     host.on('resize', resize);
-    const guard = (event: Event, url: string) => {
-      if (site.permittedNavigation(url, this.interactive(a))) return;
-      event.preventDefault();
+    const refuse = (url: string) => {
+      // When app code was loading the page, where the site tried to send it says why it stopped.
+      const reason = this.interactive(a) ? 'user_action_required' : site.refusedDestination(url);
       this.stop(
         a,
         new BlockedError(
-          'user_action_required',
-          'This address is outside the supported ' + site.displayName + ' account and viewer pages.',
+          reason,
+          reason === 'paywall'
+            ? site.displayName +
+                ' sent this account to a purchase or sign-up page instead of the code. CodePull did not open it.'
+            : reason === 'session_expired'
+              ? site.displayName + ' sent this account to a sign-in page.'
+              : 'This address is outside the supported ' +
+                site.displayName +
+                ' account and viewer pages.',
         ),
       );
+    };
+    const guard = (event: Event, url: string) => {
+      if (site.permittedNavigation(url, this.interactive(a))) return;
+      event.preventDefault();
+      refuse(url);
     };
     wc.on('will-navigate', (e, url) => guard(e, url));
     wc.on('will-redirect', (e, url, _inPlace, isMain) => {
@@ -224,8 +248,15 @@ export class ElectronViewDriver {
       a.loadedAt = Date.now();
       void this.setToolbar(a);
     });
-    wc.on('did-navigate-in-page', (_e, _url, isMain) => {
-      if (isMain) void this.setToolbar(a);
+    wc.on('did-navigate-in-page', (_e, url, isMain) => {
+      if (!isMain) return;
+      if (!site.permittedNavigation(url, this.interactive(a))) {
+        // A route change inside the page cannot be cancelled like a navigation. Undo it.
+        if (wc.navigationHistory.canGoBack()) wc.navigationHistory.goBack();
+        refuse(url);
+        return;
+      }
+      void this.setToolbar(a);
     });
     wc.on('did-fail-load', (_e, code, _description, _url, isMain) => {
       if (!isMain || code === -3) return;
@@ -244,11 +275,11 @@ export class ElectronViewDriver {
       const u = new URL(value);
       if (u.origin !== 'https://controls.invalid') return;
       if (u.pathname === '/return') return this.hide(accountId, true);
-      // While the queue is pulling with this account the window is for watching.
+      // A window the user did not open is for watching.
       if (this.events.controlled(accountId))
         return void this.setToolbar(
           a,
-          'CodePull is pulling with this account. To browse, pause the queue or open this account from Accounts.',
+          'This window is for watching CodePull work. To browse, open this account from Accounts.',
         );
       const history = wc.navigationHistory;
       if (u.pathname === '/back' && history.canGoBack()) history.goBack();
@@ -264,7 +295,7 @@ export class ElectronViewDriver {
     host.webContents.on('will-redirect', (e) => e.preventDefault());
     host.on('close', (event) => {
       // Closing the window ends the visit, not the session: queued pulls keep their loaded page.
-      if (a.closing) return;
+      if (a.closing || this.quitting) return;
       event.preventDefault();
       this.hide(accountId, true);
     });
@@ -324,10 +355,19 @@ export class ElectronViewDriver {
   }
   isWindowVisible(accountId: string) {
     const a = this.views.get(accountId);
-    return !!a && this.interactive(a);
+    return !!a && this.visible(a);
   }
-  /** Show the account's window for the user: sign-in, assisted browsing, or watching a pull. */
-  async show(accountId: string, label: string, url?: string, focus = true): Promise<void> {
+  /**
+   * Show the account's window for the user: sign-in, assisted browsing, or watching a pull.
+   * With `navigate` false nothing is loaded: a watch window shows whatever app code loads next.
+   */
+  async show(
+    accountId: string,
+    label: string,
+    url?: string,
+    focus = true,
+    navigate = true,
+  ): Promise<void> {
     const site = this.siteFor(accountId);
     if (url && !site.permittedNavigation(url, true))
       throw new BlockedError('user_action_required', 'Enter an HTTPS ' + site.displayName + ' address.');
@@ -339,7 +379,7 @@ export class ElectronViewDriver {
     } else a.host.showInactive();
     this.events.changed();
     const wc = a.view.webContents;
-    const desired = url || (!existed || !wc.getURL() ? site.homeUrl : undefined);
+    const desired = !navigate ? undefined : url || (!existed || !wc.getURL() ? site.homeUrl : undefined);
     if (desired && desired !== wc.getURL()) {
       try {
         await wc.loadURL(desired);
@@ -375,7 +415,8 @@ export class ElectronViewDriver {
     opts: { timeoutMs?: number; signal?: AbortSignal; label?: string } = {},
   ): Promise<{ status: number; url: string }> {
     const site = this.siteFor(accountId);
-    if (!site.permittedNavigation(url, false))
+    // App code loads codes, chapters and code lists. Nothing a tool or a page says widens that.
+    if (!site.permittedAutomated(url))
       throw new BlockedError(
         'user_action_required',
         'This address is outside the supported ' + site.displayName + ' viewer pages.',
@@ -386,7 +427,9 @@ export class ElectronViewDriver {
     a.busy++;
     try {
       // The same document with another fragment would only scroll. A page load must fetch the page.
-      const sameDocument = !!wc.getURL() && withoutHash(wc.getURL()) === withoutHash(url);
+      // After a failed load the view holds a browser error page, which a plain load replaces.
+      const sameDocument =
+        a.status > 0 && !!wc.getURL() && withoutHash(wc.getURL()) === withoutHash(url);
       if (sameDocument && wc.getURL() !== url) await wc.loadURL(url).catch(() => {});
       // Let a document that is still arriving, such as a browser error page, finish being replaced.
       if (wc.isLoadingMainFrame()) wc.stop();
@@ -414,7 +457,9 @@ export class ElectronViewDriver {
         };
         // A page whose last tracker never settles is still readable once its document is.
         const onDom = () => {
-          if (committed) grace = setTimeout(() => finish(), 8000);
+          if (!committed) return;
+          clearTimeout(grace);
+          grace = setTimeout(() => finish(), 8000);
         };
         const onGone = () => finish(new NetworkError('The account browser was closed.'));
         const onAbort = () => {
@@ -459,6 +504,11 @@ export class ElectronViewDriver {
     const a = this.views.get(accountId);
     return !!a && !a.view.webContents.isDestroyed() && a.view.webContents.isLoadingMainFrame();
   }
+  /** Whatever is showing must not be read again as a loaded chapter. */
+  invalidate(accountId: string) {
+    const a = this.views.get(accountId);
+    if (a) a.loadedAt = 0;
+  }
   navigationError(accountId: string) {
     return this.views.get(accountId)?.navigationError;
   }
@@ -470,9 +520,20 @@ export class ElectronViewDriver {
   async evaluate<T>(accountId: string, main: Function, args: unknown[] = []): Promise<T> {
     const a = this.require(accountId);
     a.busy++;
+    let timer: NodeJS.Timeout | undefined;
     try {
-      return await isolated<T>(a.view.webContents, main, args);
+      // A page that never answers must not hold the account, and its queue, for ever.
+      return await Promise.race([
+        isolated<T>(a.view.webContents, main, args),
+        new Promise<never>((_resolve, reject) => {
+          timer = setTimeout(
+            () => reject(new NetworkError('The page did not answer. It may still be loading.')),
+            EVALUATE_MS,
+          );
+        }),
+      ]);
     } finally {
+      clearTimeout(timer);
       a.busy--;
       a.lastUsed = Date.now();
     }
@@ -570,5 +631,6 @@ export function pacedDriver(
     waitFor: (id, main, args, until, opts) => driver.waitFor(id, main, args, until, opts),
     renderedMarkers: (id, capture) => driver.renderedMarkers(id, capture),
     settle: (id, signal) => pacing.intraChapter(id, signal),
+    invalidate: (id) => driver.invalidate(id),
   };
 }

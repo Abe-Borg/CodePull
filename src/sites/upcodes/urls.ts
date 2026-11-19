@@ -17,29 +17,46 @@ export const loginAllowedHosts = [
   'login.live.com',
   'appleid.apple.com',
 ] as const;
-/** Purchase, trial and sign-up routes. Never loaded and never posted to, in any mode. */
+/**
+ * Purchase, trial and sign-up routes. Never loaded and never posted to, in any mode. Plurals and
+ * verb forms are listed so that `/payments` is caught as surely as `/payment`.
+ */
 export const forbidden =
-  /(?:^|[^a-z0-9])(?:check[-_ ]?out|purchas(?:e|ing)|subscri(?:be|ption)s?|upgrade|billing|pricing|sign[-_ ]?up|register|registration|(?:free[-_ ]?)?trial|payment)(?:$|[^a-z0-9])/i;
+  /(?:^|[^a-z0-9])(?:check[-_ ]?outs?|purchas(?:e|es|ed|ing)|subscri(?:be|bes|bed|bing|ption|ptions)|upgrad(?:e|es|ed|ing)|billing|pricing|prices?|plans?|sign[-_ ]?ups?|register|registration|(?:free[-_ ]?)?trials?|payments?|pay|buy|cart|orders?)(?:$|[^a-z0-9])/i;
+/** A code, or one chapter of it. The words in these paths are code titles, not site routes. */
+const viewerPath = /^\/viewer\/[\w-]+\/[\w-]+(?:\/chapter\/[\w.-]+\/[\w%-]+)?\/?$/i;
+/** A jurisdiction's list of codes. */
+const indexPath = /^\/codes\/[\w-]+\/?$/i;
 
+/**
+ * Undo percent-escapes one at a time, up to three layers deep. A malformed escape elsewhere in
+ * the address must not hide a word that is spelled with escapes.
+ */
 function decoded(route: string) {
   for (let i = 0; i < 3; i++) {
-    let next: string;
-    try {
-      next = decodeURIComponent(route);
-    } catch {
-      return route;
-    }
+    const next = route.replace(/%([0-9a-f]{2})/gi, (_all, hex: string) =>
+      String.fromCharCode(parseInt(hex, 16)),
+    );
     if (next === route) break;
     route = next;
   }
   return route;
 }
+const onSite = (url: URL) =>
+  url.protocol === 'https:' &&
+  !url.port &&
+  !url.username &&
+  !url.password &&
+  (allowedHosts as readonly string[]).includes(url.hostname);
+
 export function permittedNavigation(value: string, interactive = false): boolean {
   try {
     const url = new URL(value);
     if (url.protocol !== 'https:' || url.port || url.username || url.password) return false;
     if ((allowedHosts as readonly string[]).includes(url.hostname))
-      return !forbidden.test(decoded(url.pathname + url.search + url.hash));
+      return (
+        viewerPath.test(url.pathname) || !forbidden.test(decoded(url.pathname + url.search + url.hash))
+      );
     // A sign-in provider's query string carries the site's own return address. Judge its path only.
     if (interactive && (loginAllowedHosts as readonly string[]).includes(url.hostname))
       return !forbidden.test(decoded(url.pathname));
@@ -47,6 +64,31 @@ export function permittedNavigation(value: string, interactive = false): boolean
   } catch {
     return false;
   }
+}
+/**
+ * The only pages app code loads by itself: a code, one of its chapters, or a jurisdiction's list
+ * of codes, with no query string. Nothing a tool argument or a page can say widens this.
+ */
+export function permittedAutomated(value: string): boolean {
+  try {
+    const url = new URL(value);
+    return onSite(url) && !url.search && (viewerPath.test(url.pathname) || indexPath.test(url.pathname));
+  } catch {
+    return false;
+  }
+}
+/** Why the site sent an automated load somewhere it may not go. */
+export function refusedDestination(
+  value: string,
+): 'paywall' | 'session_expired' | 'user_action_required' {
+  try {
+    const url = new URL(value);
+    if ((loginAllowedHosts as readonly string[]).includes(url.hostname)) return 'session_expired';
+    if (onSite(url) && forbidden.test(decoded(url.pathname + url.search + url.hash))) return 'paywall';
+  } catch {
+    // Not an address at all.
+  }
+  return 'user_action_required';
 }
 
 export function parseViewerURL(value: string): ViewerIdentity | null {
@@ -74,11 +116,20 @@ export function parseViewerURL(value: string): ViewerIdentity | null {
   };
 }
 export const isViewer = (url: string) => !!parseViewerURL(url);
+
+/** Short names as they appear in page addresses. Anything else never becomes part of an address. */
+export const isSlug = (value: string) => /^[a-z0-9]+(?:[-_][a-z0-9]+)*$/i.test(value);
+function part(value: string, what: string, pattern?: RegExp): string {
+  if (!(pattern ? pattern.test(value) : isSlug(value)))
+    throw new Error('“' + String(value).slice(0, 60) + '” is not a ' + what + ' as the site writes it.');
+  return value;
+}
 export const codeRootUrl = (jurisdiction: string, codeId: string) =>
-  `${ORIGIN}/viewer/${jurisdiction}/${codeId}`;
-export const codesIndexUrl = (jurisdiction: string) => `${ORIGIN}/codes/${jurisdiction}`;
+  `${ORIGIN}/viewer/${part(jurisdiction, 'jurisdiction')}/${part(codeId, 'code')}`;
+export const codesIndexUrl = (jurisdiction: string) =>
+  `${ORIGIN}/codes/${part(jurisdiction, 'jurisdiction')}`;
 export const chapterUrl = (jurisdiction: string, codeId: string, chapter: TocChapter) =>
-  `${codeRootUrl(jurisdiction, codeId)}/chapter/${chapter.n}/${chapter.slug}`;
+  `${codeRootUrl(jurisdiction, codeId)}/chapter/${part(chapter.n, 'chapter number', /^[\w.-]+$/)}/${part(chapter.slug, 'chapter name', /^[\w%-]+$/)}`;
 
 /** `695.4(B)(2)` → base `695.4`, path `['(B)', '(2)']`. */
 export function splitSection(section: string): { base: string; path: string[] } {

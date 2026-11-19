@@ -15,8 +15,10 @@ export const listSiteCodes = defineTool({
   maxResultBytes: 8000,
   sideEffects: 'browse',
   run: async (args, ctx) => {
-    if (args.account_id) useAccount(ctx, args.account_id);
-    return { ...(await ctx.services.listSiteCodes(args, ctx.call)) };
+    // A run stays with one account. Without one named here, use the one it already has.
+    const accountId = args.account_id ?? ctx.call.options.accountId ?? ctx.account.current();
+    if (accountId) useAccount(ctx, accountId);
+    return { ...(await ctx.services.listSiteCodes({ ...args, account_id: accountId }, ctx.call)) };
   },
   progress: (args) => `Listing codes for ${sanitizeUntrusted(args.jurisdiction, 60)}…`,
 });

@@ -147,8 +147,9 @@ export function expandReferences(store: Store, itemId: string, tree: SectionTree
     );
     if (!open)
       store.run(
-        `INSERT INTO queue_jobs(id,pull_item_id,account_id,dedup_key,status,blocked_detail,created_at,updated_at,finished_at)
-      VALUES(?,?,?,?,?,?,?,?,?)`,
+        // The same number of tries as a job the user approved directly.
+        `INSERT INTO queue_jobs(id,pull_item_id,account_id,dedup_key,status,max_attempts,blocked_detail,created_at,updated_at,finished_at)
+      VALUES(?,?,?,?,?,3,?,?,?,?)`,
         jobId,
         itemIdNext,
         account,

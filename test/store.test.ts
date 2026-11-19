@@ -272,8 +272,9 @@ test('inconclusive checks expose their reason without presenting stale sign-in o
   const fs = workspace(t);
   const id = fs.db.addAccount('Session fixture');
   assert.equal(fs.db.account(id).status, 'needs_login');
+  // A check that proves nothing does not turn an account that needs a sign-in into a usable one.
   fs.db.session(id, 'unknown', 'Open the account window.');
-  assert.equal(fs.db.account(id).status, 'unconfirmed');
+  assert.equal(fs.db.account(id).status, 'needs_login');
   fs.db.session(id, 'signed_in', 'Signed in.');
   assert.equal(fs.db.account(id).status, 'ok');
   fs.db.session(id, 'unknown', 'Open the user menu and check again.');
@@ -285,9 +286,15 @@ test('inconclusive checks expose their reason without presenting stale sign-in o
   db.session(id, 'unknown', 'Access denied.');
   assert.equal(db.account(id).status, 'blocked');
   assert.equal(db.account(id).sessionCheckReason, 'Access denied.');
+  // Reading a page never clears a stop, whatever the page shows. Only Resume does.
+  db.session(id, 'signed_in', 'Signed in.');
+  assert.equal(db.account(id).status, 'blocked');
+  db.session(id, 'signed_out', 'Sign in to continue.');
+  assert.equal(db.account(id).status, 'blocked');
+  assert.equal(db.account(id).sessionCheckReason, undefined);
+  db.setAccountStatus(id, 'ok');
   db.session(id, 'signed_out', 'Sign in to continue.');
   assert.equal(db.account(id).status, 'needs_login');
-  assert.equal(db.account(id).sessionCheckReason, undefined);
 });
 
 test('rule_R10_no_account_rotation and rule_R11_blocked_not_retried across restart', (t) => {

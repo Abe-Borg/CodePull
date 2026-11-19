@@ -49,6 +49,7 @@ import {
 } from '../shared/validation';
 import {
   BlockedError,
+  Halted,
   NoSelection,
   SectionNotFound,
   type PageCtx,
@@ -146,8 +147,9 @@ export class Workspace implements Omit<Bridge, 'subscribe'> {
         // Only on request: the user asked to watch pulls as they happen.
         if (!store.settings().showBrowser || this.unwatched.has(accountId)) return;
         if (this.driver.isWindowVisible(accountId)) return;
+        // Show the window without loading anything: the pull's own paced page load fills it.
         void this.driver
-          .show(accountId, label(accountId), undefined, false)
+          .show(accountId, label(accountId), undefined, false, false)
           .then(() =>
             this.driver.announce(
               accountId,
@@ -192,7 +194,7 @@ export class Workspace implements Omit<Bridge, 'subscribe'> {
         void this.accountDone(accountId).catch(() => {});
       },
       changed,
-      controlled: (accountId) => this.scheduler.isWorking(accountId) && !this.browsing.has(accountId),
+      controlled: (accountId) => !this.browsing.has(accountId),
     });
   }
   /** Begin background work: recover interrupted state and start the queue. */
@@ -205,9 +207,17 @@ export class Workspace implements Omit<Bridge, 'subscribe'> {
   }
   async stop() {
     clearInterval(this.timer);
-    await this.runtime.stopAll();
+    this.driver.quitting = true;
+    // The queue first: a job that is waiting on a search for its page goes back to the queue.
     await this.scheduler.stop();
+    await this.runtime.stopAll();
     await this.agent.dispose();
+    await this.closeAccountWindows();
+  }
+  /** Close every account window. None of them is the user's any more. */
+  async closeAccountWindows() {
+    this.browsing.clear();
+    this.watching.clear();
     await this.driver.closeAll();
   }
   private housekeeping() {
@@ -262,7 +272,10 @@ export class Workspace implements Omit<Bridge, 'subscribe'> {
     try {
       const run = await done;
       // Nobody is watching this run, so a question about its limits is answered with "stop".
+      // Reaching a limit is an answer of its own: the search ran and did not find the page.
       if (run.status === 'awaiting_user') this.runtime.stop(runId);
+      // Stopped from outside before it finished: the app is closing, or the search was halted.
+      else if (run.status === 'cancelled') throw new Halted('The search for the page was cut short.');
       for (const pullId of run.result.pullIds) {
         const row = this.store.one("SELECT * FROM pulls WHERE id=? AND status='active'", pullId);
         if (
@@ -666,29 +679,36 @@ export class Workspace implements Omit<Bridge, 'subscribe'> {
       model,
     });
     if (previous) this.agent.seedPlan(runId, previous.id);
+    this.follow(runId, done);
+    this.changed();
+    return runId;
+  }
+  /**
+   * Follow a run to its next stop. A run that pauses for an answer keeps the facts and plan it has
+   * gathered; they are dropped only when it ends.
+   */
+  private follow(runId: string, done: Promise<RunRecord>) {
     void done
-      .catch(() => {})
-      .finally(() => {
-        this.agent.forgetRun(runId);
+      .then(
+        (run) => run.status,
+        () => undefined,
+      )
+      .then((status) => {
+        if (status !== 'awaiting_user') this.agent.forgetRun(runId);
         this.scheduler.wake();
         this.changed();
       });
-    this.changed();
-    return runId;
   }
   async answerRun(runId: string, answer: string) {
     const text = z.string().trim().min(1).max(2000).parse(answer);
     const { done } = this.runtime.answer(id.parse(runId), text);
-    void done
-      .catch(() => {})
-      .finally(() => {
-        this.scheduler.wake();
-        this.changed();
-      });
+    this.follow(runId, done);
     this.changed();
   }
   async stopRun(runId: string) {
     this.runtime.stop(id.parse(runId));
+    // A run stopped while it waited for an answer has no loop left to end it.
+    if (this.store.runs.get(runId)?.status !== 'running') this.agent.forgetRun(runId);
     this.changed();
   }
   stopAllDrafts() {
@@ -727,7 +747,10 @@ export class Workspace implements Omit<Bridge, 'subscribe'> {
       const s = await this.adapter.checkSession(this.ctx(accountId));
       this.store.session(accountId, s.state, s.reason);
       // An unconfirmed session may proceed: the first page that asks for sign-in stops the account.
-      if (s.state !== 'signed_out') this.store.setAccountStatus(accountId, 'ok');
+      // An account stopped on a paywall, a human check or a slow-down stays stopped: closing its
+      // window is not the user saying it is dealt with. Only Resume clears that.
+      if (s.state !== 'signed_out' && account.status !== 'blocked')
+        this.store.setAccountStatus(accountId, 'ok');
     }
     this.scheduler.wake();
     this.changed();
@@ -764,7 +787,9 @@ export class Workspace implements Omit<Bridge, 'subscribe'> {
             this.driver.has(a.id) ? undefined : this.adapter.loginUrl,
           );
         } catch (e) {
-          this.browsing.delete(a.id);
+          // A window that is showing is the user's until Done, even if its page did not load.
+          if (this.driver.isWindowVisible(a.id)) this.watchSignIn(a.id);
+          else this.browsing.delete(a.id);
           throw e;
         }
         this.watchSignIn(a.id);
@@ -820,8 +845,7 @@ export class Workspace implements Omit<Bridge, 'subscribe'> {
   }
   async job(action: Parameters<Bridge['job']>[0], jobId: string, accountId?: string) {
     z.enum(['open', 'capture', 'retry', 'cancel', 'reassign']).parse(action);
-    const j = this.store.job(id.parse(jobId)),
-      a = this.store.account(j.accountId);
+    const j = this.store.job(id.parse(jobId));
     if (action === 'cancel') {
       if (!['queued', 'blocked', 'failed', 'searching', 'extracting', 'checking'].includes(j.status))
         throw Error('This job is already finished.');
@@ -848,6 +872,7 @@ export class Workspace implements Omit<Bridge, 'subscribe'> {
       return;
     }
     this.requireSiteNotice();
+    const a = this.store.account(j.accountId);
     if (action === 'open') {
       if (!['queued', 'blocked', 'failed'].includes(j.status))
         throw Error('This job is not waiting for you.');
@@ -855,7 +880,7 @@ export class Workspace implements Omit<Bridge, 'subscribe'> {
       try {
         await this.driver.show(a.id, a.label, this.pageFor(j));
       } catch (e) {
-        this.browsing.delete(a.id);
+        if (!this.driver.isWindowVisible(a.id)) this.browsing.delete(a.id);
         throw e;
       }
       this.changed();
@@ -870,6 +895,8 @@ export class Workspace implements Omit<Bridge, 'subscribe'> {
       throw Error('Another capture is in progress. Wait for it to finish.');
     if (!this.store.moveJob(j.id, j.status, 'extracting', 'Reading the selected source.', true))
       throw Error('The queue has already started this job.');
+    // Capturing is the user using this account's page. Whatever else was using it stops.
+    this.yieldTo(a.id);
     this.manual.add(a.id);
     this.changed();
     try {
@@ -922,7 +949,6 @@ export class Workspace implements Omit<Bridge, 'subscribe'> {
         for (const linked of this.store.all('SELECT item_id FROM job_items WHERE job_id=?', j.id))
           expandReferences(this.store, String(linked.item_id), capture.tree);
       });
-      this.browsing.delete(a.id);
       this.scheduler.wake();
     } catch (e) {
       if (this.store.job(j.id).status === 'cancelled') return;
@@ -938,6 +964,8 @@ export class Workspace implements Omit<Bridge, 'subscribe'> {
       throw Error(msg);
     } finally {
       this.manual.delete(a.id);
+      // The account stays the user's while its window is showing. Done hands it back.
+      if (!this.driver.isWindowVisible(a.id)) this.browsing.delete(a.id);
       this.changed();
     }
   }

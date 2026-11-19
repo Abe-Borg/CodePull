@@ -444,6 +444,89 @@ async function exercise() {
     await ws.settings({ pacing: { maxPerHour: 40 } });
     await ws.job('cancel', deferred.id);
 
+    // A stop is cleared only by Resume. Looking at the account window is not that, and neither
+    // is a session check.
+    const statusOf = async (id) => (await ws.state()).accounts.find((x) => x.id === id).status;
+    a.state.paywalled = true;
+    const denied = await quick(A.id, target(E, '110.1'), { forceRefresh: true });
+    assert.equal((await finished(denied, 'blocked')).blockedReason, 'paywall');
+    assert.equal(await statusOf(A.id), 'blocked');
+    a.state.paywalled = false;
+    await ws.account('open', A.id);
+    await ws.account('done', A.id);
+    assert.equal(await statusOf(A.id), 'blocked', 'closing the window does not clear a stop');
+    await ws.account('check', A.id);
+    assert.equal(await statusOf(A.id), 'blocked', 'nor does a session check');
+    const parkedA = await quick(A.id, target(E, '695.5'), { forceRefresh: true });
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    assert.equal(jobFor(await ws.state(), parkedA).status, 'queued', 'a stopped account gets no work');
+    await ws.account('resume', A.id);
+    await finished(parkedA);
+    // The stop page sat at the chapter's own address. The retry loads the chapter afresh instead
+    // of reading the stop page again as if it were the chapter.
+    const beforeRetry = viewerLoads(a).length;
+    await ws.job('retry', jobFor(await ws.state(), denied).id);
+    await finished(denied);
+    assert.deepEqual(viewerLoads(a).slice(beforeRetry), [fixture.chapter1]);
+
+    // A human check is often served with a "denied" status. It is still a human check: every
+    // account stops, not only the one that met it.
+    b.state.challenged403 = true;
+    const checked = await quick(B.id, target(E, '110.1'), { forceRefresh: true });
+    assert.equal((await finished(checked, 'blocked')).blockedReason, 'challenge');
+    assert.equal((await ws.state()).automation.sitePaused, true);
+    b.state.challenged403 = false;
+    await ws.account('resume', B.id);
+    await ws.pause(false);
+    await ws.job('retry', jobFor(await ws.state(), checked).id);
+    await finished(checked);
+
+    // A server fault is the site's trouble, not the account's: tried again later, like a network fault.
+    a.state.serverErrors = 1;
+    const shaky = await quick(A.id, target(E, '700.12'), { forceRefresh: true });
+    await until('the server-fault backoff', (s) => {
+      const job = jobFor(s, shaky);
+      return job && job.status === 'queued' && job.attempt === 1 && /Network problem/.test(job.detail)
+        ? job
+        : undefined;
+    });
+    assert.notEqual(await statusOf(A.id), 'blocked', 'the account is not stopped for the site’s fault');
+    clock.t += 31_000;
+    ws.scheduler.wake();
+    await finished(shaky);
+
+    // Three pulls in a row that cannot be read stop the account, so a queue never drains into a
+    // site that has changed or is failing.
+    const unreadable = [];
+    for (const section of ['800.1', '800.2', '800.3'])
+      unreadable.push(await quick(B.id, target(E, section)));
+    await until('the account to be stopped', async () => (await statusOf(B.id)) === 'blocked', 90_000);
+    assert.deepEqual(
+      (await ws.state()).jobs.filter((j) => unreadable.includes(j.planId)).map((j) => j.blockedReason),
+      ['layout_changed', 'layout_changed', 'layout_changed'],
+    );
+    assert.ok(
+      notices.some(
+        ([title, body]) => /Account B was stopped/.test(title) && /3 pulls in a row/.test(body),
+      ),
+    );
+    const afterStop = b.state.requests.length;
+    const parkedB = await quick(B.id, target(E, '695.1'), { forceRefresh: true });
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    assert.equal(jobFor(await ws.state(), parkedB).status, 'queued');
+    assert.equal(b.state.requests.length, afterStop);
+    await ws.account('resume', B.id);
+    await finished(parkedB);
+
+    // Watching costs nothing: the window shows what the pull loads and loads nothing of its own.
+    await ws.settings({ showBrowser: true });
+    await ws.driver.closeAccount(B.id);
+    const beforeWatch = b.state.requests.length;
+    const watched = await quick(B.id, target(E, '700.16'), { forceRefresh: true });
+    await finished(watched);
+    assert.deepEqual(b.state.requests.slice(beforeWatch), [fixture.chapter7]);
+    await ws.settings({ showBrowser: false });
+
     // 8. A network fault is retried later, with a delay. Nothing else is.
     a.state.offline = 1;
     const flaky = await quick(A.id, target(E, '700.1'), { forceRefresh: true });
@@ -568,7 +651,9 @@ async function exercise() {
       'Passed automated pulls: exact address, learned and conventional chapter lookup, contents read, chapter reuse, pacing limits, ' +
         'run-in and semantic headings, lists, titled paragraphs, amendments, narrowed subsection, model-text banner, library reuse, ' +
         'expired session without account switching, a site-wide stop that holds for every automated load, handing an account to the user, ' +
-        'reuse of a loaded chapter at the page-load limit, network retry, not-found stop, manual reassignment, ' +
+        'reuse of a loaded chapter at the page-load limit, a stop that only Resume clears, a human check served as "denied", ' +
+        'a server fault retried, an account stopped after three unreadable pulls, a watch window that loads nothing, ' +
+        'network retry, not-found stop, manual reassignment, ' +
         'forbidden addresses, text-free diagnostics, assisted capture and crash recovery.',
     );
   } finally {

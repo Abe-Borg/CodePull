@@ -1701,7 +1701,7 @@ async function exercise() {
           t.has('Browser data cleared. Sign in to Spare seat again.') &&
           t.text(row('Spare seat')).includes('Browser data cleared. Sign in again.'),
       );
-      // A pull for an account whose sign-in is not confirmed says why it may not start.
+      // A pull for an account that needs a sign-in says so, and offers the sign-in.
       await t.startExact({ section: '695.1', account: 'Spare seat', refresh: true });
       await t.go('Pull queue');
       const waiting = () =>
@@ -1710,12 +1710,12 @@ async function exercise() {
       t.expect(
         [
           'Not started yet',
-          'Spare seat: Browser data cleared. Sign in again. If this pull does not start, sign in in the account window.',
+          'Spare seat is not signed in, so this pull waits. CodePull does not use another account in its place.',
         ],
         waiting(),
       );
-      if (!t.button('Open account window', waiting()))
-        throw Error('The waiting pull does not lead to the account window.');
+      if (!t.button('Sign in', waiting()))
+        throw Error('The waiting pull does not lead to the sign-in window.');
       await t.click('Cancel', waiting);
       await t.click('Cancel pull');
       await t.waitFor('the cancelled pull', () => t.has('Pull cancelled.') && !waiting());

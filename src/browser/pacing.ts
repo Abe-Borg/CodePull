@@ -75,9 +75,11 @@ export class Pacing {
     const saved = this.store.get<PaceState>(this.key(accountId), { loads: [] });
     const now = this.clock.now();
     return {
-      loads: (Array.isArray(saved.loads) ? saved.loads : []).filter(
-        (t) => typeof t === 'number' && t <= now && now - t < 24 * HOUR,
-      ),
+      loads: (Array.isArray(saved.loads) ? saved.loads : [])
+        .filter((t) => typeof t === 'number' && now - t < 24 * HOUR)
+        // A load stamped later than now means the clock was set back. It still happened: count
+        // it as just now, so no limit is forgotten.
+        .map((t) => Math.min(t, now)),
       jitterMs: typeof saved.jitterMs === 'number' ? saved.jitterMs : undefined,
     };
   }

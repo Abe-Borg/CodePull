@@ -26,7 +26,10 @@ there. A subscription agreement may add conditions of its own.
   several pulls from one chapter usually cost one page load.
 - Reads a jurisdiction's list of codes and a code's contents page when it needs them, and remembers
   them for a week.
-- Opens only pages that serve your own queue. It does not crawl.
+- Opens only pages that serve your own queue. It does not crawl. By itself it can load three kinds
+  of page: a code, one of its chapters, and a jurisdiction's list of codes.
+- Stops an account after three pulls in a row that could not be read, and rests an account's queue
+  for ten minutes after three failed page loads in a row.
 
 **Assisted mode:**
 

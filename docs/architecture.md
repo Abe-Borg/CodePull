@@ -94,8 +94,19 @@ that, one job at a time, and it is logged.
 - Jobs that share a loaded chapter run back to back without another page load.
 - A stop (sign-in needed, paywall, challenge, rate limit) pauses the account. A challenge or a rate
   limit pauses every account on the site until the user resumes.
-- Only network faults are retried, after 30 seconds and then 2 minutes.
+- Only network faults and server errors are retried, after 30 seconds and then 2 minutes. After three
+  failed page loads in a row an account's waiting pulls rest for ten minutes.
+- Three pulls in a row that could not be read stop the account. Only Resume starts it again.
+- A stop on an account is cleared only by the user's Resume. Reading its page never clears one.
 - On start, jobs that were interrupted return to the queue for the same account.
+
+## What app code may load
+
+App code loads three kinds of page and nothing else: a code, one of its chapters, and a
+jurisdiction's list of codes (`permittedAutomated` in `src/sites/upcodes/urls.ts`). Address parts
+that come from a tool argument or a request are checked to be short names before they are used, so
+none of them can become a path or a query. A person browsing in an account window may go further,
+but never to a purchase, trial or sign-up page.
 
 ## Pacing
 

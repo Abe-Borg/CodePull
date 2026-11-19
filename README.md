@@ -70,6 +70,7 @@ It runs on Windows, macOS and Linux. Windows is the main target.
 ## What it never does
 
 - Buy, start a trial, sign up or upgrade. Those pages cannot load in the app.
+- Open anything by itself except code pages, chapter pages and a jurisdiction's list of codes.
 - See, store or type your site password. You sign in by hand, in a window that belongs to that account.
 - Switch accounts to get past a limit. A pull stays with the account you gave it. Only you can move a
   stopped pull to another of your accounts, one at a time.
@@ -212,7 +213,16 @@ back to waiting and loses nothing. **Resume** carries on.
 | Section not found | The section is not printed on the pages the app opened | Check the number, or start a new request with the page address. With an API key, Claude is asked once to find the page before this is shown |
 | Page not recognised | The page did not look the way the reader expects | **Capture by hand**, or export diagnostics (see below) |
 | Check failed | The documents did not match the source | **Retry**. If it repeats, compare the page yourself |
-| Network problem | No connection after three tries | Check the connection, then **Retry** |
+| Network problem | No connection, or a server fault, after three tries | Check the connection, then **Retry** |
+
+An account that is stopped stays stopped until you choose **Resume account**. Opening and closing its
+window, or checking its sign-in, does not clear a stop.
+
+Two safeguards keep a queue from running into trouble over and over:
+
+- After three pulls in a row that could not be read on one account, that account is stopped and you
+  are told. Look at the site in the account window before resuming.
+- After three failed page loads in a row, the account's waiting pulls rest for ten minutes.
 
 **Re-assign to…** moves a stopped pull to another of your accounts. The app never does this by itself.
 

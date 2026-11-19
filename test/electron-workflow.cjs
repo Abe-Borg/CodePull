@@ -580,6 +580,146 @@ async function exercise() {
     }
     assert.equal(fs.readdirSync(docxDir).filter((f) => f.endsWith('.docx')).length, 3);
 
+    // A tool argument can never become part of an address, and a search never reveals which
+    // pulls contain a word unless the user allowed excerpts.
+    const quietSite = site.state.requests.length;
+    claude.state.turns = [
+      () => [
+        call('site_search', {
+          account_id: account.id,
+          query: 'anything',
+          jurisdiction: 'california',
+          code_id: '../../logout',
+        }),
+      ],
+      (r) => {
+        assert.equal(r[0].ok, false, JSON.stringify(r[0]));
+        assert.equal(r[0].error.code, 'invalid_args');
+        return [call('search_library', { query: 'dependable' })];
+      },
+      (r) => {
+        assert.deepEqual(r[0].hits ?? r[0].results ?? [], [], 'a word from the text finds nothing');
+        return [call('search_library', { query: 'fire pumps' })];
+      },
+      (r) => {
+        const hits = r[0].hits ?? r[0].results ?? [];
+        assert.ok(hits.length >= 1, 'what identifies a pull is searchable: ' + JSON.stringify(r[0]));
+        return 'Nothing to pull.';
+      },
+    ];
+    await runDone(
+      await ws.startRun({
+        mode: 'quick',
+        request: 'what do I have on fire pumps',
+        accountId: account.id,
+        includeDocx: false,
+        forceRefresh: false,
+      }),
+    );
+    assert.equal(claude.state.turns.length, 0);
+    assert.equal(site.state.requests.length, quietSite, 'no page was loaded for a malformed code name');
+    await ws.settings({ textSharing: 'excerpts' });
+    claude.state.turns = [
+      () => [call('search_library', { query: 'dependable' })],
+      (r) => {
+        assert.ok(
+          (r[0].hits ?? r[0].results ?? []).length >= 1,
+          'with excerpts allowed, text is searched',
+        );
+        return [call('ask_user', { question: 'Refresh the saved copy?', options: ['Yes', 'No'] })];
+      },
+    ];
+    const sharedId = await ws.startRun({
+      mode: 'quick',
+      request: 'which pull mentions a dependable source',
+      accountId: account.id,
+      includeDocx: false,
+      forceRefresh: false,
+    });
+    await runDone(sharedId, 'awaiting_user');
+    // Lowering text sharing ends a run that worked under the higher setting: its transcript,
+    // which would go out again with the next call, may hold text shared then.
+    await ws.settings({ textSharing: 'outline' });
+    const callsAtLowering = claude.state.calls.length;
+    await ws.answerRun(sharedId, 'Yes');
+    const ended = await runDone(sharedId, 'failed');
+    assert.match(ended.summary ?? ended.log.at(-1).text, /Text sharing was lowered/);
+    assert.equal(claude.state.calls.length, callsAtLowering, 'nothing more was sent');
+
+    // A run that stops to ask a question keeps the facts it recorded. The plan it drafts after
+    // the answer cites them, and it is one plan, not two.
+    const plansBefore = (await ws.state()).plans.length;
+    claude.state.turns = [
+      () => [
+        call('record_project_facts', {
+          location: {
+            state: { id: 'st', value: 'California', confidence: 'stated', source_quote: 'California' },
+          },
+          adopted_codes: [],
+          occupancy: {},
+          building: {},
+          fire_protection: {
+            fire_pump: {
+              id: 'fp',
+              value: { present: true },
+              confidence: 'stated',
+              source_quote: 'a fire pump',
+            },
+          },
+          electrical: {},
+          hazardous: {},
+          other: [],
+          open_questions: [],
+        }),
+      ],
+      () => [
+        call('ask_user', {
+          question: 'Which edition of the Example Electrical Code applies?',
+          options: ['2022', '2019'],
+        }),
+      ],
+      () => [
+        call('plan_pulls', {
+          title: 'Warehouse in California',
+          items: [
+            {
+              code_name: 'Example Electrical Code',
+              edition: '2022',
+              jurisdiction: 'california',
+              section: '695.1',
+              reason: 'Scope of the fire pump article (fact fp).',
+              evidence_fact_ids: ['fp'],
+            },
+          ],
+        }),
+      ],
+      (r) => {
+        assert.equal(r[0].accepted, 1, JSON.stringify(r[0]));
+        return 'Drafted 1 item. The plan awaits your approval.';
+      },
+    ];
+    const askingPlanId = await ws.startRun({
+      mode: 'project',
+      request: 'A warehouse in California with a fire pump.',
+      accountId: account.id,
+      includeDocx: false,
+      forceRefresh: false,
+    });
+    await runDone(askingPlanId, 'awaiting_user');
+    await ws.answerRun(askingPlanId, '2022');
+    const askedPlan = await runDone(askingPlanId);
+    const keptPlan = (await ws.state()).plans.find((p) => p.id === askedPlan.planId);
+    assert.deepEqual(
+      keptPlan.facts.map((f) => [f.id, f.confidence]),
+      [
+        ['st', 'stated'],
+        ['fp', 'stated'],
+      ],
+      'the facts recorded before the question are still there after it',
+    );
+    assert.deepEqual(keptPlan.items[0].factIds, ['fp']);
+    assert.equal((await ws.state()).plans.length, plansBefore + 1, 'one plan for one run');
+
     // 5. A section the catalog cannot place. § 90.1 follows no chapter convention (there is no
     // chapter 90), so the direct lookup stops. The queue asks Claude to find the page, once.
     claude.state.turns = [
@@ -690,7 +830,8 @@ async function exercise() {
     console.log(
       'Passed the product workflow: model discovery and key lifecycle, a plain-language request through the tool loop, ' +
         'a clarifying question, project facts and a drafted plan, the approval gate, automated batch pulls, ' +
-        'cross-reference following, bundle contents and checksums, a Claude search for a page the catalog ' +
+        'cross-reference following, bundle contents and checksums, tool arguments that cannot name an address, ' +
+        'text sharing held at its level, facts kept across a question, a Claude search for a page the catalog ' +
         'could not place, and credential refusal.',
     );
   } finally {

@@ -328,10 +328,20 @@ app
       await assert.rejects(driver.show('fixture', 'Fixture', 'https://up.codes/checkout'), /address/);
       await assert.rejects(driver.open('fixture', 'https://up.codes/checkout'), /outside/);
       await assert.rejects(driver.open('fixture', 'https://example.com/'), /outside/);
+      // A code page that sends the account to a purchase page means the account lacks access.
+      // That is a stop for the account, not a problem with one pull.
       await assert.rejects(
         driver.open('fixture', viewerUrl.replace('/general', '/away')),
-        (error) => error.reason === 'user_action_required',
+        (error) => error.reason === 'paywall' && /did not open it/.test(error.message),
       );
+      // App code loads codes, chapters and code lists, and nothing else on the site.
+      for (const elsewhere of [
+        'https://up.codes/',
+        'https://up.codes/account',
+        viewerUrl.split('#')[0] + '?x=1',
+        'https://up.codes/viewer/california/../../logout',
+      ])
+        await assert.rejects(driver.open('fixture', elsewhere), /outside/, elsewhere);
       assert.ok(!seen.some((url) => /checkout|pricing|example\.com/.test(url)));
 
       // Each account has its own storage, and it survives closing the window.
@@ -390,6 +400,7 @@ app
           ['1', 'general', 'Chapter 1 General'],
           ['6', 'special-equipment', 'Chapter 6 Special Equipment'],
           ['7', 'special-conditions', 'Chapter 7 Special Conditions'],
+          ['8', 'communications', 'Chapter 8 Communications'],
         ],
       );
       assert.ok(!pages.state.requests.some((p) => /pricing/.test(p)));

@@ -13,6 +13,7 @@ import {
 } from '../../extract/page';
 import {
   BlockedError,
+  NetworkError,
   NoSelection,
   SectionNotFound,
   type BlockedSignal,
@@ -37,7 +38,9 @@ import {
   isViewer,
   loginAllowedHosts,
   parseViewerURL,
+  permittedAutomated,
   permittedNavigation,
+  refusedDestination,
   resolveUrl,
   splitSection,
 } from './urls';
@@ -101,28 +104,48 @@ async function links(ctx: PageCtx, pattern: RegExp): Promise<Link[]> {
   return found ?? [];
 }
 
-async function detectBlocked(ctx: PageCtx): Promise<BlockedSignal | null> {
-  const status = blockedByStatus(ctx.driver.status(ctx.accountId), NAME);
-  if (status) return { reason: status.reason, detail: status.message };
+/** What the page itself shows: a sign-in form, a human check, an access notice, a slow-down notice. */
+async function readStop(ctx: PageCtx): Promise<BlockedSignal | null> {
   let health: ReturnType<typeof inspectSession>;
   try {
     health = await ctx.driver.evaluate<ReturnType<typeof inspectSession>>(ctx.accountId, inspectSession);
   } catch {
     return null;
   }
-  if (health.state === 'signed_out') return { reason: 'session_expired', detail: health.reason };
   if ('blocked' in health && health.blocked) return { reason: health.blocked, detail: health.reason };
+  if (health.state === 'signed_out') return { reason: 'session_expired', detail: health.reason };
   return null;
+}
+async function detectBlocked(ctx: PageCtx): Promise<BlockedSignal | null> {
+  const status = ctx.driver.status(ctx.accountId);
+  const byStatus = blockedByStatus(status, NAME);
+  // A human check is often served with an error status. Read the page before believing the status,
+  // because a check stops every account and a denied page stops one.
+  const shown = byStatus || status >= 400 ? await readStop(ctx) : null;
+  if (shown?.reason === 'challenge') return shown;
+  if (byStatus) return { reason: byStatus.reason, detail: byStatus.message };
+  return shown ?? (await readStop(ctx));
 }
 async function stopIfBlocked(ctx: PageCtx) {
   const blocked = await detectBlocked(ctx);
   if (blocked) throw new BlockedError(blocked.reason, blocked.detail);
 }
+/** Judge a page that has just loaded by what it shows and by its status. Throws on every stop. */
+async function judgeLoad(ctx: PageCtx, status: number) {
+  if (status >= 400) {
+    const shown = await readStop(ctx);
+    if (shown?.reason === 'challenge') throw new BlockedError('challenge', shown.detail);
+  }
+  const stop = blockedByStatus(status, NAME);
+  if (stop) throw stop;
+  // A server fault is the site's trouble, not the account's. It is retried later, a few times.
+  if (status >= 500)
+    throw new NetworkError(NAME + ' answered with a server error (' + status + '). Trying again later.');
+}
 /** Load an index or contents page. Throws on every stop state. */
 async function openPlain(ctx: PageCtx, url: string) {
   const result = await ctx.driver.open(ctx.accountId, url, { signal: ctx.signal });
-  const status = blockedByStatus(result.status, NAME);
-  if (status) throw status;
+  await judgeLoad(ctx, result.status);
   return result;
 }
 
@@ -139,6 +162,8 @@ export const upcodes: SiteAdapter = Object.freeze({
   loginUrl: HOME,
   homeUrl: HOME,
   permittedNavigation,
+  permittedAutomated,
+  refusedDestination,
   parseViewerURL,
   isViewer,
   adoptionLabel,
@@ -173,6 +198,8 @@ export const upcodes: SiteAdapter = Object.freeze({
   },
 
   async readToc(ctx: PageCtx, code: { jurisdiction: string; codeId: string }): Promise<TocChapter[]> {
+    // codeRootUrl refuses anything that is not a short name, so the pattern below holds no
+    // character with a meaning of its own.
     await openPlain(ctx, codeRootUrl(code.jurisdiction, code.codeId));
     const pattern = new RegExp(
       '^/viewer/' + code.jurisdiction + '/' + code.codeId + '/chapter/([\\w.-]+)/([\\w%-]+)/?$',
@@ -232,32 +259,41 @@ export const upcodes: SiteAdapter = Object.freeze({
     const { driver, accountId } = ctx;
     const reused = !!opts.reuseLoadedChapter && upcodes.isLoaded(ctx, resolved);
     if (reused) await driver.settle(accountId, ctx.signal);
-    else {
-      const result = await driver.open(accountId, resolved.url, { signal: ctx.signal });
-      const stop = blockedByStatus(result.status, NAME);
-      if (stop) throw stop;
+    try {
+      if (!reused) {
+        const result = await driver.open(accountId, resolved.url, { signal: ctx.signal });
+        await judgeLoad(ctx, result.status);
+      }
+      const probe = await settled(ctx);
+      await stopIfBlocked(ctx);
+      const finalUrl = driver.currentUrl(accountId);
+      const identity = parseViewerURL(finalUrl);
+      const wanted = parseViewerURL(resolved.chapterUrl);
+      // Sent somewhere that is not a code page at all: the home page, an account page, a notice.
+      // That is not "this section does not exist", so no search is started for it.
+      if (!identity || !wanted)
+        throw new BlockedError(
+          'layout_changed',
+          NAME +
+            ' showed a different kind of page instead of the code. Open the account window to see what it says.',
+        );
+      if (identity.jurisdiction !== wanted.jurisdiction || identity.codeId !== wanted.codeId)
+        throw new BlockedError(
+          'not_found',
+          NAME + ' opened a different code than the one requested. Check the code and jurisdiction.',
+        );
+      if (!probe || !probe.headings)
+        throw new BlockedError(
+          'layout_changed',
+          'The page finished loading without any numbered section headings. It may need sign-in, or its layout has changed.',
+        );
+      return { finalUrl, chapterUrl: identity.chapterUrl, loadedAt: new Date().toISOString(), reused };
+    } catch (error) {
+      // What is showing is a stop page or an unreadable one, even if it sits at the chapter's
+      // address. The next pull must load the chapter afresh, not read this again.
+      if (error instanceof BlockedError) driver.invalidate(accountId);
+      throw error;
     }
-    const probe = await settled(ctx);
-    await stopIfBlocked(ctx);
-    const finalUrl = driver.currentUrl(accountId);
-    const identity = parseViewerURL(finalUrl);
-    const wanted = parseViewerURL(resolved.chapterUrl);
-    if (
-      !identity ||
-      !wanted ||
-      identity.jurisdiction !== wanted.jurisdiction ||
-      identity.codeId !== wanted.codeId
-    )
-      throw new BlockedError(
-        'not_found',
-        NAME + ' opened a different page than the one requested. Check the code and jurisdiction.',
-      );
-    if (!probe || !probe.headings)
-      throw new BlockedError(
-        'layout_changed',
-        'The page finished loading without any numbered section headings. It may need sign-in, or its layout has changed.',
-      );
-    return { finalUrl, chapterUrl: identity.chapterUrl, loadedAt: new Date().toISOString(), reused };
   },
 
   async extractPageMeta(ctx: PageCtx, opened: OpenedPage, wantedEdition: string): Promise<PageMeta> {
