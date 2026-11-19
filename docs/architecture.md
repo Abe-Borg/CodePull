@@ -145,7 +145,8 @@ folded is kept in the page's `localStorage`.
 
 `Workspace.clearContent` deletes the user's content without a restart: the scheduler is held in
 memory (`Scheduler.hold`), every pull in flight is aborted and awaited (`Scheduler.settle`), every
-Claude run is stopped, then `Store.clearContent` empties the content tables in one transaction and
+Claude run is stopped and every section Claude read but did not save is discarded (agent services'
+`dispose`), then `Store.clearContent` empties the content tables in one transaction and
 `Library.clearFiles` removes the files. Accounts, their session records, saved passwords, browser
 profiles, settings, the API key and the catalog stay. Request rows keep only their token counts and
 cost, emptied of text, so the month's usage stays true; rows without request text are not listed.

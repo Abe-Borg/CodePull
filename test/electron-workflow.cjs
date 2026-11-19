@@ -863,6 +863,40 @@ async function exercise() {
     // on working without a restart.
     await ws.key('set', KEY);
     await ws.settings({ stalenessDays: 45 });
+    // A request that read a section and now waits on a question holds a capture it has not saved.
+    // Deleting all content discards that too.
+    claude.state.turns = [
+      () => [
+        call('resolve_code', {
+          code_name: 'Example Electrical Code',
+          edition: '2022',
+          jurisdiction: 'california',
+          section: '695.3',
+        }),
+      ],
+      (r) => [call('open_page', { account_id: account.id, ref: r[0].candidates[0].ref })],
+      (r, body) => {
+        assert.equal(r[0].ok, true, JSON.stringify(r[0]));
+        const ref = JSON.parse(
+          body.messages.at(-3).content.find((b) => b.type === 'tool_result').content,
+        ).candidates[0].ref;
+        return [call('get_section', { account_id: account.id, ref })];
+      },
+      (r) => {
+        assert.equal(r[0].ok, true, JSON.stringify(r[0]));
+        assert.equal(r[0].from_cache, false);
+        assert.ok(r[0].candidate_id, 'an unsaved capture is held');
+        return [call('ask_user', { question: 'Save this copy?', options: ['Yes', 'No'] })];
+      },
+    ];
+    const heldId = await ws.startRun({
+      mode: 'quick',
+      request: 'fire pump power sources, a fresh copy',
+      accountId: account.id,
+      includeDocx: false,
+      forceRefresh: true,
+    });
+    await runDone(heldId, 'awaiting_user');
     const kept = await ws.state();
     assert.ok(kept.pulls.length && kept.plans.length && kept.jobs.length && kept.runs.length);
     const jar = session.fromPartition('persist:acct-' + account.id).cookies;

@@ -1689,6 +1689,8 @@ export class Workspace implements Omit<Bridge, 'subscribe'> {
       if (!(await this.scheduler.settle()))
         throw Error('A pull is still finishing. Try again in a moment.');
       await this.runtime.stopAll();
+      // A section Claude read but has not saved is held in a staging folder the file sweep skips.
+      await this.agent.dispose();
       this.store.clearContent();
       await this.libraryService.clearFiles();
       this.log('app', 'content.cleared', {});
