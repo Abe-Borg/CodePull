@@ -1,53 +1,445 @@
 # CodePull
 
-CodePull is a desktop app for turning a section selected in UpCodes into a PDF or Word document. Each saved pull records the code, edition, source, capture date, and verification results. A project plan groups pulls into a bundle and records any missing material.
+CodePull is a desktop app that pulls building-code sections from your own UpCodes subscription and
+files them as PDF and Word documents. You ask for a section by number, by pasting its page address, or
+in plain words. The app finds the page, reads the section exactly as printed, checks its own work and
+saves it with its source address and the date it was pulled.
 
-## Run from source
+It can also read a description of a project, propose the sections that project needs, and pull the
+ones you approve into one bundle.
 
-Install Node.js 24 and npm. From the root of a fresh checkout, run the following commands. The first installation downloads the dependencies and the Electron runtime.
+It runs on Windows, macOS and Linux. Windows is the main target.
 
-```sh
+> **Before you rely on it**
+>
+> - **It has not been run against the live site yet.** Everything is proven against a synthetic site
+>   that reproduces the page structures. Half an hour with
+>   [the live-validation checklist](docs/live-validation.md) on your own machine closes that gap.
+> - **The site's terms have not been reviewed for automated access.** That decision is yours.
+>   [UpCodes: access and terms](docs/compliance/upcodes.md) describes exactly what the app does so you
+>   can make it. If the answer is no, switch to **Assisted** in Settings: you navigate, the app only
+>   reads.
+
+## Contents
+
+- [What it does](#what-it-does)
+- [What it never does](#what-it-never-does)
+- [Install and run](#install-and-run)
+- [First run](#first-run)
+- [Pull a section](#pull-a-section)
+- [Plan a project](#plan-a-project)
+- [The pull queue](#the-pull-queue)
+- [The library](#the-library)
+- [Automated and assisted access](#automated-and-assisted-access)
+- [What Claude sees, and what it costs](#what-claude-sees-and-what-it-costs)
+- [Settings](#settings)
+- [Where your data is](#where-your-data-is)
+- [When something goes wrong](#when-something-goes-wrong)
+- [Build, test and package](#build-test-and-package)
+- [How the code is organized](#how-the-code-is-organized)
+- [What is not built](#what-is-not-built)
+
+## What it does
+
+- **Pulls whole sections, word for word.** The text comes from the page and from nowhere else. No
+  model writes, completes or corrects it. Italic amendments, bracketed agency tags, list markers,
+  notes, exceptions and tables are kept as printed, including any misspelling on the page.
+- **Checks its own work.** The app compares what it read with what the browser itself would select
+  over the same range, then reads the finished PDF and Word file back and compares them with the
+  source. A pull that fails a check is not saved. A pull with something to look at is marked
+  **Needs review**, with the reason.
+- **Marks what it could not reproduce.** A figure, a diagram or an unusual table becomes a visible
+  gap in the document and a line in the pull's report. Nothing is filled in.
+- **Keeps documents clean.** A PDF or Word file holds the code text, one header line (code, chapter,
+  article) and page numbers. The reason for the pull, its date, source address and account are kept in
+  the app and in a small `.pull.json` file written beside every export.
+- **Works at the pace of a person.** One page at a time per account, at least 12 seconds apart, with
+  hourly and daily ceilings. Sections on a chapter page that is already open cost no extra page load.
+- **Understands plain requests.** With an Anthropic API key, you can ask for "fire pump power sources
+  in the California Electrical Code 2022". Claude works out the code, edition and section. The app
+  does the reading.
+- **Plans a project.** Paste your project notes. Claude records the facts it found, quoting your own
+  words, and drafts a list of sections with one reason each. Nothing is pulled until you approve.
+- **Follows cross-references, within limits you set.** When a pulled section points to another
+  section of the same code, the plan can add it.
+- **Remembers.** Every pull goes into a searchable library. Ask for the same section again and you get
+  the saved copy, with its date, unless you ask for a fresh one.
+- **Delivers a bundle.** A plan exports as a folder: the documents, an index with every reason, a
+  report of gaps and anything that was not pulled, the project facts, and a manifest.
+
+## What it never does
+
+- Buy, start a trial, sign up or upgrade. Those pages cannot load in the app.
+- See, store or type your site password. You sign in by hand, in a window that belongs to that account.
+- Switch accounts to get past a limit. A pull stays with the account you gave it. Only you can move a
+  stopped pull to another of your accounts, one at a time.
+- Work around a sign-in prompt, a paywall, a human check or a "slow down" response. Each one stops the
+  account and tells you why. A human check or a slow-down stops every account until you resume.
+- Send section text to Claude, unless you turn that on. See
+  [What Claude sees](#what-claude-sees-and-what-it-costs).
+- Upload, share or sync your library. It is a folder on your computer.
+
+## Install and run
+
+You need [Node.js 24](https://nodejs.org) and Git.
+
+```bash
+git clone https://github.com/Abe-Borg/CodePull.git
+cd CodePull
 npm ci
 npx --no-install install-electron
 npm start
 ```
 
-If PowerShell blocks the npm scripts on Windows, use `npm.cmd` and `npx.cmd` for these commands.
+`npm ci` installs the dependencies. `install-electron` downloads the desktop runtime once. `npm start`
+builds the app and opens it.
 
-## Try it offline
+If PowerShell refuses to run npm scripts, use `npm.cmd` and `npx.cmd` in place of `npm` and `npx`.
 
-Choose **New request → Open sample pull** to open §210.7 of the fictional *Field Recording Handbook*. Expand **Verification** to inspect the checks, then choose **Export PDF** or **Export DOCX**. The sample runs locally with no API key or site account.
+To get an installer instead of running from source, see
+[Build, test and package](#build-test-and-package).
 
-## Capture a section
+### Try it with no account and no key
 
-1. In **Settings → Source access**, acknowledge permission for your intended use. Go to **Accounts**, add an account, and choose **Open sign-in window**. Sign in directly to UpCodes, choose **Return to CodePull**, then **Check session**.
-2. Choose **New request → Quick pull → Enter exact section** to specify the jurisdiction, code, edition, and section. Select the account and output format. Choose **Draft request**, review the target, then choose **Approve & queue**.
-3. Open the job in **Pull queue**. Choose **Open source** and select the printed section heading through the end of its last subsection. Choose **Return to CodePull**, then **Capture selection**.
-4. Open the saved pull and inspect the source details, verification checks, and gaps. **Refresh from site** starts a fresh capture. **Export PDF** and **Export DOCX** save a document alongside its provenance record.
+Open **New request** and choose **Open sample pull**. It opens § 210.7 of a made-up *Field Recording
+Handbook*, so you can see a pull, its checks and its exports without touching any site.
 
-The library can reuse an existing capture for the same target. The queue shows the date and review status of the specific revision used. [UpCodes access](docs/compliance/upcodes.md)
+## First run
 
-## Draft a project with Claude
+The **New request** screen shows a short checklist. Do the three steps once.
 
-Enter an Anthropic API key in **Settings**. Select **Claude Sonnet 5.5** or **Claude Opus 5.5** for quick requests and project planning, subject to the models available to your key. Under **New request → Project plan**, enter your project notes and draft the plan. You can edit the targets, address questions, and select which references to include before approval.
+1. **Source-access notice.** Choose **Review notice**. In **Settings → Source access**, read the
+   notice, tick **I have read this notice, and I may access and export the material I pull**, choose
+   **Automated** or **Assisted**, and choose **Save settings**. Nothing touches the site before this.
+2. **UpCodes account.** Choose **Add account**, give it a name such as "Work subscription", then
+   **Open sign-in window**. Sign in to UpCodes as you normally do. The window's toolbar says when the
+   app can see you are signed in. Choose **Done**.
+3. **Anthropic API key (optional).** In **Settings → Claude**, paste a key and choose **Save key**. The
+   app lists the Claude models your key can use and picks one for requests and one for project plans.
+   You can change both. Without a key you can still pull by section number or page address, and use
+   the library.
 
-Claude receives the request and project notes you submit. It can search local pull metadata and propose a draft. CodePull reads selected source text and generates documents locally. **Stop planning** cancels an in-flight request and keeps your notes for editing. CodePull stores the API key with OS-backed encryption when available and otherwise keeps it in memory for the session.
+The key is encrypted by Windows and kept on this computer. If your system offers no encryption, the
+key is held only until you close the app.
 
-Open an approved plan and choose **Export bundle** to save the available documents, an index, project facts, a gap report, and a manifest. **Save ZIP** archives an exported bundle after verifying its file inventory and hashes.
+## Pull a section
 
-## Build and test
+On **New request**, choose **Quick pull**. There are three ways to say what you want.
 
-```sh
-npm run format:check
-npm run build
-npm test
-npm run smoke
-npm run test:golden
-npm run test:browser
-npm run test:workflow
-npm run test:review
+| You have | Do this | Uses Claude |
+|---|---|---|
+| The section number and the code | Choose **Enter exact section** and fill in jurisdiction, code, edition and section | No |
+| The page address | Paste the UpCodes viewer address, with or without `#695.3` on the end, into the request box | No |
+| A description | Type it: "fire pump power sources in the California Electrical Code 2022" | Yes |
+
+Then pick the **Source account**, choose **PDF** or **PDF and Word**, and choose **Start**.
+
+The request shows its progress in plain lines: checking the library, opening the page, reading the
+section, checking the documents. Page loads are paced, so a pull that needs a new page can take half a
+minute. If Claude needs to know something that changes which page is pulled, such as the edition, it
+asks one question with buttons to answer.
+
+When it finishes, choose **Open pull** to see the section, its checks and its exports.
+
+**Options**
+
+- **Scope.** A whole section with all its subsections is the default. You can ask for one subsection,
+  such as `695.4(B)`, a whole article or a whole chapter.
+- **Text basis.** *As adopted* is the jurisdiction's own text, amendments included. *Model text* is
+  the unamended model code. The app accepts a page as model text only when the page's own banner says
+  the code is adopted **without** amendments, and it records that banner as printed.
+- **Pull again even if the section is already in the library.** Otherwise a saved copy is reused and
+  its pull date is shown.
+
+## Plan a project
+
+On **New request**, choose **Project plan** and paste your notes: location, the codes that apply,
+occupancy, size, and the systems involved. Tick the box that confirms your notes will be sent to
+Claude, and choose **Start**.
+
+Claude reads the notes and drafts a plan. Nothing is pulled yet. Open it from **Project plans**.
+
+- **Project facts.** Each fact is marked *Stated* (with your own words quoted), *Inferred* (Claude
+  worked it out; check it) or *Unknown*. A quote you did not write is never shown as yours.
+- **Sections.** Each has one line saying why it is there, and shows whether the library already holds
+  it and from what date. Untick what you do not want. Choose **Add section** to add your own.
+- **Cross-references.** Set how many levels to follow, how many sections one section may add, and how
+  many may be added in all. Zero levels turns it off.
+- **Open questions.** Anything Claude could not settle. Add detail and choose **Re-plan** if you want
+  another draft.
+
+Choose **Save draft** to keep it, or approve it to send its sections to the queue. When the pulls are
+done, choose **Export bundle** and pick a folder. You get:
+
+| File | What it holds |
+|---|---|
+| `pdf/` and `docx/` | One document per section, with its `.pull.json` |
+| `INDEX.md`, `INDEX.csv` | Every section with its reason, status, pull date, account and source address |
+| `GAPS.md` | What stopped, failed or was not pulled, what needs review, gaps inside pulls, sections reused from the library, and cross-references that were not followed, with the reason |
+| `FACTS.md` | The project facts, your notes as entered, and open questions |
+| `manifest.json` | The same record for software: limits, counts, checksums |
+
+**Save ZIP** packs a bundle into one file after checking that nothing in it has changed.
+
+## The pull queue
+
+Approved pulls run from **Pull queue**. Each account works through its own pulls, one at a time.
+
+| State | Meaning |
+|---|---|
+| Waiting | In line for its account, or held by pacing |
+| Finding the page / Reading the section / Checking the documents | Running |
+| Done | Saved in the library. **Open pull** shows it |
+| Needs attention | Stopped for a reason only you can deal with. It is never retried by itself |
+| Failed | A technical fault, after three tries |
+| Cancelled | You cancelled it |
+
+The **Pacing** panel shows each account's page loads this hour and today against its limits.
+**Pause all** stops everything at once, including a pull that is in the middle of running. It goes
+back to waiting and loses nothing.
+
+### When a pull needs attention
+
+| Shown as | What happened | What to do |
+|---|---|---|
+| Sign-in expired | The page asked you to sign in | **Sign in**, then **Done**. The pull continues |
+| Subscription needed | The account cannot view that page | Check the subscription. The app will not buy anything |
+| Human check | The site asked for verification | Open the account window, complete it yourself, then **Resume**. Every account waits until you do |
+| Asked to slow down | The site sent a rate-limit response | Wait a while, then **Resume**. Every account waits until you do |
+| Section not found | The section is not printed on the pages the app opened | Check the number, or start a new request with the page address. With an API key, Claude is asked once to find the page before this is shown |
+| Page not recognised | The page did not look the way the reader expects | **Capture by hand**, or export diagnostics (see below) |
+| Check failed | The documents did not match the source | **Retry**. If it repeats, compare the page yourself |
+| Network problem | No connection after three tries | Check the connection, then **Retry** |
+
+**Re-assign to…** moves a stopped pull to another of your accounts. The app never does this by itself.
+
+## The library
+
+Every pull is kept, with its source address, pull date, account label and check results. Search by
+code, section or words in the text.
+
+Open a pull to see:
+
+- The section as it will print.
+- **Source details**: address, date, account, the adoption banner as printed, versions of the app and
+  of the page reader.
+- The checks, each passed, flagged or skipped, and any gaps.
+- Cross-references to other sections of the same code. **Queue pull** fetches one.
+- Earlier versions of the same section. A refresh that finds different text is marked.
+
+From there you can **Export PDF**, **Export Word document**, **Pull again**, **Make documents again**
+from the saved copy without visiting the site, **Mark as reviewed**, save a partial pull that keeps
+only some parts (with your reason, which is recorded), or remove it.
+
+**Export index** writes a spreadsheet of what you hold: code, edition, jurisdiction, section, date and
+account. It contains no code text. **Prune history** drops old versions beyond the number you keep.
+Removed pulls go to a trash you empty yourself.
+
+## Automated and assisted access
+
+Choose one in **Settings → Source access**. You can switch at any time. Switching to Assisted stops
+the queue at once.
+
+**Automated** is the default. The queue opens pages in your own signed-in session, at the paced rate,
+and pulls what you approved. If you tick **Show the account window while CodePull is pulling**, you can
+watch.
+
+**Assisted** opens nothing by itself.
+
+1. Queue the pull as usual. It waits.
+2. In **Pull queue**, choose **Capture by hand**, then **Open source page**. The account window opens.
+3. Go to the section. Either highlight it from its heading to its last line, or just leave the page
+   open on the right chapter.
+4. Choose **Capture selection**. The app reads what you highlighted, or the requested section from the
+   open page, runs the same checks and saves it.
+
+For model text in assisted mode, highlight the adoption banner on the page and choose **Use selected
+banner** in the account window's toolbar first.
+
+## What Claude sees, and what it costs
+
+Claude is used for three things: turning a plain request into a code, edition and section; reading
+project notes and drafting a plan; and, when a section cannot be found, one bounded search for its
+page. Pulling by section number or page address never uses it.
+
+| Sent to Anthropic | When |
+|---|---|
+| Your request, or your project notes | Always, when you use Claude |
+| Code names, editions, section numbers, counts, warnings | Always |
+| Heading titles of a pulled section | At the default setting, **Outlines** |
+| Short excerpts of saved text, up to 800 characters at a time | Only at **Outlines and short excerpts** |
+| Whole sections | Never |
+| Your API key, passwords, cookies, page addresses | Never. A request that contains a credential is refused before it leaves |
+
+Claude cannot open an address, click, type or sign in. It names pages by references the app gives it.
+
+Each piece of work has limits on steps and tokens. At a limit it stops and asks whether to continue.
+The top bar shows tokens and an estimated cost for the month. The estimate comes from a price list in
+`assets/pricing.json`. Your Anthropic account shows what you are actually charged.
+
+## Settings
+
+### Claude
+
+- **Anthropic API key**: save, replace, remove. **Refresh models** asks Anthropic again which models
+  your key can use.
+- **Model for requests** and **Model for project plans**: picked from that list.
+- **Text sharing**: *Nothing from pages*, *Outlines* (default) or *Outlines and short excerpts*.
+- **Limits for one piece of work**:
+
+| Limit | Default | Range |
+|---|---|---|
+| Steps for one request | 14 | 2 to 40 |
+| Input tokens for one request | 150,000 | 20,000 to 2,000,000 |
+| Output tokens for one request | 24,000 | 2,000 to 200,000 |
+| Steps for one project plan | 24 | 2 to 60 |
+| Input tokens for one project plan | 400,000 | 40,000 to 4,000,000 |
+| Output tokens for one project plan | 64,000 | 4,000 to 400,000 |
+| Largest plan Claude may draft | 30 sections | 1 to 60 |
+
+### Source access
+
+- **Automated** or **Assisted**.
+- The source-access notice and its checkbox.
+- **Show the account window while CodePull is pulling**.
+- **Capture the adopting-agency table and print it in documents, when a section has one.** Off by
+  default: the table is kept with the pull but not printed.
+
+### Pacing
+
+These apply to each account by itself. You can lower them freely. You cannot raise them past the hard
+limits.
+
+| Setting | Default | Hard limit |
+|---|---|---|
+| Shortest wait between page loads | 12 seconds | Never less than 6 |
+| Extra random wait | 0 to 8 seconds | Up to 120 |
+| Most page loads in an hour | 40 | Never more than 120 |
+| Most page loads in a day | 250 | Never more than 600 |
+| Pause between sections on one page | 1.5 seconds | Never less than 0.5 |
+| Accounts pulling at the same time | 2 | Never more than 4 |
+
+### Library
+
+- **Days until a pull counts as stale.** Zero means never. A stale pull is marked.
+- **Pull a section again when the saved copy is stale.** Off by default.
+- **Earlier versions kept for each section.** Default 3.
+
+### Advanced
+
+- **Export diagnostics** saves a zip with the app version, your settings, the state of the queue and
+  the activity log. It holds no code text, no passwords and no API key.
+- **Wipe all data** deletes every pull, document and plan, the activity log, your saved API key and
+  the browser sessions of all accounts, then restarts. Files you exported elsewhere are not touched.
+
+## Where your data is
+
+Everything is on your computer, in the app's data folder. On Windows that is `%APPDATA%\CodePull`.
+
+| What | Where |
+|---|---|
+| Plans, the queue, the library index, the activity log | `app.db` |
+| Documents and the saved section trees | `artifacts\` |
+| Anthropic API key, encrypted | `anthropic-key.bin` |
+| Your site sign-in for each account | `Partitions\acct-…` |
+
+The database and documents are ordinary files, protected by your Windows account and nothing more.
+They hold code text you are licensed to read. They hold no passwords.
+
+There is no telemetry, no crash reporting and no update check. The app talks to UpCodes, and to
+Anthropic when you use Claude. Nothing else.
+
+## When something goes wrong
+
+- **A pull stopped.** The pull says why and what to do. See
+  [When a pull needs attention](#when-a-pull-needs-attention).
+- **A section that exists is "not found".** Start a new request with the page address pasted in. The
+  app remembers which chapter held it.
+- **The text of a pull is wrong.** Do not use it. In **Accounts**, with that account's window on the
+  page, choose **Save page outline**. It saves the page's structure with no text in it. Then use
+  **Settings → Advanced → Export diagnostics**. Those two files show a developer what the reader saw.
+  [Validating against the live site](docs/live-validation.md) lists the usual causes.
+- **Sign-in is not noticed.** Open the site's user menu in the account window, leave it open, and
+  choose **Done**. The Accounts screen shows the result and the reason.
+- **Start over.** **Settings → Advanced → Wipe all data**.
+
+## Build, test and package
+
+```bash
+npm run build        # compile the main process and the screens
+npm test             # unit tests
+npm run test:app     # the app checks, in real Chromium
+npm run test:all     # all of the above
+npm run format:check # formatting, as CI runs it
 ```
 
-The Electron checks use temporary profiles, synthetic source pages, and local fixtures. On a Linux host without a display, run each Electron command under `xvfb-run -a`.
+On Linux without a display, run the app checks as `xvfb-run -a npm run test:app`.
 
-On Windows, `npm run package` builds an unsigned x64 installer in `release/`. Use `npm run package:dir` for an unpacked desktop build. macOS and Linux packaging scripts are available for their respective build hosts. [Architecture](docs/adr/architecture.md) · [Adding a source](docs/adding-a-site.md)
+The app checks never touch the network. They run against a synthetic code site built into the tests,
+with invented text, and against a recorded Claude.
+
+| Check | What it proves |
+|---|---|
+| `npm run smoke` | The app starts, the screens mount, the database and key storage work |
+| `npm run test:golden` | Documents made from the sample match the reference layout |
+| `npm run test:browser` | The page reader: headings, lists, tables, amendments, gaps, selection, session and stop detection, navigation rules, two accounts kept apart |
+| `npm run test:automation` | Pulls through the queue: finding pages, pacing, chapter reuse, every stop, assisted capture, crash recovery |
+| `npm run test:batch` | Twenty sections on one account, paused, switched to assisted mode and closed twice mid-run |
+| `npm run test:workflow` | The whole product with a recorded Claude: request, question, project plan, approval, cross-references, bundle |
+| `npm run test:review` | The screens |
+
+Every rule in [What it never does](#what-it-never-does) has a test named for it. Search `test/` for
+`rule_R`.
+
+### Make an installer
+
+```bash
+npm run package
+```
+
+On Windows this writes `release\CodePull-Setup-<version>-x64.exe`. The installer is not code-signed,
+so Windows SmartScreen will warn the first time you run it. `npm run package:dir` makes an unpacked
+build without an installer. `npm run package:mac` and `npm run package:linux` do the same on those
+systems.
+
+## How the code is organized
+
+| Folder | What is in it |
+|---|---|
+| `src/main` | Start-up, the operations the screens can call, the library, logging |
+| `src/ui` | The screens. They have no network access and no file access |
+| `src/browser` | Account windows, navigation rules, pacing |
+| `src/sites` | The contract a code site must meet, and the UpCodes module |
+| `src/extract` | The page reader and the builder that turns lines into a section tree |
+| `src/document` | The section tree, PDF and Word rendering, verification |
+| `src/pull` | The pull procedure: find the page, read, verify, stage |
+| `src/queue` | The scheduler |
+| `src/agent` | The Claude tool loop: prompts, tools, limits, safety checks |
+| `src/db` | The database and its migrations |
+| `assets` | The system prompt, site notes, model preferences, price list |
+| `test` | Unit tests, app checks, the synthetic site |
+| `docs` | Architecture, decisions, site access, validation, user guide |
+
+Further reading:
+
+- [User guide](docs/user-guide.md): every screen, step by step.
+- [Architecture](docs/architecture.md): how a pull works, where Claude fits, the queue, storage.
+- [Decisions](docs/adr): why it is built this way.
+- [UpCodes: access and terms](docs/compliance/upcodes.md): what the app does on the site, and what is
+  yours to decide.
+- [Validating against the live site](docs/live-validation.md): the checklist to run before relying on it.
+- [Adding a code site](docs/adding-a-site.md).
+
+## What is not built
+
+Each of these is optional or later work in the plan this app was built from.
+
+| Not built | What happens instead |
+|---|---|
+| Saved site passwords and autofill | You sign in by hand. The session lasts as long as the site keeps it |
+| A screenshot-driven fallback for pages the reader cannot handle | The pull stops as "Page not recognised", and you can capture by hand |
+| A screenshot of the source beside each pull | Compare with the page yourself. The source address is one click away |
+| One combined PDF for a whole bundle | One document per section, plus the index |
+| Automatic updates and a signed installer | Build the installer yourself. Windows will warn that it is unsigned |
+| Encryption of the library | Files are protected by your operating-system account |
+| A second code site | The contract is in place. See [Adding a code site](docs/adding-a-site.md) |
