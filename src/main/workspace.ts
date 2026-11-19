@@ -107,7 +107,8 @@ export class Workspace implements Omit<Bridge, 'subscribe'> {
     this.log = createLog(store);
     this.adapter = getSiteAdapter(SITE);
     this.libraryService = new Library(store, path.join(dataDir, 'artifacts'), app.getVersion());
-    this.assets = loadAgentAssets(options.assetsDir ?? path.join(app.getAppPath(), 'assets'));
+    // Beside the compiled code in every layout: a checkout, a packaged app and a test run.
+    this.assets = loadAgentAssets(options.assetsDir ?? path.resolve(__dirname, '../../assets'));
     this.driver = new ElectronViewDriver(() => this.adapter as SiteAdapter & SitePolicy);
     const clock = options.clock ?? systemClock;
     this.pacing = new Pacing(store, () => store.settings().pacing, clock, changed);
