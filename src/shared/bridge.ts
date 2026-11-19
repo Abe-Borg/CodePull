@@ -360,6 +360,12 @@ export interface Bridge {
   exportPull(id: string, format: 'pdf' | 'docx'): Promise<boolean>;
   exportIndex(): Promise<boolean>;
   bundle(planId: string): Promise<string | null>;
+  /**
+   * Render every document of the plan's last bundle again from its saved capture, with no page
+   * loads, and write a new bundle beside the delivered one. Only documents whose content changed
+   * are rebuilt; the delivered bundle is left as it is. Resolves to the new bundle's folder.
+   */
+  reissue(planId: string): Promise<string>;
   revealBundle(planId: string): Promise<void>;
   zipBundle(planId: string): Promise<boolean>;
   settings(patch: Partial<Settings>): Promise<void>;

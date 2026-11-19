@@ -22,6 +22,7 @@ const bridge: Bridge = {
   exportPull: (id, format) => invoke('exportPull', id, format),
   exportIndex: () => invoke('exportIndex'),
   bundle: (id) => invoke('bundle', id),
+  reissue: (id) => invoke('reissue', id),
   revealBundle: (id) => invoke('revealBundle', id),
   zipBundle: (id) => invoke('zipBundle', id),
   settings: (patch) => invoke('settings', patch),

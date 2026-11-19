@@ -18,6 +18,7 @@ import {
 import { type Block, type Mark, type SectionTree, type Span, exportBlocks } from './tree';
 import { keepsWithNext, printedRuns, type TreeImages } from './html';
 import type { DocumentLayout } from './verify';
+import { stableDocx } from './stable';
 
 const color = '2B2F36';
 function run(text: string, style: IRunOptions = {}): TextRun {
@@ -258,5 +259,6 @@ export async function renderDocx(
       children: group.children,
     })),
   });
-  return Packer.toBuffer(doc);
+  // The same tree gives the same bytes: the file's own times are removed.
+  return stableDocx(await Packer.toBuffer(doc));
 }

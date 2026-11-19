@@ -85,6 +85,7 @@ function registerIpc() {
     'exportPull',
     'exportIndex',
     'bundle',
+    'reissue',
     'revealBundle',
     'zipBundle',
     'settings',

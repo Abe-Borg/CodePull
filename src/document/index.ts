@@ -4,6 +4,7 @@ import { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { treeToHtml, type TreeImages } from './html';
 import { renderDocx } from './word';
+import { stablePdf } from './stable';
 import { type SectionTree, validateTree } from './tree';
 import {
   VerificationError,
@@ -18,6 +19,7 @@ import {
 export * from './tree';
 export * from './verify';
 export * from './references';
+export { stablePdf, stableDocx, contentDigest } from './stable';
 export { treeToHtml, renderDocx };
 
 export const sampleFile = 'field-recording-210.7';
@@ -141,12 +143,15 @@ async function printHtml(
       'document.fonts.load(\'8.5pt "DejaVu Sans"\', "0123456789").then(() => document.fonts.ready).then(() => true)',
     );
     const tables = (await win.webContents.executeJavaScript(FIT_TABLES)) as DocumentLayout['tables'];
-    const pdf = await win.webContents.printToPDF({
-      pageSize: 'Letter',
-      preferCSSPageSize: true,
-      printBackground: true,
-      displayHeaderFooter: false,
-    });
+    // The same page prints to the same bytes: the print time is blanked.
+    const pdf = stablePdf(
+      await win.webContents.printToPDF({
+        pageSize: 'Letter',
+        preferCSSPageSize: true,
+        printBackground: true,
+        displayHeaderFooter: false,
+      }),
+    );
     return { pdf, layout: { tables } };
   } finally {
     win.destroy();

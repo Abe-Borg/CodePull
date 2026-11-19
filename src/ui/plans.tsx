@@ -10,6 +10,7 @@ import {
   FolderKanban,
   FolderOpen,
   Plus,
+  RefreshCcw,
   RotateCw,
   Save,
   Trash2,
@@ -52,6 +53,28 @@ function ZipBundleButton({ planId }: { planId: string }) {
     >
       <FileArchive size={14} />
       Save ZIP
+    </button>
+  );
+}
+
+/** Render the delivered documents again from their saved captures, into a new bundle beside them. */
+function ReissueButton({ planId, onDone }: { planId: string; onDone?: (path: string) => void }) {
+  const { run, busy, notify } = useWorkspace();
+  return (
+    <button
+      className="button"
+      disabled={!!busy}
+      title="Render every document of the last bundle again from its saved capture, with no page loads. Only documents that changed are rebuilt; the delivered bundle stays as it is."
+      onClick={() =>
+        void run('Reissuing documents…', async () => {
+          const path = await window.codepull.reissue(planId);
+          onDone?.(path);
+          notify('Reissued bundle written to ' + path + '. INDEX.md says which documents changed.');
+        })
+      }
+    >
+      <RefreshCcw size={14} />
+      Reissue documents
     </button>
   );
 }
@@ -126,6 +149,7 @@ export function PlansPage() {
                               Show in folder
                             </button>
                             <ZipBundleButton planId={p.id} />
+                            <ReissueButton planId={p.id} />
                           </div>
                         ) : (
                           '—'
@@ -891,6 +915,7 @@ export function PlanReview({ initial, back }: { initial: Plan; back: () => void 
                       Show in folder
                     </button>
                     <ZipBundleButton planId={plan.id} />
+                    <ReissueButton planId={plan.id} onDone={(path) => patch({ bundlePath: path })} />
                   </>
                 )}
               </div>

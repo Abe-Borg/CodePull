@@ -59,7 +59,7 @@ import {
 import { Catalog } from '../sites/catalog';
 import { getSiteAdapter } from '../sites/registry';
 import { createAgentServices } from './agent-services';
-import { Library } from './library';
+import { Library, type ReissueOutcome } from './library';
 import { SitePasswords } from './site-passwords';
 import { clientFor } from '../agent/client';
 import { lookForSection, VISUAL_LIMITS } from '../agent/visual';
@@ -74,7 +74,7 @@ import {
 import { codeRootUrl } from '../sites/upcodes/urls';
 import { createLog, scrubText, type AppLog } from './log';
 import { parseExact } from './resolver';
-import { zipBundle } from './zip-bundle';
+import { zipBundle, type BundleIndex } from './zip-bundle';
 
 const SITE = 'upcodes';
 const requiredLabel = z.string().trim().min(1).max(100);
@@ -1405,6 +1405,49 @@ export class Workspace implements Omit<Bridge, 'subscribe'> {
       });
     if (d.canceled) return null;
     const result = await this.libraryService.bundle(p, d.filePaths[0]!);
+    this.changed();
+    return result;
+  }
+  async reissue(planId: string) {
+    const plan = this.store.plan(id.parse(planId));
+    const last = this.store.one(
+      'SELECT dir_path,summary_json FROM bundles WHERE plan_id=? ORDER BY created_at DESC LIMIT 1',
+      plan.id,
+    );
+    if (!last) throw Error('Export a bundle first. A reissue starts from the bundle you delivered.');
+    const folder = String(last.dir_path);
+    const archive = JSON.parse(String(last.summary_json)).archive as BundleIndex;
+    const pullIds = [
+      ...new Set(
+        this.store
+          .jobs()
+          .filter((j) => j.planId === plan.id && j.pullId)
+          .map((j) => j.pullId!),
+      ),
+    ].filter((pullId) =>
+      this.store.one("SELECT id FROM pulls WHERE id=? AND status!='deleted'", pullId),
+    );
+    // Saved captures only: nothing here loads a page.
+    const outcomes = new Map<string, ReissueOutcome>();
+    for (const pullId of pullIds)
+      outcomes.set(
+        pullId,
+        await this.libraryService.reissue(pullId, {
+          includeAdoptionTable: this.store.settings().includeAdoptionTable,
+          delivered: this.libraryService.delivered(archive, pullId),
+        }),
+      );
+    const destination = path.dirname(folder);
+    await fs.mkdir(destination, { recursive: true });
+    const result = await this.libraryService.bundle(plan, destination, {
+      from: path.basename(folder),
+      at: now(),
+      outcomes,
+    });
+    this.log('library', 'bundle.reissued', {
+      documents: outcomes.size,
+      reissued: [...outcomes.values()].filter((o) => o.reissued).length,
+    });
     this.changed();
     return result;
   }

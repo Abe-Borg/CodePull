@@ -856,6 +856,160 @@ check(
   },
 );
 
+// ───────── 5. Reissue pass ─────────
+
+check(
+  'reissue: the same tree renders to the same PDF and Word bytes, with no print time inside',
+  async () => {
+    const { capture } = await pull(site.mech2, '201.2');
+    const render = (name) =>
+      writeVerifiedArtifacts({
+        ...capture,
+        review: undefined,
+        identity: { ...M, section: '201.2' },
+        accountLabel: 'Fixture account',
+        appVersion: 'test',
+        outputDir: path.join(work, 'out', name + '-' + Date.now()),
+      });
+    const a = await render('same-a');
+    await new Promise((resolve) => setTimeout(resolve, 1100));
+    const b = await render('same-b');
+    for (const kind of ['pdfPath', 'docxPath'])
+      assert.equal(sha256(fs.readFileSync(a[kind])), sha256(fs.readFileSync(b[kind])), kind);
+    assert.ok(!/\/(?:CreationDate|ModDate)/.test(fs.readFileSync(a.pdfPath).toString('latin1')));
+    const core = await (
+      await JSZip.loadAsync(fs.readFileSync(a.docxPath))
+    )
+      .file('docProps/core.xml')
+      .async('string');
+    assert.ok(!/dcterms:(?:created|modified)/.test(core));
+  },
+);
+
+check(
+  'reissue: one pass rebuilds only the documents that changed, keeps the earlier files and records both checksums',
+  async () => {
+    const { PDFDocument } = require('pdf-lib');
+    const store = new Store(
+      path.join(work, 'reissue.db'),
+      path.join(__dirname, '..', 'src', 'db', 'migrations'),
+    );
+    const library = new Library(store, path.join(work, 'reissue-library'), 'test');
+    const targets = ['201.1', '201.3'].map((section) => ({
+      ...M,
+      section,
+      scope: 'section',
+      textBasis: 'jurisdiction_adopted',
+    }));
+    const ids = [];
+    for (const target of targets) {
+      const { capture } = await pull(site.mech2, target.section);
+      ids.push(library.commit(await library.stage(capture, target, null, 'Fixture account', false)));
+    }
+    // An earlier renderer made the first PDF: the same text, other bytes.
+    const file = library.file(ids[0], 'pdf');
+    const older = Buffer.from(await (await PDFDocument.load(fs.readFileSync(file))).save());
+    fs.writeFileSync(file, older);
+    store.run(
+      'UPDATE artifacts SET sha256=?,bytes=? WHERE pull_id=? AND kind=?',
+      sha256(older),
+      older.length,
+      ids[0],
+      'pdf',
+    );
+    const accountId = store.addAccount('Fixture account');
+    const plan = {
+      id: crypto.randomUUID(),
+      title: 'Reissue sample',
+      mode: 'quick',
+      request: '',
+      status: 'draft',
+      createdAt: new Date().toISOString(),
+      accountId,
+      items: targets.map((t) => ({
+        ...t,
+        id: crypto.randomUUID(),
+        reason: 'Sample',
+        included: true,
+        forceRefresh: false,
+      })),
+      facts: [],
+      questions: [],
+      includeDocx: true,
+    };
+    store.tx(() => store.writeDraft(plan, true));
+    store.approve(plan);
+    const dest = fs.mkdtempSync(path.join(work, 'bundles-'));
+    const delivered = await library.bundle(store.plan(plan.id), dest);
+    const deliveredFiles = fs.readdirSync(path.join(delivered, 'pdf')).filter((f) => f.endsWith('.pdf'));
+    const pass = async (from) => {
+      const row = store.one(
+        'SELECT dir_path,summary_json FROM bundles WHERE plan_id=? ORDER BY created_at DESC LIMIT 1',
+        plan.id,
+      );
+      assert.equal(String(row.dir_path), from);
+      const archive = JSON.parse(String(row.summary_json)).archive;
+      const outcomes = new Map();
+      for (const id of ids)
+        outcomes.set(id, await library.reissue(id, { delivered: library.delivered(archive, id) }));
+      const folder = await library.bundle(store.plan(plan.id), dest, {
+        from: path.basename(from),
+        at: new Date().toISOString(),
+        outcomes,
+      });
+      return { outcomes, folder };
+    };
+    const { outcomes, folder } = await pass(delivered);
+    const first = outcomes.get(ids[0]),
+      second = outcomes.get(ids[1]);
+    assert.equal(first.reissued, true);
+    assert.deepEqual(first.replaced, ['pdf'], 'only the document that changed is rebuilt');
+    assert.equal(first.pdf.delivered, sha256(older));
+    assert.notEqual(first.pdf.current, first.pdf.delivered);
+    assert.equal(first.docx.changed, false);
+    assert.deepEqual([second.reissued, second.replaced], [false, []]);
+    // The earlier file is kept, recorded with both checksums, and survives the orphan sweep.
+    const kept = store.one(
+      "SELECT old_path,old_sha256,new_sha256 FROM reissues WHERE pull_id=? AND kind='pdf'",
+      ids[0],
+    );
+    assert.deepEqual([kept.old_sha256, kept.new_sha256], [sha256(older), first.pdf.current]);
+    await library.sweepOrphans();
+    assert.equal(
+      sha256(fs.readFileSync(path.join(work, 'reissue-library', String(kept.old_path)))),
+      sha256(older),
+    );
+    // The new bundle says what changed; no document says it.
+    const manifest = JSON.parse(fs.readFileSync(path.join(folder, 'manifest.json'), 'utf8'));
+    assert.equal(manifest.reissue.fromBundle, path.basename(delivered));
+    assert.deepEqual([manifest.reissue.reissued, manifest.reissue.unchanged], [1, 1]);
+    const csv = fs.readFileSync(path.join(folder, 'INDEX.csv'), 'utf8');
+    assert.match(csv, /"PDF sha256","Delivered PDF sha256","Reissued"/);
+    assert.ok(csv.includes('"' + first.pdf.current + '","' + sha256(older) + '","yes"'));
+    assert.ok(csv.includes('"' + second.pdf.current + '","' + second.pdf.delivered + '","no"'));
+    assert.match(fs.readFileSync(path.join(folder, 'INDEX.md'), 'utf8'), /This bundle reissues/);
+    for (const name of deliveredFiles) {
+      const now = sha256(fs.readFileSync(path.join(folder, 'pdf', name)));
+      const then = sha256(fs.readFileSync(path.join(delivered, 'pdf', name)));
+      if (name.endsWith('_' + ids[0].slice(0, 6) + '.pdf')) {
+        assert.equal(then, sha256(older), 'the delivered bundle is left as it was');
+        assert.equal(now, first.pdf.current);
+      } else assert.equal(now, then, 'an unchanged document is the delivered file');
+      assert.ok(!/reissue|sha256/i.test(allText(await readPdf(path.join(folder, 'pdf', name)))));
+    }
+    // A second pass finds nothing to rebuild.
+    const again = await pass(folder);
+    assert.deepEqual(
+      [...again.outcomes.values()].map((o) => [o.reissued, o.replaced.length]),
+      [
+        [false, 0],
+        [false, 0],
+      ],
+    );
+    assert.equal(store.all('SELECT id FROM reissues').length, 1);
+  },
+);
+
 // ───────── 8. Review aid: the source beside a flagged block ─────────
 
 check(
