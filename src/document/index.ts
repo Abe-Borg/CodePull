@@ -4,7 +4,14 @@ import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promise
 import { treeToHtml } from './html';
 import { renderDocx } from './word';
 import { type SectionTree, validateTree } from './tree';
-import { VerificationError, type VerifyInput, verifyDocx, verifyPdf, verifySource } from './verify';
+import {
+  VerificationError,
+  type DocumentLayout,
+  type VerifyInput,
+  verifyDocx,
+  verifyPdf,
+  verifySource,
+} from './verify';
 
 export * from './tree';
 export * from './verify';
@@ -57,11 +64,52 @@ export async function loadReference(
   return { tree, rawLines };
 }
 
+/** Below this a wide table is not shrunk further: it is printed on a landscape page instead. */
+export const TABLE_SCALE_FLOOR = 0.7;
+/**
+ * Runs in CodePull's own print page, before printing. A table wider than its column has its text
+ * set smaller until it fits, judged from the widths its columns take in the laid-out page. Below
+ * the floor it is moved to a landscape page and fitted to that width. Nothing is clipped.
+ */
+const FIT_TABLES = `(() => {
+  const floor = ${TABLE_SCALE_FLOOR}, landscape = 864; // 11 in less two 1 in margins, in CSS px
+  const out = {};
+  for (const table of document.querySelectorAll('table[data-table]')) {
+    const box = table.parentElement;
+    const wide = () => table.getBoundingClientRect().width;
+    const fit = (width) => {
+      table.style.fontSize = '';
+      let scale = 1;
+      for (let i = 0; i < 16 && wide() > width + 0.5; i++) {
+        scale = Math.max(0.25, scale * (width / wide()) * 0.98);
+        table.style.fontSize = (10 * scale).toFixed(2) + 'pt';
+      }
+      return Math.round(scale * 1000) / 1000;
+    };
+    if (wide() <= box.clientWidth + 0.5) continue;
+    let scale = fit(box.clientWidth);
+    if (scale >= floor) {
+      out[table.dataset.table] = { scale, landscape: false };
+      continue;
+    }
+    const indent = parseFloat(getComputedStyle(box).marginLeft) || 0;
+    box.style.width = landscape - indent + 'px';
+    scale = fit(landscape - indent);
+    box.style.width = '';
+    box.classList.add('wide');
+    out[table.dataset.table] = { scale, landscape: true };
+  }
+  return out;
+})()`;
+
 /** Print a page CodePull made itself, such as a bundle's contents page, to PDF. */
-export function printPage(html: string, directory: string): Promise<Buffer> {
-  return printHtml(html, directory);
+export async function printPage(html: string, directory: string): Promise<Buffer> {
+  return (await printHtml(html, directory)).pdf;
 }
-async function printHtml(html: string, directory: string): Promise<Buffer> {
+async function printHtml(
+  html: string,
+  directory: string,
+): Promise<{ pdf: Buffer; layout: DocumentLayout }> {
   const { BrowserWindow, session } = require('electron') as typeof import('electron');
   const temp = path.join(directory, 'print.html');
   await writeFile(temp, html, { encoding: 'utf8', mode: 0o600 });
@@ -90,12 +138,14 @@ async function printHtml(html: string, directory: string): Promise<Buffer> {
     await win.webContents.executeJavaScript(
       'document.fonts.load(\'8.5pt "DejaVu Sans"\', "0123456789").then(() => document.fonts.ready).then(() => true)',
     );
-    return await win.webContents.printToPDF({
+    const tables = (await win.webContents.executeJavaScript(FIT_TABLES)) as DocumentLayout['tables'];
+    const pdf = await win.webContents.printToPDF({
       pageSize: 'Letter',
       preferCSSPageSize: true,
       printBackground: true,
       displayHeaderFooter: false,
     });
+    return { pdf, layout: { tables } };
   } finally {
     win.destroy();
     await rm(temp, { force: true });
@@ -112,10 +162,10 @@ export async function writeVerifiedArtifacts(input: VerifyInput & { outputDir: s
   const staging = await mkdtemp(path.join(path.dirname(destination), '.codepull-'));
   try {
     const html = treeToHtml(tree, { includeAdoptionTable: input.includeAdoptionTable });
-    const [pdf, docx] = await Promise.all([
-      printHtml(html, staging),
-      renderDocx(tree, input.includeAdoptionTable),
-    ]);
+    // Word follows the PDF's layout: the same scale for a wide table, the same landscape page.
+    const { pdf, layout } = await printHtml(html, staging);
+    const docx = await renderDocx(tree, input.includeAdoptionTable, layout);
+    if (Object.keys(layout.tables).length) report.layout = layout;
     const [pdfCheck, wordCheck] = await Promise.all([
       verifyPdf(pdf, tree, input.includeAdoptionTable),
       verifyDocx(docx, tree, input.includeAdoptionTable),

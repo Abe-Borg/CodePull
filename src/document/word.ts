@@ -5,6 +5,7 @@ import {
   Footer,
   Packer,
   PageNumber,
+  PageOrientation,
   Paragraph,
   Table,
   TableCell,
@@ -15,6 +16,7 @@ import {
 } from 'docx';
 import { type Block, type Mark, type SectionTree, type Span, exportBlocks } from './tree';
 import { keepsWithNext, printedRuns } from './html';
+import type { DocumentLayout } from './verify';
 
 const color = '2B2F36';
 function run(text: string, style: IRunOptions = {}): TextRun {
@@ -33,7 +35,7 @@ function marked(marks: readonly Mark[] = [], style: IRunOptions = {}): IRunOptio
 function rich(text: string, spans: Span[], style: IRunOptions = {}): TextRun[] {
   return printedRuns(text, spans).map((r) => run(r.text, marked(r.marks, style)));
 }
-function wordBlock(b: Block): (Paragraph | Table)[] {
+function wordBlock(b: Block, layout?: DocumentLayout): (Paragraph | Table)[] {
   const left = b.depth * 270;
   const indent = { left };
   // A lead-in such as "Exceptions:" stays on the page of what follows it.
@@ -127,6 +129,9 @@ function wordBlock(b: Block): (Paragraph | Table)[] {
     case 'figure':
       return b.caption ? [new Paragraph({ indent, children: [run(b.caption)] })] : [];
     case 'table': {
+      // A table the PDF had to set smaller is set at the same scale here (sizes in half-points).
+      const fit = layout?.tables[b.id];
+      const size = fit ? Math.max(4, Math.round(20 * fit.scale)) : undefined;
       const row = (cells: (typeof b.rows)[number], header: boolean) =>
         new TableRow({
           // Word repeats header rows at the top of every page the table spans.
@@ -141,7 +146,7 @@ function wordBlock(b: Block): (Paragraph | Table)[] {
                 children: [
                   new Paragraph({
                     spacing: { after: 60 },
-                    children: rich(c.text, c.spans ?? [], { bold: header }),
+                    children: rich(c.text, c.spans ?? [], { bold: header, size }),
                   }),
                 ],
               }),
@@ -170,12 +175,26 @@ function wordBlock(b: Block): (Paragraph | Table)[] {
   }
 }
 
-export async function renderDocx(tree: SectionTree, includeAdoptionTable = false): Promise<Buffer> {
+export async function renderDocx(
+  tree: SectionTree,
+  includeAdoptionTable = false,
+  layout?: DocumentLayout,
+): Promise<Buffer> {
   const header = new Paragraph({
     children: [run(tree.meta.headerLine, { size: 17, color: '7A838D' })],
     border: { bottom: { style: BorderStyle.SINGLE, color: 'E3E7EB', size: 4, space: 6 } },
     spacing: { after: 90 },
   });
+  // A table the PDF set on a landscape page gets a landscape section of its own here.
+  const groups: { landscape: boolean; children: (Paragraph | Table)[] }[] = [
+    { landscape: false, children: [header] },
+  ];
+  for (const b of exportBlocks(tree, includeAdoptionTable)) {
+    const landscape = b.type === 'table' && !!layout?.tables[b.id]?.landscape;
+    const last = groups[groups.length - 1]!;
+    if (last.landscape === landscape) last.children.push(...wordBlock(b, layout));
+    else groups.push({ landscape, children: wordBlock(b, layout) });
+  }
   const doc = new Document({
     title: tree.meta.headerLine,
     creator: 'CodePull',
@@ -187,27 +206,29 @@ export async function renderDocx(tree: SectionTree, includeAdoptionTable = false
         },
       },
     },
-    sections: [
-      {
-        properties: {
-          page: {
-            size: { width: 12240, height: 15840 },
-            margin: { left: 1440, right: 1440, top: 1296, bottom: 1296, footer: 520 },
+    sections: groups.map((group) => ({
+      properties: {
+        page: {
+          size: {
+            width: 12240,
+            height: 15840,
+            orientation: group.landscape ? PageOrientation.LANDSCAPE : PageOrientation.PORTRAIT,
           },
+          margin: { left: 1440, right: 1440, top: 1296, bottom: 1296, footer: 520 },
         },
-        footers: {
-          default: new Footer({
-            children: [
-              new Paragraph({
-                alignment: AlignmentType.CENTER,
-                children: [new TextRun({ children: [PageNumber.CURRENT], size: 17, color: '99AAAA' })],
-              }),
-            ],
-          }),
-        },
-        children: [header, ...exportBlocks(tree, includeAdoptionTable).flatMap(wordBlock)],
       },
-    ],
+      footers: {
+        default: new Footer({
+          children: [
+            new Paragraph({
+              alignment: AlignmentType.CENTER,
+              children: [new TextRun({ children: [PageNumber.CURRENT], size: 17, color: '99AAAA' })],
+            }),
+          ],
+        }),
+      },
+      children: group.children,
+    })),
   });
   return Packer.toBuffer(doc);
 }

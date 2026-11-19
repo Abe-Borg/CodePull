@@ -542,6 +542,165 @@ check(
   },
 );
 
+// ───────── 7. Tables: whole, readable, never clipped ─────────
+
+/** Word table rows as cells: text, and whether the cell continues a merge from the row above. */
+function wordRows(xml, words) {
+  const doc = new DOMParser().parseFromString(xml, 'application/xml');
+  const table = Array.from(doc.getElementsByTagNameNS(W, 'tbl')).find((t) =>
+    t.textContent.includes(words),
+  );
+  return Array.from(table.getElementsByTagNameNS(W, 'tr')).map((tr) =>
+    Array.from(tr.getElementsByTagNameNS(W, 'tc')).map((tc) => {
+      const merge = tc.getElementsByTagNameNS(W, 'vMerge')[0];
+      const span = tc.getElementsByTagNameNS(W, 'gridSpan')[0];
+      return {
+        text: Array.from(tc.getElementsByTagNameNS(W, 't'))
+          .map((t) => t.textContent)
+          .join(''),
+        merge: merge ? merge.getAttributeNS(W, 'val') || 'continue' : undefined,
+        span: span ? Number(span.getAttributeNS(W, 'val')) : 1,
+      };
+    }),
+  );
+}
+
+check('tables: row and column spans survive into both documents', async () => {
+  const { tree, pdf, docx, result } = await pull(site.mech2, '201.7');
+  assert.equal(result.report.checks.V2.ok && result.report.checks.V3.ok, true);
+  const table = tree.blocks.find((b) => b.type === 'table');
+  assert.deepEqual(
+    table.header.map((r) => r.map((c) => [c.text, c.colspan, c.rowspan])),
+    [
+      [
+        ['Sample duct', 1, 2],
+        ['Sample size (in.)', 2, 1],
+      ],
+      [
+        ['Width', 1, 1],
+        ['Depth', 1, 1],
+      ],
+    ],
+  );
+  assert.deepEqual(
+    table.rows.map((r) => r.map((c) => [c.text, c.rowspan])),
+    [
+      [
+        ['Supply', 1],
+        ['12', 1],
+        ['8', 1],
+      ],
+      [
+        ['Return', 2],
+        ['14', 1],
+        ['10', 1],
+      ],
+      [
+        ['16', 1],
+        ['11', 1],
+      ],
+    ],
+  );
+  const items = body(pdf[0]);
+  const at = (s) => items.find((i) => i.s.trim() === s) ?? assert.fail(s + ' is not in the PDF');
+  assert.ok(
+    Math.abs(at('Sample duct').y - at('Sample size (in.)').y) < 1,
+    'the tall header cell starts on the first header row',
+  );
+  assert.ok(
+    at('Width').y > at('Sample size (in.)').y,
+    'the wide header cell sits above the row it spans',
+  );
+  assert.ok(
+    at('Sample size (in.)').x < at('Depth').x && Math.abs(at('Sample size (in.)').x - at('Width').x) < 2,
+  );
+  assert.ok(
+    Math.abs(at('16').x - at('14').x) < 1,
+    'under a cell two rows tall, the next row starts in the second column',
+  );
+  assert.ok(Math.abs(at('11').x - at('10').x) < 1);
+  const rows = wordRows(docx.xml, 'Sample duct');
+  assert.deepEqual(
+    rows.map((r) => r.map((c) => [c.text, c.merge ?? '', c.span])),
+    [
+      [
+        ['Sample duct', 'restart', 1],
+        ['Sample size (in.)', '', 2],
+      ],
+      [
+        ['', 'continue', 1],
+        ['Width', '', 1],
+        ['Depth', '', 1],
+      ],
+      [
+        ['Supply', '', 1],
+        ['12', '', 1],
+        ['8', '', 1],
+      ],
+      [
+        ['Return', 'restart', 1],
+        ['14', '', 1],
+        ['10', '', 1],
+      ],
+      [
+        ['', 'continue', 1],
+        ['16', '', 1],
+        ['11', '', 1],
+      ],
+    ],
+  );
+});
+
+const tableCells = (page) => page.items.filter((i) => /^Sample(?:Column|Value)\d+$/.test(i.s.trim()));
+
+check(
+  'tables: a wide table is scaled to the page width from its measured columns, never clipped',
+  async () => {
+    const { tree, pdf, docx, result } = await pull(site.mech2, '201.8');
+    assert.equal(result.report.checks.V2.ok, true, 'every cell is printed, so the PDF text verifies');
+    const table = tree.blocks.find((b) => b.type === 'table');
+    const fit = result.report.layout.tables[table.id];
+    assert.equal(fit.landscape, false, JSON.stringify(fit));
+    assert.ok(fit.scale >= 0.7 && fit.scale < 1, 'scaled, but not below the floor: ' + fit.scale);
+    const page = pdf.find((p) => p.items.some((i) => i.s.includes('SampleColumn01')));
+    assert.equal(page.width, 612, 'a portrait page');
+    const cells = tableCells(page);
+    assert.equal(cells.length, table.header[0].length * (1 + table.rows.length), 'every cell whole');
+    for (const c of cells) {
+      assert.ok(c.x >= 71 && c.x + c.w <= page.width - 72 + 1, c.s + ' lies inside the margins');
+      assert.ok(Math.abs(c.size - 10 * fit.scale) < 0.3, c.s + ' is set at the measured scale');
+    }
+    assert.ok(
+      docx.xml.includes('<w:sz w:val="' + Math.round(20 * fit.scale) + '"/>'),
+      'Word uses the same scale',
+    );
+  },
+);
+
+check(
+  'tables: a table too wide to read at the floor is set on a landscape page in both documents',
+  async () => {
+    const { tree, pdf, docx, result } = await pull(site.mech2, '201.9');
+    assert.equal(result.report.checks.V2.ok, true);
+    const table = tree.blocks.find((b) => b.type === 'table');
+    assert.equal(result.report.layout.tables[table.id].landscape, true);
+    const page = pdf.find((p) => p.items.some((i) => i.s.includes('SampleColumn01')));
+    assert.deepEqual([page.width, page.height], [792, 612], 'a landscape page');
+    const cells = tableCells(page);
+    assert.equal(cells.length, table.header[0].length * (1 + table.rows.length));
+    for (const c of cells)
+      assert.ok(c.x >= 71 && c.x + c.w <= page.width - 72 + 1, c.s + ' inside the margins');
+    assert.equal(pdf[0].width, 612, 'the heading stays on a portrait page');
+    assert.equal(pdf.at(-1).width, 612, 'the text after the table returns to portrait');
+    const landscapeAt = docx.xml.indexOf('w:orient="landscape"');
+    assert.ok(
+      landscapeAt > docx.xml.indexOf('SampleValue048'),
+      'the table closes a landscape section in Word',
+    );
+    assert.ok(docx.xml.lastIndexOf('<w:sectPr') > landscapeAt, 'and a portrait section follows');
+  },
+);
+
 // ───────── 6. Site chrome inside a section ─────────
 
 check(

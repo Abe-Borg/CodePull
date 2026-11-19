@@ -22,8 +22,14 @@ export interface VerifyReport {
   checks: Record<CheckId, { ok: boolean; skipped?: boolean; details?: unknown }>;
   warnings: { code: string; message: string; blockId?: string }[];
   stats: { rawLines: number; blocks: number; gaps: number; pdfPages: number; docxParagraphs?: number };
+  /** How the documents were laid out: wide tables scaled to fit, or set on a landscape page. */
+  layout?: DocumentLayout;
   at: string;
   verifierVersion: string;
+}
+/** Tables printed smaller than the text, or on a landscape page, by block ID. */
+export interface DocumentLayout {
+  tables: Record<string, { scale: number; landscape: boolean }>;
 }
 export interface VerifyInput {
   tree: SectionTree;

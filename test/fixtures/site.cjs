@@ -244,9 +244,40 @@ const formattingSections = `
   <h2 id="201.5">201.5 Sample Conditions</h2>
   <p>Where any of the following sample conditions apply:</p>
   <div class="content-root"><ol class="u-list-parenthesized"><li>First sample condition<ol class="alpha"><li>Lettered sample one</li><li>Lettered sample two<ol class="u-list-parenthesized roman"><li>Deep sample one</li><li>Deep sample two</li></ol></li></ol></li><li>Second sample condition</li></ol></div>`;
+// Tables: spanned cells, a wide table that fits once its text is set smaller, and one too wide
+// for a portrait page at the smallest readable size. The tokens cannot be broken across lines.
+const grid = (columns, rows, word) =>
+  '<thead><tr>' +
+  Array.from(
+    { length: columns },
+    (_, c) => '<th>SampleColumn' + String(c + 1).padStart(2, '0') + '</th>',
+  ).join('') +
+  '</tr></thead><tbody>' +
+  Array.from(
+    { length: rows },
+    (_, r) =>
+      '<tr>' +
+      Array.from(
+        { length: columns },
+        (_, c) => '<td>' + word + String(r * columns + c + 1).padStart(3, '0') + '</td>',
+      ).join('') +
+      '</tr>',
+  ).join('') +
+  '</tbody>';
+const tableSection = `
+  <h2 id="201.7">201.7 Sample Duct Sizes</h2>
+  <p>Sample ducts shall be sized as listed below.</p>
+  <table><caption>Table 201.7 Sample Duct Sizes</caption>
+    <thead><tr><th rowspan="2">Sample duct</th><th colspan="2">Sample size (in.)</th></tr><tr><th>Width</th><th>Depth</th></tr></thead>
+    <tbody><tr><td>Supply</td><td>12</td><td>8</td></tr><tr><td rowspan="2">Return</td><td>14</td><td>10</td></tr><tr><td>16</td><td>11</td></tr></tbody></table>
+  <h2 id="201.8">201.8 Sample Fan Schedule</h2>
+  <table><caption>Table 201.8 Sample Fan Schedule</caption>${grid(6, 3, 'SampleValue')}</table>
+  <h2 id="201.9">201.9 Sample Damper Matrix</h2>
+  <table><caption>Table 201.9 Sample Damper Matrix</caption>${grid(16, 3, 'SampleValue')}</table>
+  <p>Sample dampers not listed shall be approved.</p>`;
 const mechanicalTwo = mechanicalPage(
   'Chapter 2 Formatting Samples',
-  `<h1>Chapter 2 Formatting Samples</h1>${formattingSections}${chromeSection}
+  `<h1>Chapter 2 Formatting Samples</h1>${formattingSections}${chromeSection}${tableSection}
    <h2 id="201.99">201.99 Sample Closing</h2><p>This placeholder section closes the samples.</p>`,
   formattingStyles,
 );
