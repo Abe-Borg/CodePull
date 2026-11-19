@@ -422,3 +422,21 @@ test('plan approval rejects unresolved items, deduplicates pending work, keeps c
   assert.equal(db.plan(same.id).status, 'complete');
   assert.equal(jobFor(db, separate).status, 'queued');
 });
+test("a deferred job's wait is judged on the queue's clock, not the computer's", (t) => {
+  const fs = workspace(t),
+    account = fs.db.addAccount('A');
+  const p = draft(fs.db, account);
+  fs.db.approve(p);
+  const job = jobFor(fs.db, p);
+  // A queue running on a clock behind the computer's, as the app checks do on a virtual clock.
+  const queueNow = '2020-01-01T10:00:00.000Z';
+  const until = '2020-01-01T10:30:00.000Z';
+  fs.db.requeue(job.id, 'Waiting for the page-load limit to allow another page.', until);
+  assert.equal(fs.db.jobs(queueNow).find((j) => j.id === job.id)?.notBefore, until);
+  assert.deepEqual(fs.db.queuedJobs(account, queueNow), [], 'not runnable before its time');
+  assert.equal(
+    fs.db.jobs().find((j) => j.id === job.id)?.notBefore,
+    undefined,
+    'by the computer’s clock the wait is long over',
+  );
+});
