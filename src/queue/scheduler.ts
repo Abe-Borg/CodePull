@@ -44,6 +44,14 @@ export interface SchedulerDeps {
    * false when there is no saved password. Throws why a sign-in did not work.
    */
   signIn?: (accountId: string, signal: AbortSignal) => Promise<boolean>;
+  /**
+   * The screenshot fallback: Claude looks at the page and points to the section, which is then
+   * read from the page. Resolves to the saved pull, or nothing when the fallback is off.
+   * Throws why it did not find the section. Asked at most once per job.
+   */
+  lookAtPage?: (job: Job, signal: AbortSignal) => Promise<string | undefined>;
+  /** Whether the user allowed the screenshot fallback, to say so on a pull it could have helped. */
+  visualFallback?: () => boolean;
   now?: () => number;
   setTimer?: (fn: () => void, ms: number) => unknown;
   clearTimer?: (handle: unknown) => void;
@@ -364,6 +372,72 @@ export class Scheduler {
             if (this.stopped || !this.enabled()) return;
             continue;
           }
+        }
+        if (
+          (reason === 'not_found' || reason === 'layout_changed') &&
+          this.deps.lookAtPage &&
+          !store.jobCheckpoint(job.id).looked
+        ) {
+          // The reader could not place the section. Let Claude look at the page, once.
+          store.jobCheckpoint(job.id, { looked: true });
+          let found: string | undefined;
+          let tried = false;
+          try {
+            if (this.deps.visualFallback?.()) {
+              tried = true;
+              store.run(
+                'UPDATE queue_jobs SET blocked_detail=?,updated_at=? WHERE id=?',
+                'Claude is looking at the page.',
+                this.iso(),
+                job.id,
+              );
+              this.deps.changed();
+            }
+            found = await this.deps.lookAtPage(job, controller.signal);
+          } catch (lookError) {
+            if (
+              lookError instanceof Halted ||
+              lookError instanceof TakenByUser ||
+              controller.signal.aborted
+            ) {
+              // Cut short, not answered: it may look again when the job next runs.
+              store.jobCheckpoint(job.id, { looked: false });
+              if (!cancelled()) store.requeue(job.id, 'Waiting in the queue.', undefined, true);
+              this.deps.changed();
+              return;
+            }
+            if (lookError instanceof BlockedError && stopsAccount.includes(lookError.reason)) {
+              reason = lookError.reason;
+              message = this.deps.sanitize(lookError);
+            } else
+              message += ' Looking at the page did not find it either: ' + this.deps.sanitize(lookError);
+          }
+          if (cancelled()) continue;
+          if (found) {
+            store.tx(() => {
+              store.finish(
+                job.id,
+                'complete',
+                completedPullDetail(store.summary(store.pullRow(found)), false),
+                null,
+                found,
+              );
+              store.jobNote(
+                job.id,
+                'Claude found this section on a screenshot of the page. The text was read from the page. Check where it starts and ends.',
+              );
+              const tree = JSON.parse(String(store.pullRow(found).tree_json));
+              for (const linked of store.all('SELECT item_id FROM job_items WHERE job_id=?', job.id))
+                expandReferences(store, String(linked.item_id), tree);
+            });
+            this.deps.log('queue', 'job.complete', { via: 'visual' }, { accountId, jobId: job.id });
+            this.trouble.delete(accountId);
+            this.deps.changed();
+            continue;
+          }
+          if (!tried && this.deps.visualFallback && !this.deps.visualFallback())
+            message +=
+              ' In Settings, “Let Claude look at the page” lets Claude find a section like this one on a screenshot.';
         }
         if (reason === 'session_expired' && this.deps.signIn) {
           // The user saved this account's password so that a sign-out does not stop the work.

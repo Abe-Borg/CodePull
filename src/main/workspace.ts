@@ -61,12 +61,26 @@ import { getSiteAdapter } from '../sites/registry';
 import { createAgentServices } from './agent-services';
 import { Library } from './library';
 import { SitePasswords } from './site-passwords';
+import { clientFor } from '../agent/client';
+import { lookForSection, VISUAL_LIMITS } from '../agent/visual';
+import {
+  clearMarks,
+  drawMarks,
+  pinStart,
+  scrollPage,
+  selectToMark,
+  type PageMark,
+} from '../extract/marks';
+import { codeRootUrl } from '../sites/upcodes/urls';
 import { createLog, scrubText, type AppLog } from './log';
 import { parseExact } from './resolver';
 import { zipBundle } from './zip-bundle';
 
 const SITE = 'upcodes';
 const requiredLabel = z.string().trim().min(1).max(100);
+/** The same page without its fragment: a fragment never changes which page is loaded. */
+const withoutFragment = (value: string) => value.split('#')[0] ?? '';
+
 export interface WorkspaceOptions {
   /** Time source for pacing. Tests pass a virtual clock. */
   clock?: Clock;
@@ -173,6 +187,8 @@ export class Workspace implements Omit<Bridge, 'subscribe'> {
           .catch(() => {});
       },
       findPage: (job, signal) => this.findPage(job, signal),
+      lookAtPage: (job, signal) => this.lookAtPage(job, signal),
+      visualFallback: () => store.settings().visualFallback,
       signIn: (accountId, signal) => this.signInAgain(accountId, signal),
     });
     this.agent = createAgentServices({
@@ -307,6 +323,156 @@ export class Workspace implements Omit<Bridge, 'subscribe'> {
       this.agent.forgetRun(runId);
     }
     return;
+  }
+  /**
+   * The screenshot fallback, when the user allowed it: Claude looks at the page and points to
+   * where the section starts and ends; CodePull reads the text from the page between those points,
+   * checks it like any capture, and saves it marked for review. Returns the saved pull, or nothing
+   * when the fallback is off or cannot run. Throws why it did not find the section.
+   */
+  private async lookAtPage(job: Job, signal: AbortSignal): Promise<string | undefined> {
+    const settings = this.store.settings();
+    if (!settings.visualFallback || !settings.acceptedTerms) return;
+    const key = await this.apiKey();
+    if (!key || !this.store.models().some((m) => m.id === settings.model)) return;
+    const accountId = job.accountId;
+    const account = this.store.account(accountId);
+    const t = captureTarget(job.target);
+    const open = this.adapter.parseViewerURL(this.driver.currentUrl(accountId));
+    const start =
+      open && open.jurisdiction === t.jurisdiction && open.codeId === t.codeId
+        ? open.chapterUrl
+        : (this.adapter.resolveUrl(t, this.siteCatalog.view(SITE, t.jurisdiction, t.codeId))[0]
+            ?.chapterUrl ?? codeRootUrl(t.jurisdiction, t.codeId));
+    const at = now();
+    const run: RunRecord = {
+      id: randomUUID(),
+      kind: 'fallback_nav',
+      status: 'running',
+      request: 'Look at the page for § ' + t.section + ' of ' + t.codeId + ' ' + t.edition,
+      model: settings.model,
+      messages: [],
+      log: [{ at, text: 'Claude is looking at the page for § ' + t.section + '.' }],
+      result: { pullIds: [], jobIds: [job.id] },
+      options: { accountId, includeDocx: false, forceRefresh: true },
+      usage: { iterations: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0, estCostUsd: 0 },
+      promptHash: 'visual',
+      createdAt: at,
+      updatedAt: at,
+    };
+    this.store.runs.create(run);
+    const save = (status: RunRecord['status'], summary?: string) => {
+      run.status = status;
+      run.summary = summary;
+      run.updatedAt = now();
+      this.store.runs.save(run);
+      this.changed();
+    };
+    this.log('queue', 'visual.started', {}, { jobId: job.id, accountId });
+    const note = 'CodePull is looking at this page with Claude to find § ' + t.section + '.';
+    const settle = () => new Promise((resolve) => setTimeout(resolve, 400));
+    try {
+      const capture = await this.pulls.onPage(accountId, signal, async (ctx) => {
+        const load = async (url: string) => {
+          const loaded = await ctx.driver.open(accountId, url, { signal: ctx.signal });
+          const stop = await this.adapter.detectBlocked(ctx);
+          if (stop) throw new BlockedError(stop.reason, stop.detail);
+          if (loaded.status >= 400)
+            throw new BlockedError('not_found', 'The page Claude looked for did not load.');
+          await settle();
+        };
+        if (withoutFragment(this.driver.currentUrl(accountId)) !== start) await load(start);
+        return lookForSection({
+          client:
+            (this.options.clientFactory as ((k: string) => never) | undefined)?.(key) ?? clientFor(key),
+          model: settings.model,
+          secrets: [key, ...this.sitePasswords.values()],
+          pricing: this.assets.pricing,
+          target: t,
+          codeName: t.codeId + ' ' + t.edition + ' (' + t.jurisdiction + ')',
+          permitted: (href) => this.adapter.permittedAutomated(withoutFragment(href)),
+          signal: ctx.signal,
+          progress: (line) => {
+            run.log.push({ at: now(), text: line });
+            save('running');
+          },
+          usage: (total) => {
+            run.usage = total;
+            save('running');
+          },
+          page: {
+            marks: () => ctx.driver.evaluate<PageMark[]>(accountId, drawMarks, [VISUAL_LIMITS.marks]),
+            screenshot: () => this.driver.look(accountId, note),
+            clearMarks: async () => {
+              await ctx.driver.evaluate(accountId, clearMarks).catch(() => {});
+            },
+            open: async (href) => {
+              const url = withoutFragment(href);
+              if (!this.adapter.permittedAutomated(url)) return false;
+              await load(url);
+              return true;
+            },
+            scroll: async (direction) => {
+              const { moved } = await ctx.driver.evaluate<{ moved: boolean }>(accountId, scrollPage, [
+                direction,
+              ]);
+              await settle();
+              return moved;
+            },
+            pinStart: (mark) => ctx.driver.evaluate<boolean>(accountId, pinStart, [mark]),
+            selectTo: async (mark, include) =>
+              (await ctx.driver.evaluate<{ ok: boolean }>(accountId, selectToMark, [mark, include])).ok,
+            capture: async () => {
+              const read = await this.adapter.captureSelection(ctx, t);
+              const first = read.tree.blocks.find((b) => b.type === 'heading')?.marker ?? '';
+              const wanted =
+                job.target.scope === 'section' ? first === t.section : t.section.startsWith(first);
+              if (!first || !wanted)
+                throw Error(
+                  'The selection starts at ' +
+                    (first ? '§ ' + first : 'no numbered heading') +
+                    ', not at § ' +
+                    t.section +
+                    '.',
+                );
+              // Claude chose where it starts and ends. That is for a person to check.
+              read.tree.meta.heuristicsUsed = ['visual_section_boundary'];
+              return read;
+            },
+          },
+        });
+      });
+      this.pulls.learn(SITE, this.adapter, this.driver.currentUrl(accountId), capture);
+      const effective: Target = capture.narrowedSection
+        ? { ...job.target, section: capture.narrowedSection }
+        : job.target;
+      const pullId = await this.libraryService.publish(
+        capture,
+        effective,
+        accountId,
+        account.label,
+        false,
+      );
+      run.result.pullIds = [pullId];
+      run.log.push({
+        at: now(),
+        text: 'Read § ' + t.section + ' from the page and saved it for review.',
+      });
+      save(
+        'complete',
+        '§ ' + t.section + ' was found on a screenshot, read from the page and saved for review.',
+      );
+      this.log('queue', 'visual.complete', {}, { jobId: job.id, accountId });
+      return pullId;
+    } catch (error) {
+      const cut = error instanceof Halted || error instanceof TakenByUser || signal.aborted;
+      run.log.push({ at: now(), text: cut ? 'Stopped.' : sanitizeError(error) });
+      save(cut ? 'cancelled' : 'failed', cut ? undefined : sanitizeError(error));
+      this.log('queue', 'visual.failed', { cut }, { jobId: job.id, accountId });
+      throw error;
+    } finally {
+      this.driver.stopLooking(accountId);
+    }
   }
   /**
    * While the user has an account window open, read the session every two seconds and say when

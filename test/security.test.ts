@@ -142,3 +142,29 @@ test('rule_R5: a saved site password is typed by the main process and kept nowhe
   // And they are among the values no request to Claude may carry.
   assert.ok(read('src/main/workspace.ts').includes('secrets: () => this.sitePasswords.values()'));
 });
+
+test('rule_R9: the screenshot fallback can only point, and app code checks every page it opens', () => {
+  const marks = read('src/extract/marks.ts');
+  // The page programs return numbers, kinds and link addresses: never the page's words.
+  assert.ok(!/innerText|\.data\b/.test(marks), 'a mark program reads page text');
+  assert.match(marks, /marks\.push\(\{ n: marks\.length \+ 1, kind: 'link', href: a\.href \}\)/);
+  assert.match(marks, /marks\.push\(\{ n: marks\.length \+ 1, kind: 'block' \}\)/);
+  const visual = read('src/agent/visual.ts');
+  // Claude's tools are pointing tools. None takes an address, a path or text to type.
+  const names = [...visual.matchAll(/name: '([a-z_]+)',\n\s+description/g)].map((m) => m[1]);
+  assert.deepEqual(names.sort(), ['give_up', 'mark_end', 'mark_start', 'open_link', 'scroll']);
+  assert.ok(!/(?:url|href|path|address|text)\s*:\s*\{\s*type: 'string'/.test(visual));
+  assert.ok(visual.includes('deps.permitted(chosen.href)'));
+  assert.match(visual, /actions: 15/);
+  // The workspace opens a pointed-to link only if app code may open that page by itself, paced.
+  const ws = read('src/main/workspace.ts');
+  const look = ws.slice(ws.indexOf('private async lookAtPage('), ws.indexOf('private watchSignIn('));
+  assert.ok(look.includes('if (!this.adapter.permittedAutomated(url)) return false;'));
+  assert.ok(look.includes('ctx.driver.open(accountId, url'), 'a load bypasses the paced driver');
+  assert.ok(look.includes('if (!settings.visualFallback || !settings.acceptedTerms) return;'));
+  // The section is read from the page by the same reader as a capture by hand, never from Claude.
+  assert.ok(look.includes('this.adapter.captureSelection(ctx, t)'));
+  assert.ok(look.includes("read.tree.meta.heuristicsUsed = ['visual_section_boundary']"));
+  // Screenshots are kept in memory only.
+  assert.ok(!/writeFile|createWriteStream/.test(look + visual));
+});

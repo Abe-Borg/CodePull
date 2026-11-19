@@ -59,6 +59,8 @@ interface AccountView {
   abortNavigation?: (error: Error) => void;
   banner?: { url: string; text: string };
   closing?: boolean;
+  /** Shown, without focus, only so that a screenshot could be taken. Hidden again afterwards. */
+  shownToLook?: boolean;
 }
 function publicAddress(value: string) {
   try {
@@ -599,6 +601,45 @@ export class ElectronViewDriver {
   }
   async renderedMarkers(accountId: string, capture: DomCapture): Promise<void> {
     await readRenderedMarkers(this.require(accountId).view.webContents, capture);
+  }
+  /**
+   * A screenshot of the account's page as it is now, for the screenshot fallback. A hidden window
+   * paints nothing, so it is shown without taking the focus, as a watch window is, and stays shown
+   * until `stopLooking`. The image is returned, never written anywhere.
+   */
+  async look(accountId: string, note: string): Promise<Buffer> {
+    const a = this.require(accountId);
+    if (!this.visible(a)) {
+      a.shownToLook = true;
+      a.host.showInactive();
+      this.events.changed();
+      await new Promise((resolve) => setTimeout(resolve, 250));
+    }
+    void this.setToolbar(a, note);
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      const image = await Promise.race([
+        a.view.webContents.capturePage(),
+        new Promise<never>((_resolve, reject) => {
+          timer = setTimeout(
+            () => reject(new NetworkError('The account window did not draw the page.')),
+            EVALUATE_MS,
+          );
+        }),
+      ]);
+      if (image.isEmpty()) throw new NetworkError('The account window did not draw the page.');
+      return image.toPNG();
+    } finally {
+      clearTimeout(timer);
+      a.lastUsed = Date.now();
+    }
+  }
+  /** Hide a window that was shown only to look at it, unless the user has since taken it. */
+  stopLooking(accountId: string) {
+    const a = this.views.get(accountId);
+    if (!a?.shownToLook) return;
+    a.shownToLook = false;
+    if (!a.host.isDestroyed() && this.events.controlled(accountId)) this.hide(accountId);
   }
   /** Best effort: a hidden view may have nothing painted. */
   async screenshot(accountId: string): Promise<Buffer | undefined> {

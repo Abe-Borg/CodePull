@@ -142,6 +142,13 @@ export class PullService {
     const adapter = this.deps.adapter(siteId);
     return this.guarded(accountId, signal, (ctx) => adapter.signIn(ctx, type));
   }
+  /**
+   * Work on an account's page outside a normal pull, such as the screenshot fallback: one at a
+   * time, paced, stopped by a pause, and given up when the user opens the account's window.
+   */
+  onPage<T>(accountId: string, signal: AbortSignal | undefined, work: (ctx: PageCtx) => Promise<T>) {
+    return this.guarded(accountId, signal, work);
+  }
   /** The user opened this account's window: stop whatever app code is doing with its page. */
   interrupt(accountId: string) {
     this.gates.get(accountId)?.abort();
