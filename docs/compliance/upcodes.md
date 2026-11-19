@@ -55,8 +55,9 @@ there. A subscription agreement may add conditions of its own.
 
 ## Turning it off
 
-- **Settings → access mode → Assisted** stops all automatic navigation at once.
-- **Pause** on the queue stops new page loads until you resume.
+- **Settings → Source access → Assisted** stops all automatic navigation at once. The pull in flight
+  returns to the queue.
+- **Pause** on the queue does the same until you resume.
 - For a build that must not drive the site at all, set `enabled: false` in
   `src/sites/upcodes/adapter.ts`. A disabled adapter is never offered or driven.
 

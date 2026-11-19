@@ -23,7 +23,7 @@ Go slowly. The defaults already pace page loads. Leave them alone for this.
 | Check | Expected |
 |---|---|
 | The sign-in page loads in the account window | Yes. If you are sent to an identity provider that will not open, note its host name. It needs adding to `loginAllowedHosts` in `src/sites/upcodes/urls.ts` |
-| After you sign in, the toolbar says you are signed in | Within a few seconds. If it stays on "waiting", open the user menu and choose Done; the account screen then shows the result and the reason |
+| After you sign in, the toolbar says you are signed in | Within a few seconds. If it does not, open the site's user menu, leave it open and choose Done. The Accounts screen then shows the result and the reason |
 | A link to pricing or sign-up does nothing | Yes. The toolbar says the address is outside the supported pages |
 
 ## 2. One section you know well
@@ -87,11 +87,10 @@ log.
 
 ## When something is wrong
 
-**Settings → Export diagnostics** saves a zip with the app's version, settings, queue states and
-event log. It contains no code text, no page content and no credentials. You are shown the contents
-before saving.
+**Settings → Advanced → Export diagnostics** saves a zip with the app's version, settings, queue
+states and activity log. It holds no code text, no page content, no passwords and no API key.
 
-**Settings → Save page outline** (with the account window on the problem page) saves the page's
+**Accounts → Save page outline** (with that account's window on the problem page) saves the page's
 structure: element tags, nesting, which blocks look like headings, marker patterns. It contains no
 text. This is what a developer needs to see why a heading was not recognized.
 
