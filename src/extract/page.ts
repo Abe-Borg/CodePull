@@ -86,7 +86,9 @@ export function domKit() {
   const HARD_CHROME =
     'script,style,noscript,template,nav,aside,footer,form,dialog,select,textarea,input,' +
     '[role=navigation],[role=toolbar],[role=dialog],[role=search],[role=menu],[role=menubar],' +
-    '[role=tooltip],[role=tablist]';
+    '[role=tooltip],[role=tablist],[role=complementary],[role=banner],[role=contentinfo],' +
+    '[role=marquee],[role=alertdialog],[role=feed],[aria-roledescription=carousel i],' +
+    '[aria-roledescription=slide i]';
   const INTERACTIVE = 'button,[role=button],[role=tab],[role=menuitem]';
   const MEDIA = 'canvas,img,svg,video,audio,iframe,object,embed,math,picture';
   const BLOCK_DISPLAY =
@@ -171,11 +173,111 @@ export function domKit() {
   function hard(el: Element): boolean {
     let v = hardCache.get(el);
     if (v === undefined) {
-      v = !!el.closest(HARD_CHROME) || floating(el);
+      v = !!el.closest(HARD_CHROME) || floating(el) || inChromeBox(el);
       hardCache.set(el, v);
     }
     return v;
   }
+  // Site chrome placed inside a section's content: promotion boxes, product carousels, badges and
+  // cards of related pages. Recognised by structure and computed style, never by class name, and
+  // only where nothing printed as code could be inside.
+  const COMMERCE =
+    /(?:^|[^a-z])(?:pricing|check-?out|subscri\w*|upgrade\w*|trials?|sign-?ups?|register|purchase\w*|buy|cart|plans?)(?:$|[^a-z])/i;
+  const boxCache = new Map<Element, boolean>();
+  function inChromeBox(el: Element): boolean {
+    for (let a: Element | null = el, depth = 0; a && depth < 12; a = a.parentElement, depth++) {
+      if (a === document.body || a === document.documentElement) return false;
+      let v = boxCache.get(a);
+      if (v === undefined) {
+        v = chromeBox(a);
+        boxCache.set(a, v);
+      }
+      if (v) return true;
+    }
+    return false;
+  }
+  /** A link that leads out of the code text: another site, or a page of this site that is not a code. */
+  function leaves(a: HTMLAnchorElement): 'commerce' | 'away' | undefined {
+    let url: URL;
+    try {
+      url = new URL(a.href, location.href);
+    } catch {
+      return;
+    }
+    if (url.origin === location.origin && url.pathname === location.pathname) return;
+    if (url.origin === location.origin && COMMERCE.test(url.pathname)) return 'commerce';
+    if (url.origin === location.origin && url.pathname.startsWith('/viewer/')) return;
+    // A link that only wraps a picture, such as a full-size figure, is part of the figure.
+    if (!/[\p{L}]{3}/u.test(a.textContent ?? '') || /\.(?:png|jpe?g|gif|svg|webp)$/i.test(url.pathname))
+      return;
+    return 'away';
+  }
+  function boxed(style: CSSStyleDeclaration): boolean {
+    const background = style.backgroundColor;
+    const painted =
+      !!background && background !== 'transparent' && !/rgba\([^)]*,\s*0\)$/.test(background);
+    const sides = ['Top', 'Right', 'Bottom', 'Left'].filter(
+      (side) =>
+        parseFloat(style.getPropertyValue('border-' + side.toLowerCase() + '-width')) > 0 &&
+        style.getPropertyValue('border-' + side.toLowerCase() + '-style') !== 'none',
+    ).length;
+    return painted || sides >= 2 || (!!style.boxShadow && style.boxShadow !== 'none');
+  }
+  /** Anything that holds a printed heading is code, however it is styled. */
+  function holdsHeading(el: Element): boolean {
+    for (const h of el.querySelectorAll(HEADING_TAGS + ',b,strong')) {
+      const t = norm(h.textContent ?? '').slice(0, 60);
+      if (DOTTED.test(t) || KEYWORD.test(t)) return true;
+    }
+    return false;
+  }
+  const leaving = (root: Element) =>
+    Array.from(root.querySelectorAll<HTMLAnchorElement>('a[href]')).map(leaves);
+  function chromeBox(el: Element): boolean {
+    if (el.matches('table,thead,tbody,tr,td,th,caption,li,ol,ul,' + HEADING_TAGS)) return false;
+    const style = cs(el);
+    // A badge: a short pill of plain words beside the text, such as "New" or "Premium".
+    if (/^inline-(?:block|flex)$/.test(style.display)) {
+      // A defined term or a link styled as a chip is something to read, not a badge.
+      if (el.closest('a[href],' + INTERACTIVE)) return false;
+      if (!(parseFloat(style.borderTopLeftRadius) > 0) || !boxed(style)) return false;
+      const text = norm(el.textContent ?? '');
+      return (
+        text.length > 0 &&
+        text.length <= 24 &&
+        /^[A-Za-z][A-Za-z ]*$/.test(text) &&
+        !el.querySelector('*:not(svg):not(svg *):not(i):not(span)')
+      );
+    }
+    if (!BLOCK_DISPLAY.test(style.display)) return false;
+    const scroller = /auto|scroll/.test(style.overflowX) && /flex|grid/.test(style.display);
+    const box = boxed(style);
+    if (!scroller && !box) return false;
+    if (el.querySelector('table') || holdsHeading(el)) return false;
+    // A strip of picture cards that scrolls sideways and links elsewhere: a carousel.
+    if (
+      scroller &&
+      Array.from(el.children).filter(
+        (card) => card.querySelector('img,svg,picture') && leaving(card).some(Boolean),
+      ).length >= 2
+    )
+      return true;
+    if (!box) return false;
+    const links = leaving(el);
+    // A box that sells: a link to a purchase, trial or sign-up page, or a control labelled like one.
+    if (
+      links.includes('commerce') ||
+      Array.from(el.querySelectorAll(INTERACTIVE + ',a')).some((c) =>
+        /^(?:Start (?:your |a )?Free Trial|Upgrade(?: now| to [\w ]+)?|Subscribe|Unlock premium features|Sign up(?: free)?|Try [\w ]{1,30} free)$/i.test(
+          norm(c.textContent ?? ''),
+        ),
+      )
+    )
+      return true;
+    // A card of pictures that link elsewhere: related diagrams, products, articles.
+    return links.includes('away') && !!el.querySelector('img,svg,picture,canvas');
+  }
+
   const floatCache = new Map<Element, boolean>();
   /** Fixed overlays (chat bubbles, cookie bars, sticky toolbars) are never part of the text. */
   function floating(el: Element): boolean {
@@ -424,7 +526,13 @@ export function domKit() {
         if (p.href) {
           const previous = links[links.length - 1];
           if (previous && previous.end === start && previous.href === p.href) previous.end = text.length;
-          else links.push({ start, end: text.length, marks: ['xref_section'], href: p.href });
+          else
+            links.push({
+              start,
+              end: text.length,
+              marks: ['xref_section'],
+              href: p.href,
+            });
         }
       }
       text = text.replace(/ +$/, '');
@@ -598,7 +706,15 @@ export function domKit() {
         });
         return;
       }
-      const block: TableBlock = { kind: 'table', el, header: [], rows: [], raw: [], cov, covEnd: cov };
+      const block: TableBlock = {
+        kind: 'table',
+        el,
+        header: [],
+        rows: [],
+        raw: [],
+        cov,
+        covEnd: cov,
+      };
       const shown = (x: Element) => cs(x).display !== 'none' && cs(x).visibility === 'visible';
       if (el.caption && shown(el.caption)) {
         const caption = norm(inner(el.caption));
@@ -666,7 +782,14 @@ export function domKit() {
       if (!/\S/.test(value) && (!group || group.el !== block)) return;
       if (group && group.el !== block) flush();
       if (!group)
-        group = { el: block, pieces: [], first: node, firstOffset: start, last: node, lastOffset: end };
+        group = {
+          el: block,
+          pieces: [],
+          first: node,
+          firstOffset: start,
+          last: node,
+          lastOffset: end,
+        };
       group.last = node;
       group.lastOffset = end;
       const ctl = el.closest(INTERACTIVE);
@@ -1000,8 +1123,19 @@ export function domKit() {
             markerMissing: b.markerMissing || undefined,
           }
         : b.kind === 'table'
-          ? { kind: 'table' as const, caption: b.caption, header: b.header, rows: b.rows, raw: b.raw }
-          : { kind: 'gap' as const, detail: b.detail, figure: b.figure, table: b.table },
+          ? {
+              kind: 'table' as const,
+              caption: b.caption,
+              header: b.header,
+              rows: b.rows,
+              raw: b.raw,
+            }
+          : {
+              kind: 'gap' as const,
+              detail: b.detail,
+              figure: b.figure,
+              table: b.table,
+            },
     );
   }
   /** Ask Chromium for the visible text of a range without leaving a selection behind. */
@@ -1072,7 +1206,11 @@ export function readLocated(kit: DomKit, spec: LocateSpec, edition: string): Dom
     if (container) while (end > place.start + 1 && !container.contains(blocks[end - 1]!.el)) end--;
   }
   const part = blocks.slice(place.start, end);
-  if (part.length > 20_000) return { error: 'limit', message: 'The section exceeds the capture limit.' };
+  if (part.length > 20_000)
+    return {
+      error: 'limit',
+      message: 'The section exceeds the capture limit.',
+    };
   const first = part[0]!,
     last = part[part.length - 1]!;
   const range = document.createRange();
@@ -1126,9 +1264,15 @@ export function readSelection(
   const range = selection.getRangeAt(0);
   const selectedText = selection.toString();
   if (selectedText.length > 2_000_000)
-    return { error: 'limit', message: 'The selection is too large. Select a single section.' };
+    return {
+      error: 'limit',
+      message: 'The selection is too large. Select a single section.',
+    };
   if (!selectedText.trim())
-    return { error: 'invalid', message: 'The selection contains no visible text.' };
+    return {
+      error: 'invalid',
+      message: 'The selection contains no visible text.',
+    };
   const root =
     range.commonAncestorContainer.nodeType === Node.ELEMENT_NODE
       ? (range.commonAncestorContainer as Element)
@@ -1257,7 +1401,12 @@ export function readOutline(kit: DomKit) {
               .join(''),
         );
       const style = kit.cs(b.el);
-      const base = { kind: b.kind, path: path.join(' > '), display: style.display, hasId: !!b.el.id };
+      const base = {
+        kind: b.kind,
+        path: path.join(' > '),
+        display: style.display,
+        hasId: !!b.el.id,
+      };
       if (b.kind !== 'text') return base;
       return {
         ...base,
@@ -1281,12 +1430,17 @@ export function readOutline(kit: DomKit) {
 
 /** Readiness probe. Called repeatedly; keeps its previous observation in the isolated world. */
 export function renderProbe(kit: DomKit, quietMs: number) {
-  const scope = globalThis as unknown as { __codepullProbe?: { signature: string; since: number } };
+  const scope = globalThis as unknown as {
+    __codepullProbe?: { signature: string; since: number };
+  };
   const body = document.body;
   const signature = body
     ? body.getElementsByTagName('*').length + ':' + (body.textContent ?? '').length
     : '';
-  const state = (scope.__codepullProbe ??= { signature: '', since: Date.now() });
+  const state = (scope.__codepullProbe ??= {
+    signature: '',
+    since: Date.now(),
+  });
   if (state.signature !== signature) {
     state.signature = signature;
     state.since = Date.now();

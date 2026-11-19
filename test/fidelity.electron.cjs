@@ -371,6 +371,54 @@ check('formatting: nested list markers drawn by CSS counters print exactly as re
   for (const m of ['(1)', 'a.', 'b.', '(i)', '(ii)', '(2)']) assert.ok(markers.includes(m), m);
 });
 
+// ───────── 6. Site chrome inside a section ─────────
+
+check(
+  'chrome: promotion boxes, carousels, badges and related-diagram cards inside a section reach no document',
+  async () => {
+    const { capture, tree, pdf, docx } = await pull(site.mech2, '201.6');
+    const chrome = [
+      'Updated',
+      'Unlock sample diagrams',
+      'plans and pricing',
+      'Sample Fan 3000',
+      'Sample Duct Kit',
+      'New',
+      'Sample Grille Pro',
+      'Sample Filter Max',
+      'Related diagrams',
+      'Sample duct diagram',
+      'Sample fan diagram',
+      'Did you know',
+    ];
+    const texts = tree.blocks.flatMap((b) => ('text' in b ? [b.text] : []));
+    assert.deepEqual(
+      tree.blocks.map((b) => [b.type, b.type === 'heading' ? b.marker + ' ' + b.text : (b.text ?? '')]),
+      [
+        ['heading', '201.6 Sample Ventilation'],
+        ['paragraph', 'Sample rooms shall be ventilated at the placeholder rate.'],
+        ['paragraph', 'Exhaust openings shall face away from sample intakes.'],
+        ['paragraph', 'Sample filters shall be replaced at the placeholder interval.'],
+      ],
+      'only the code text, and no gap for the card pictures',
+    );
+    const pdfText = allText(pdf);
+    const wordText = docx.runs.map((r) => r.text).join('');
+    for (const words of chrome) {
+      const pattern = new RegExp('\\b' + words + '\\b');
+      assert.ok(!capture.rawLines.some((l) => pattern.test(l)), words + ' is not in the source lines');
+      assert.ok(!texts.some((t) => pattern.test(t)), words + ' is not in the tree');
+      assert.ok(!pattern.test(pdfText), words + ' is not in the PDF');
+      assert.ok(!pattern.test(wordText), words + ' is not in the Word document');
+    }
+    assert.equal(
+      pdf.reduce((n, p) => n + p.images, 0),
+      0,
+      'no card picture is printed',
+    );
+  },
+);
+
 // ───────── Running the checks ─────────
 
 app

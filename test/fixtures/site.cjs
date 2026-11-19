@@ -198,10 +198,55 @@ const mechanicalOne = mechanicalPage(
 const formattingStyles = `
   .up{vertical-align:super;font-size:smaller}.down{vertical-align:sub;font-size:smaller}
   .upright{font-style:normal}
-  .content-root .roman>li:before{content:"(" counter(list,lower-roman) ")"}`;
+  .content-root .roman>li:before{content:"(" counter(list,lower-roman) ")"}
+  .promo{background:#eef4ff;border-radius:8px;padding:8px 12px;margin:8px 0}
+  .strip{display:flex;gap:8px;overflow-x:auto}.card{border:1px solid #dde;border-radius:6px;padding:6px;min-width:150px}
+  .badge{display:inline-block;background:#ffe9a8;border-radius:9px;padding:0 6px;font-size:11px}
+  .related{border:1px solid #dde;box-shadow:0 1px 3px rgba(0,0,0,.15);padding:8px}`;
+// Small invented pictures for the chrome cards. They show nothing but shapes.
+const thumb = (fill) =>
+  'data:image/svg+xml;base64,' +
+  Buffer.from(
+    `<svg xmlns="http://www.w3.org/2000/svg" width="120" height="70"><rect width="120" height="70" fill="${fill}"/><circle cx="60" cy="35" r="20" fill="#fff"/></svg>`,
+  ).toString('base64');
+// Site chrome placed inside a section's content. None of it is code text.
+const chromeSection = `
+  <h2 id="201.6">201.6 Sample Ventilation <span class="badge">Updated</span></h2>
+  <p>Sample rooms shall be ventilated at the placeholder rate.</p>
+  <div class="promo"><p>Unlock sample diagrams for every section of this placeholder code.</p>
+    <a href="/pricing">See plans and pricing</a></div>
+  <div class="strip" aria-roledescription="carousel"><div class="card"><img src="${thumb('#c33')}" width="120" height="70" alt=""><a href="https://shop.example.test/fan">Sample Fan 3000</a></div>
+    <div class="card"><img src="${thumb('#3a3')}" width="120" height="70" alt=""><a href="https://shop.example.test/duct">Sample Duct Kit</a></div></div>
+  <p>Exhaust openings shall face away from <span class="badge">New</span> sample intakes.</p>
+  <div class="strip"><div class="card"><img src="${thumb('#33c')}" width="120" height="70" alt=""><a href="https://shop.example.test/grille">Sample Grille Pro</a></div>
+    <div class="card"><img src="${thumb('#c3c')}" width="120" height="70" alt=""><a href="https://shop.example.test/filter">Sample Filter Max</a></div></div>
+  <div class="related"><h4>Related diagrams</h4><a href="/diagrams/12"><img src="${thumb('#999')}" width="120" height="70" alt=""> Sample duct diagram</a>
+    <a href="/diagrams/13"><img src="${thumb('#666')}" width="120" height="70" alt=""> Sample fan diagram</a></div>
+  <div role="complementary"><p>Did you know? Sample tips appear here.</p></div>
+  <p>Sample filters shall be replaced at the placeholder interval.</p>`;
+const formattingSections = `
+  <h2 id="201.1">201.1 Sample Terms</h2>
+  <p>Every <i>public</i> <i>way</i> shall stay clear. Two <a href="${mech2}#202.4"><i>public way</i></a><i>s</i> may meet at a <span class="term" role="button" tabindex="0"><em>sample landing</em></span>.</p>
+  <h2 id="201.2">201.2 Sample Measures</h2>
+  <p>Keep a gap of 1<sup>1</sup>/<sub>2</sub> sample units, or ½ unit where printed so, and 3<span class="up">3</span>/<span class="down">4</span> units at doors.</p>
+  <p>Rooms of 2 m<sup>2</sup> and 4 m³ hold ducts of 6 ft<span class="up">3</span> and grilles of 8 cm².</p>
+  <table><caption>Table 201.2 Sample Areas</caption><thead><tr><th>Sample room</th><th>Area (m<sup>2</sup>)</th></tr></thead>
+    <tbody><tr><td>First sample room</td><td>12 m²</td></tr><tr><td>Second sample room</td><td>9 ft<sup>3</sup></td></tr></tbody></table>
+  <h2 id="201.3">201.3 Sample Marks</h2>
+  <p>Devices listed to Sample Standard<sup>®</sup> 9 follow Placeholder<span class="up">™</span> rules. <span class="amend">Amended devices bear the Sample Mark<sup class="upright">®</sup> label.</span></p>
+  <h2 id="201.4">201.4 Sample Amendments</h2>
+  <p><span class="amend">[SFM] Amended sample text is printed in italics.</span> [BSC] An upright tag follows.</p>
+  <section><h3 class="amend">(A) Amended Sample Heading</h3>
+    <p style="text-indent:14px">(a) <i>General.</i> A titled sample paragraph with its period in italics.</p>
+    <p style="text-indent:14px">(b) <i>Feeder Samples</i>. A titled sample paragraph with an upright period.</p>
+    <div class="content-root"><ol class="u-list-parenthesized amend"><li>Amended first sample item</li><li>Amended second sample item</li></ol></div>
+    <p><i>3. An amended sample item printed with its own number.</i></p></section>
+  <h2 id="201.5">201.5 Sample Conditions</h2>
+  <p>Where any of the following sample conditions apply:</p>
+  <div class="content-root"><ol class="u-list-parenthesized"><li>First sample condition<ol class="alpha"><li>Lettered sample one</li><li>Lettered sample two<ol class="u-list-parenthesized roman"><li>Deep sample one</li><li>Deep sample two</li></ol></li></ol></li><li>Second sample condition</li></ol></div>`;
 const mechanicalTwo = mechanicalPage(
   'Chapter 2 Formatting Samples',
-  `<h1>Chapter 2 Formatting Samples</h1>${formattingSections}
+  `<h1>Chapter 2 Formatting Samples</h1>${formattingSections}${chromeSection}
    <h2 id="201.99">201.99 Sample Closing</h2><p>This placeholder section closes the samples.</p>`,
   formattingStyles,
 );
