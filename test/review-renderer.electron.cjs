@@ -2017,12 +2017,15 @@ async function exercise() {
       await t.waitFor('the request panel', () => t.button('Close this request', t.panel()));
       await t.click('Close this request', () => t.panel());
       await t.waitFor('the panel put away', () => !t.panel());
-      const requests = rows('Recent requests').length;
+      // The list shows up to eight, so an older request may move up into the freed row: count what
+      // is listed in the workspace, not the rows on screen.
+      const listed = async () => (await window.codepull.state()).runs.filter((r) => !r.dismissed).length;
+      const requests = await listed();
       await t.click('Remove this request from the list', () => section('Recent requests'));
-      await t.waitFor(
-        'the request taken off',
-        () => !section('Recent requests') || rows('Recent requests').length < requests,
-      );
+      for (const end = Date.now() + 10000; (await listed()) !== requests - 1;) {
+        if (Date.now() > end) throw Error('The request was not taken off the list.');
+        await new Promise((resolve) => setTimeout(resolve, 40));
+      }
       await t.idle();
       if (section('Recent requests')) {
         await t.click('Clear list', () => section('Recent requests'));
