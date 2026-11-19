@@ -52,6 +52,7 @@ import {
   Halted,
   NoSelection,
   SectionNotFound,
+  TakenByUser,
   type PageCtx,
   type SiteAdapter,
 } from '../sites/adapter';
@@ -59,6 +60,7 @@ import { Catalog } from '../sites/catalog';
 import { getSiteAdapter } from '../sites/registry';
 import { createAgentServices } from './agent-services';
 import { Library } from './library';
+import { SitePasswords } from './site-passwords';
 import { createLog, scrubText, type AppLog } from './log';
 import { parseExact } from './resolver';
 import { zipBundle } from './zip-bundle';
@@ -74,6 +76,11 @@ export interface WorkspaceOptions {
   clientFactory?: (key: string) => unknown;
   /** How often an open account window is checked for a completed sign-in. */
   signInPollMs?: number;
+  /**
+   * Whether the operating system can encrypt saved site passwords. Tests on a machine with no
+   * keyring say yes, so the feature can be exercised; the app asks the operating system.
+   */
+  passwordEncryption?: () => Promise<boolean>;
 }
 
 export class Workspace implements Omit<Bridge, 'subscribe'> {
@@ -90,6 +97,9 @@ export class Workspace implements Omit<Bridge, 'subscribe'> {
   private agent: ReturnType<typeof createAgentServices>;
   private memoryKey: string | undefined;
   private keyFile: string;
+  readonly sitePasswords: SitePasswords;
+  /** When each account was last signed in with its saved password. */
+  private signedInAt = new Map<string, number>();
   private sampleTask: Promise<string> | null = null;
   private manual = new Set<string>();
   /** Accounts whose window the user opened. The queue leaves them alone until Done. */
@@ -107,6 +117,10 @@ export class Workspace implements Omit<Bridge, 'subscribe'> {
     private options: WorkspaceOptions = {},
   ) {
     this.keyFile = path.join(dataDir, 'anthropic-key.bin');
+    this.sitePasswords = new SitePasswords(
+      path.join(dataDir, 'site-passwords'),
+      options.passwordEncryption ?? (() => this.encryption()),
+    );
     this.log = createLog(store);
     this.adapter = getSiteAdapter(SITE);
     this.libraryService = new Library(store, path.join(dataDir, 'artifacts'), app.getVersion());
@@ -159,6 +173,7 @@ export class Workspace implements Omit<Bridge, 'subscribe'> {
           .catch(() => {});
       },
       findPage: (job, signal) => this.findPage(job, signal),
+      signIn: (accountId, signal) => this.signInAgain(accountId, signal),
     });
     this.agent = createAgentServices({
       store,
@@ -181,7 +196,8 @@ export class Workspace implements Omit<Bridge, 'subscribe'> {
       apiKey: () => this.apiKey(),
       siteNotes: () => this.assets.siteNotes,
       pricing: () => this.assets.pricing,
-      secrets: () => [],
+      // A saved site sign-in can never be part of a request to Claude.
+      secrets: () => this.sitePasswords.values(),
       changed,
       clientFactory: options.clientFactory as never,
       assets: this.assets,
@@ -200,6 +216,7 @@ export class Workspace implements Omit<Bridge, 'subscribe'> {
   /** Begin background work: recover interrupted state and start the queue. */
   start() {
     void this.libraryService.sweepOrphans().catch(() => {});
+    void this.sitePasswords.load(this.store.accounts().map((a) => a.id)).catch(() => {});
     this.runtime.recover();
     this.scheduler.wake();
     this.timer = setInterval(() => this.housekeeping(), 60_000);
@@ -347,9 +364,29 @@ export class Workspace implements Omit<Bridge, 'subscribe'> {
     };
   }
   /** Record a stop state on the account. Shared by the queue's rules and Claude's tools. */
-  private applyBlock(accountId: string, error: BlockedError) {
+  private applyBlock(accountId: string, error: BlockedError, signInFirst = true) {
     const account = this.store.accounts().find((a) => a.id === accountId);
     if (!account) return;
+    if (signInFirst && error.reason === 'session_expired' && this.sitePasswords.has(accountId)) {
+      // Claude's tool hit the sign-out. Sign in with the saved password; stop only if that fails.
+      this.log('site', 'blocked', { reason: error.reason }, { accountId }, 'warn');
+      void this.signInAgain(accountId)
+        .then(() => this.scheduler.wake())
+        .catch((failure) => {
+          if (failure instanceof Halted || failure instanceof TakenByUser) return;
+          this.applyBlock(
+            accountId,
+            failure instanceof BlockedError && failure.reason !== 'session_expired'
+              ? failure
+              : new BlockedError(
+                  'session_expired',
+                  'Signing in with the saved password did not work. ' + sanitizeError(failure),
+                ),
+            false,
+          );
+        });
+      return;
+    }
     if (['session_expired', 'paywall', 'challenge', 'rate_limited'].includes(error.reason)) {
       this.store.setAccountStatus(accountId, error.reason === 'session_expired' ? 'expired' : 'blocked');
       this.notify(
@@ -406,6 +443,9 @@ export class Workspace implements Omit<Bridge, 'subscribe'> {
         windowOpen: this.driver.isWindowVisible(a.id),
         working: this.scheduler.isWorking(a.id),
         pace: this.pacing.snapshot(a.id),
+        autoSignedInAt: this.signedInAt.has(a.id)
+          ? new Date(this.signedInAt.get(a.id)!).toISOString()
+          : undefined,
       })),
       jobs: this.store.jobs(),
       plans: this.store.plans(),
@@ -733,6 +773,81 @@ export class Workspace implements Omit<Bridge, 'subscribe'> {
     this.scheduler.wake();
     this.changed();
   }
+  /**
+   * Save the account's site sign-in, or forget it. It is typed into the site's own sign-in form
+   * when the site signs the account out, and nowhere else.
+   */
+  async sitePassword(accountId: string, credentials: { username: string; password: string } | null) {
+    const a = this.store.account(id.parse(accountId));
+    if (credentials === null) {
+      this.sitePasswords.remove(a.id);
+      this.store.setSavedPassword(a.id, false);
+      this.log('app', 'site_password.removed', {}, { accountId: a.id });
+    } else {
+      const value = z
+        .object({
+          username: z
+            .string()
+            .trim()
+            .min(1, 'Enter the address or user name you sign in with.')
+            .max(320),
+          password: z.string().min(1, 'Enter the password.').max(512),
+        })
+        .strict()
+        .parse(credentials);
+      await this.sitePasswords.save(a.id, value);
+      this.store.setSavedPassword(a.id, true);
+      this.signedInAt.delete(a.id);
+      this.log('app', 'site_password.saved', {}, { accountId: a.id });
+    }
+    this.changed();
+  }
+  /**
+   * The site signed an account out during a pull. With a saved password, sign in once on the
+   * site's own form and let the pull run again. False when there is no saved password.
+   */
+  private async signInAgain(accountId: string, signal?: AbortSignal): Promise<boolean> {
+    if (!this.sitePasswords.has(accountId)) return false;
+    const last = this.signedInAt.get(accountId);
+    if (last && Date.now() - last < 30 * 60_000)
+      throw new BlockedError(
+        'session_expired',
+        this.adapter.displayName +
+          ' signed this account out again within half an hour of CodePull signing it in. Sign in by hand to check the account.',
+      );
+    const credentials = await this.sitePasswords.read(accountId);
+    if (!credentials)
+      throw new BlockedError(
+        'session_expired',
+        'The saved password cannot be read on this computer. Save it again in Accounts.',
+      );
+    this.log('site', 'sign_in.started', {}, { accountId });
+    try {
+      await this.pulls.signIn(accountId, signal, (field) =>
+        this.driver.typeInto(
+          accountId,
+          field,
+          field === 'password' ? credentials.password : credentials.username,
+        ),
+      );
+    } catch (error) {
+      this.driver.invalidate(accountId);
+      this.log(
+        'site',
+        'sign_in.failed',
+        { reason: error instanceof BlockedError ? error.reason : 'error' },
+        { accountId },
+        'warn',
+      );
+      throw error;
+    }
+    this.signedInAt.set(accountId, Date.now());
+    this.driver.invalidate(accountId);
+    this.store.session(accountId, 'signed_in', 'Signed in with the saved password.');
+    this.log('site', 'sign_in.done', {}, { accountId });
+    this.changed();
+    return true;
+  }
   /** The user finished with an account window: confirm the session and let the queue continue. */
   private async accountDone(accountId: string) {
     this.browsing.delete(accountId);
@@ -821,6 +936,7 @@ export class Workspace implements Omit<Bridge, 'subscribe'> {
         this.store.session(a.id, 'unknown', 'Browser data cleared. Sign in again.');
         break;
       case 'remove':
+        this.sitePasswords.remove(a.id);
         this.store.removeAccount(a.id);
         this.browsing.delete(a.id);
         this.pacing.forget(a.id);
@@ -1292,6 +1408,7 @@ export class Workspace implements Omit<Bridge, 'subscribe'> {
     this.store.db.close();
     rmSync(this.keyFile, { force: true });
     this.memoryKey = undefined;
+    this.sitePasswords.removeAll();
     await fs.rm(path.join(this.dataDir, 'artifacts'), { recursive: true, force: true });
     for (const name of await fs.readdir(this.dataDir).catch(() => [] as string[]))
       if (/^app\.db/.test(name)) await fs.rm(path.join(this.dataDir, name), { force: true });

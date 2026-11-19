@@ -76,6 +76,7 @@ function registerIpc() {
     'approve',
     'account',
     'job',
+    'sitePassword',
     'pause',
     'derivePartial',
     'importSample',

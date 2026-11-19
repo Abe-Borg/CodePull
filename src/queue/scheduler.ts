@@ -39,6 +39,11 @@ export interface SchedulerDeps {
    * saved pull, or to nothing. Asked at most once per job.
    */
   findPage?: (job: Job, signal: AbortSignal) => Promise<string | undefined>;
+  /**
+   * The site signed the account out. With a saved password, sign in once and resolve true; resolve
+   * false when there is no saved password. Throws why a sign-in did not work.
+   */
+  signIn?: (accountId: string, signal: AbortSignal) => Promise<boolean>;
   now?: () => number;
   setTimer?: (fn: () => void, ms: number) => unknown;
   clearTimer?: (handle: unknown) => void;
@@ -290,7 +295,7 @@ export class Scheduler {
           this.deps.changed();
           return;
         }
-        const message = this.deps.sanitize(error);
+        let message = this.deps.sanitize(error);
         if (error instanceof DeferError) {
           store.requeue(
             job.id,
@@ -301,7 +306,7 @@ export class Scheduler {
           this.deps.changed();
           return;
         }
-        const reason: BlockReason | undefined =
+        let reason: BlockReason | undefined =
           error instanceof BlockedError
             ? error.reason
             : error instanceof VerificationError
@@ -360,9 +365,43 @@ export class Scheduler {
             continue;
           }
         }
+        if (reason === 'session_expired' && this.deps.signIn) {
+          // The user saved this account's password so that a sign-out does not stop the work.
+          store.run(
+            'UPDATE queue_jobs SET blocked_detail=?,updated_at=? WHERE id=?',
+            'Signing in again with the saved password.',
+            this.iso(),
+            job.id,
+          );
+          this.deps.changed();
+          try {
+            if (await this.deps.signIn(accountId, controller.signal)) {
+              store.requeue(job.id, 'Signed in again. Waiting in the queue.', undefined, true);
+              this.deps.log('queue', 'account.signed_in_again', {}, { accountId, jobId: job.id });
+              this.deps.changed();
+              continue;
+            }
+          } catch (signInError) {
+            if (
+              signInError instanceof Halted ||
+              signInError instanceof TakenByUser ||
+              controller.signal.aborted
+            ) {
+              if (!cancelled()) store.requeue(job.id, 'Waiting in the queue.', undefined, true);
+              this.deps.changed();
+              return;
+            }
+            // A human check stops the site. Anything else leaves the account needing a sign-in.
+            const inner = signInError instanceof BlockedError ? signInError.reason : undefined;
+            if (inner && stopsSite.includes(inner)) reason = inner;
+            message =
+              'Signing in with the saved password did not work. ' + this.deps.sanitize(signInError);
+          }
+        }
         if (reason) {
+          const stop = reason;
           store.tx(() => {
-            store.finish(job.id, 'blocked', message + ' ' + action[reason], reason);
+            store.finish(job.id, 'blocked', message + ' ' + action[stop], stop);
             if (stopsAccount.includes(reason))
               store.setAccountStatus(accountId, reason === 'session_expired' ? 'expired' : 'blocked');
             if (stopsSite.includes(reason)) this.setSitePaused(true);

@@ -337,6 +337,7 @@ async function exercise() {
       notify: (title, body) => notices.push([title, body]),
       assetsDir: path.join(project, 'assets'),
       clientFactory: claude.factory,
+      passwordEncryption: async () => true,
     },
   );
   // The same channels, frame check and error wording as src/main/index.ts.
@@ -356,6 +357,7 @@ async function exercise() {
     'approve',
     'account',
     'job',
+    'sitePassword',
     'pause',
     'derivePartial',
     'importSample',
@@ -1774,6 +1776,46 @@ async function exercise() {
         t.text(row('Work subscription')).includes('Default'),
       );
       await t.idle();
+      // A saved password: typed once into CodePull's own dialog, then never shown again.
+      if (
+        row('Spare seat').dataset.password === 'saved' ||
+        !t.text(row('Spare seat')).includes('No password saved')
+      )
+        throw Error('An account starts with a saved password.');
+      await t.click('Save password…', () => row('Spare seat'));
+      await t.waitFor('the password dialog', () =>
+        t.has('types it only into UpCodes’ own sign-in form'),
+      );
+      const secretField = document.querySelector('input[name="sitePassword"]');
+      if (secretField.type !== 'password') throw Error('The password is shown as it is typed.');
+      if (!t.find('button', (b) => t.text(b) === 'Save password').disabled)
+        throw Error('An empty password can be saved.');
+      await t.fill('Email or user name for UpCodes', 'spare@example.test');
+      await t.fill('Password', 'spare seat password 3');
+      await t.click('Save password');
+      await t.waitFor(
+        'the saved password',
+        () =>
+          t.has('Password saved for Spare seat.') &&
+          t.text(row('Spare seat')).includes('Password saved. CodePull signs this account in again'),
+      );
+      if (
+        document.body.innerText.includes('spare seat password 3') ||
+        document.body.innerHTML.includes('spare seat password 3')
+      )
+        throw Error('The password is still on the page.');
+      if (!t.button('Change password…', row('Spare seat')))
+        throw Error('No way to change the password.');
+      await t.click('Forget password', () => row('Spare seat'));
+      await t.waitFor('the forget dialog', () => t.has('deletes the saved password for Spare seat'));
+      await t.click('Forget password');
+      await t.waitFor(
+        'the forgotten password',
+        () =>
+          t.has('Password removed for Spare seat.') &&
+          t.text(row('Spare seat')).includes('No password saved'),
+      );
+      await t.idle();
       await t.click('Clear browser data', () => row('Spare seat'));
       await t.waitFor('the clear dialog', () => t.has('deletes its cookies and saved site data'));
       await t.click('Clear browser data');
@@ -1880,7 +1922,7 @@ async function exercise() {
         'expired sign-in with Sign in and Retry, explicit re-assignment, the site-paused banner and Resume, Pause all, ' +
         'the pacing countdown, cancelling a running pull, capture by hand, library badges and clean-up, ' +
         'a limit question, stopping and restarting a request, a refused credential, the sample, a finished plan and ' +
-        'its bundle, the other account actions, diagnostics, the app without a key, a workspace that began in ' +
+        'its bundle, the other account actions with a saved password, diagnostics, the app without a key, a workspace that began in ' +
         '0.1.3, and a screen that could not be drawn.',
     );
     console.log('Screenshots (' + saved.length + '): ' + shots);

@@ -2,6 +2,7 @@ import { BrowserWindow, WebContentsView, session, type Event, type WebContents }
 import { readRenderedMarkers } from '../extract/rendered-markers';
 import type { DomCapture } from '../extract/page';
 import { BlockedError, Halted, NetworkError, type SiteDriver } from '../sites/adapter';
+import { focusedField } from '../sites/upcodes/sign-in';
 import { isolated } from './isolated';
 import type { Pacing } from './pacing';
 import { partitionFor } from './policy';
@@ -15,6 +16,8 @@ export interface SitePolicy {
   permittedNavigation(url: string, interactive?: boolean): boolean;
   /** The pages app code may load by itself. */
   permittedAutomated(url: string): boolean;
+  /** Where a sign-in with the saved password may start. */
+  permittedSignIn(url: string): boolean;
   /** Why the site sent an automated load to an address that was refused. */
   refusedDestination(url: string): BlockedError['reason'];
   /** Whether `text` is the complete printed adoption label of a viewer page. */
@@ -412,11 +415,12 @@ export class ElectronViewDriver {
   async open(
     accountId: string,
     url: string,
-    opts: { timeoutMs?: number; signal?: AbortSignal; label?: string } = {},
+    opts: { timeoutMs?: number; signal?: AbortSignal; label?: string; signIn?: boolean } = {},
   ): Promise<{ status: number; url: string }> {
     const site = this.siteFor(accountId);
-    // App code loads codes, chapters and code lists. Nothing a tool or a page says widens that.
-    if (!site.permittedAutomated(url))
+    // App code loads codes, chapters and code lists, and to sign in, the site's home or sign-in
+    // page. Nothing a tool or a page says widens that.
+    if (!(opts.signIn ? site.permittedSignIn(url) : site.permittedAutomated(url)))
       throw new BlockedError(
         'user_action_required',
         'This address is outside the supported ' + site.displayName + ' viewer pages.',
@@ -487,6 +491,39 @@ export class ElectronViewDriver {
     }
     if (a.navigationError) throw a.navigationError;
     return { status: a.status, url: wc.getURL() };
+  }
+  /**
+   * Type a saved value into the field that holds the focus, as a keyboard would. Only on the
+   * site's own page, only in the top document, and only into a field of the expected kind. The
+   * value never enters a page program, so the page's scripts and Claude never see it.
+   */
+  async typeInto(accountId: string, field: 'username' | 'password', value: string) {
+    const a = this.require(accountId);
+    const wc = a.view.webContents;
+    let host = '';
+    try {
+      host = new URL(wc.getURL()).hostname;
+    } catch {
+      // No page.
+    }
+    if (!a.site.allowedHosts.includes(host) || wc.isLoadingMainFrame())
+      throw new BlockedError(
+        'session_expired',
+        'The sign-in page is not ' + a.site.displayName + "'s own. CodePull did not type into it.",
+      );
+    const focused = await this.evaluate<string>(accountId, focusedField);
+    if (focused !== field)
+      throw new BlockedError(
+        'session_expired',
+        a.site.displayName + "'s sign-in form did not keep the focus. Sign in by hand.",
+      );
+    a.busy++;
+    try {
+      await wc.insertText(value);
+    } finally {
+      a.busy--;
+      a.lastUsed = Date.now();
+    }
   }
   currentUrl(accountId: string): string {
     const a = this.views.get(accountId);
@@ -632,5 +669,16 @@ export function pacedDriver(
     renderedMarkers: (id, capture) => driver.renderedMarkers(id, capture),
     settle: (id, signal) => pacing.intraChapter(id, signal),
     invalidate: (id) => driver.invalidate(id),
+    openSignIn: async (accountId, url, opts) => {
+      stopIfHalted();
+      await pacing.beforeLoad(accountId, opts?.signal);
+      stopIfHalted();
+      return driver.open(accountId, url, { ...opts, label: label(accountId), signIn: true });
+    },
+    pace: async (accountId, signal) => {
+      stopIfHalted();
+      await pacing.beforeLoad(accountId, signal);
+      stopIfHalted();
+    },
   };
 }

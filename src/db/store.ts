@@ -207,7 +207,18 @@ export class Store {
       status: r.session_state === 'unknown' && r.status === 'ok' ? 'unconfirmed' : str(r, 'status'),
       checkedAt: r.last_checked_at ? str(r, 'last_checked_at') : undefined,
       sessionCheckReason: r.session_state === 'unknown' ? str(r, 'last_failure_reason') : undefined,
+      hasSavedPassword: !!r.has_saved_password,
     }));
+  }
+  /** Record whether a site password is saved for the account. The password is never stored here. */
+  setSavedPassword(id: string, saved: boolean) {
+    this.account(id);
+    this.run(
+      'UPDATE accounts SET has_saved_password=?,updated_at=? WHERE id=?',
+      Number(saved),
+      now(),
+      id,
+    );
   }
   account(id: string) {
     const a = this.accounts().find((x) => x.id === id);

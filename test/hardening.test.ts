@@ -120,6 +120,22 @@ test('a tool argument cannot become a path, a query or a pattern in an address',
   );
 });
 
+test("a sign-in with the saved password starts only on the site's own home or sign-in page", () => {
+  for (const ok of [site + '/', site + '/login', site + '/sign-in/', site + '/user/login'])
+    assert.ok(upcodes.permittedSignIn(ok), ok);
+  for (const no of [
+    site + '/login?next=/pricing',
+    site + '/sign-up',
+    site + '/pricing',
+    site + '/viewer/california/example-code-2022',
+    'https://accounts.google.com/',
+    'https://evil.example/login',
+    'http://up.codes/login',
+    'https://user:pw@up.codes/login',
+  ])
+    assert.ok(!upcodes.permittedSignIn(no), no);
+});
+
 test('where the site sends an automated load says why it stopped', () => {
   assert.equal(refusedDestination(site + '/pricing'), 'paywall');
   assert.equal(refusedDestination(site + '/subscribe?plan=pro'), 'paywall');

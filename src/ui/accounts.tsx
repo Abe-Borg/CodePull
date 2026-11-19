@@ -4,6 +4,7 @@ import {
   Eraser,
   ExternalLink,
   FileJson,
+  KeyRound,
   Pencil,
   Play,
   Plus,
@@ -24,6 +25,15 @@ export function AccountsPage() {
   const [name, setName] = useState('');
   const [remove, setRemove] = useState<Account | null>(null);
   const [clear, setClear] = useState<Account | null>(null);
+  const [keyFor, setKeyFor] = useState<Account | null>(null);
+  const [forget, setForget] = useState<Account | null>(null);
+  const [username, setUsername] = useState('');
+  const [password, setPassword] = useState('');
+  function askPassword(account: Account) {
+    setKeyFor(account);
+    setUsername('');
+    setPassword('');
+  }
   const limits = state.settings.pacing;
   function edit(account: Account | 'new') {
     setEditor(account);
@@ -53,9 +63,10 @@ export function AccountsPage() {
           </Notice>
         )}
         <Notice live={false}>
-          You sign in by hand in the account window. CodePull never sees or stores your password, never
-          buys, starts a trial or signs up for anything, and never moves a pull from one account to
-          another by itself.
+          You sign in once in the account window. Save the account&rsquo;s password here as well, and
+          CodePull signs it in again by itself when the site signs it out, so pulls keep running while
+          you are away. CodePull never buys, starts a trial or signs up for anything, and never moves a
+          pull from one account to another by itself.
         </Notice>
         <div className="panel">
           <div className="panel-heading">
@@ -118,6 +129,12 @@ export function AccountsPage() {
                       that window, or here, when you have finished.
                     </p>
                   )}
+                  <p className="hint" data-password={a.hasSavedPassword ? 'saved' : 'none'}>
+                    {a.hasSavedPassword
+                      ? 'Password saved. CodePull signs this account in again when the site signs it out.' +
+                        (a.autoSignedInAt ? ' Last did so ' + dateTime(a.autoSignedInAt) + '.' : '')
+                      : 'No password saved. When the site signs this account out, its pulls wait for you.'}
+                  </p>
                   <div className="actions">
                     {a.windowOpen ? (
                       <button
@@ -177,6 +194,15 @@ export function AccountsPage() {
                       >
                         <Star size={14} />
                         Make default
+                      </button>
+                    )}
+                    <button disabled={!!busy} className="button" onClick={() => askPassword(a)}>
+                      <KeyRound size={14} />
+                      {a.hasSavedPassword ? 'Change password…' : 'Save password…'}
+                    </button>
+                    {a.hasSavedPassword && (
+                      <button disabled={!!busy} className="button" onClick={() => setForget(a)}>
+                        Forget password
                       </button>
                     )}
                     <button disabled={!!busy} className="button" onClick={() => edit(a)}>
@@ -257,8 +283,8 @@ export function AccountsPage() {
             </label>
             {editor === 'new' && (
               <p className="hint">
-                The name is only a label here. You type your email and password into the UpCodes page
-                itself, never into CodePull.
+                The name is only a label here. You sign in on the UpCodes page itself. You can also save
+                the password afterwards, so CodePull can sign in again by itself.
               </p>
             )}
             {error && <Notice tone="error">{error}</Notice>}
@@ -273,6 +299,83 @@ export function AccountsPage() {
             </div>
           </form>
         </Modal>
+      )}
+      {keyFor && (
+        <Modal title={'Save the password for ' + keyFor.label} close={() => setKeyFor(null)}>
+          <form
+            className="stack"
+            autoComplete="off"
+            onSubmit={(e) => {
+              e.preventDefault();
+              const account = keyFor;
+              void run('Saving password…', async () => {
+                await window.codepull.sitePassword(account.id, { username, password });
+                setPassword('');
+                setKeyFor(null);
+                notify('Password saved for ' + account.label + '.');
+              });
+            }}
+          >
+            <label className="field">
+              Email or user name for UpCodes
+              <input
+                name="siteUsername"
+                autoComplete="off"
+                spellCheck={false}
+                maxLength={320}
+                autoFocus
+                value={username}
+                onChange={(e) => setUsername(e.target.value)}
+              />
+            </label>
+            <label className="field">
+              Password
+              <input
+                name="sitePassword"
+                type="password"
+                autoComplete="new-password"
+                maxLength={512}
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+              />
+            </label>
+            <p className="hint">
+              CodePull keeps it encrypted by your operating system on this computer and types it only
+              into UpCodes&rsquo; own sign-in form, when UpCodes signs this account out. It never shows
+              it again, and never sends it to Claude. If UpCodes asks for a verification code, a human
+              check, or a Google, Microsoft or Apple sign-in, CodePull stops and waits for you.
+            </p>
+            {error && <Notice tone="error">{error}</Notice>}
+            <div className="actions">
+              <button type="button" className="button" onClick={() => setKeyFor(null)}>
+                Cancel
+              </button>
+              <button
+                type="submit"
+                className="button primary"
+                disabled={!username.trim() || !password || !!busy}
+              >
+                <Check size={14} />
+                Save password
+              </button>
+            </div>
+          </form>
+        </Modal>
+      )}
+      {forget && (
+        <Confirm
+          title="Forget the saved password?"
+          label="Forget password"
+          keep="Keep it"
+          close={() => setForget(null)}
+          action={async () => {
+            await window.codepull.sitePassword(forget.id, null);
+            notify('Password removed for ' + forget.label + '.');
+          }}
+        >
+          CodePull deletes the saved password for {forget.label}. The account stays signed in for now.
+          When the site signs it out, its pulls wait until you sign in by hand.
+        </Confirm>
       )}
       {clear && (
         <Confirm

@@ -16,6 +16,7 @@ import {
   type SiteDriver,
   type SourceCapture,
   type TocChapter,
+  type TypeSaved,
 } from '../sites/adapter';
 import type { Catalog } from '../sites/catalog';
 import type { Scope } from '../document/tree';
@@ -132,6 +133,14 @@ export class PullService {
         if (this.gates.get(accountId) === gate) this.gates.delete(accountId);
       }
     });
+  }
+  /**
+   * Sign the account in with its saved password, on the same terms as any other work on its page:
+   * paced, stopped by a pause, and given up the moment the user opens the account's window.
+   */
+  signIn(accountId: string, signal: AbortSignal | undefined, type: TypeSaved, siteId = 'upcodes') {
+    const adapter = this.deps.adapter(siteId);
+    return this.guarded(accountId, signal, (ctx) => adapter.signIn(ctx, type));
   }
   /** The user opened this account's window: stop whatever app code is doing with its page. */
   interrupt(accountId: string) {

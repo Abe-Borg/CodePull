@@ -82,6 +82,10 @@ export interface Account {
   /** True while a queue worker is pulling with this account. */
   working?: boolean;
   pace?: AccountPace;
+  /** A site password is saved for this account. The password itself never leaves the main process. */
+  hasSavedPassword?: boolean;
+  /** When CodePull last signed this account in with its saved password. */
+  autoSignedInAt?: string;
 }
 export type JobStatus =
   'queued' | 'searching' | 'extracting' | 'checking' | 'complete' | 'blocked' | 'failed' | 'cancelled';
@@ -336,6 +340,14 @@ export interface Bridge {
       | 'reassign',
     id: string,
     accountId?: string,
+  ): Promise<void>;
+  /**
+   * Save the account's site sign-in, encrypted by the operating system, or forget it with `null`.
+   * With a saved password CodePull signs the account in again when the site signs it out.
+   */
+  sitePassword(
+    accountId: string,
+    credentials: { username: string; password: string } | null,
   ): Promise<void>;
   pause(paused: boolean): Promise<void>;
   derivePartial(pullId: string, retainedIds: string[], reason: string): Promise<string>;
