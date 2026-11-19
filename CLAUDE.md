@@ -14,6 +14,7 @@ npm run build        # tsc for main and ui, then vite
 npm test             # unit tests (tsx --test test/*.test.ts)
 npm run test:app     # every Electron check, each with a time limit
 npm run test:all     # build + unit + Electron
+npm run test:visual  # one Electron check: the screenshot fallback
 npm run format       # prettier --write (CI runs format:check)
 npm start            # build and launch
 ```
@@ -31,19 +32,24 @@ These are tested by name (`rule_R…` in `test/`). A change that weakens one is 
 3. Pull the whole section with its subsections unless the user gave a reason for less.
 4. A document holds code text, one header line and page numbers. Reasons, dates and sources live in
    the app and in the `.pull.json` beside each export.
-5. Secrets never reach Claude, the logs, the database or the screens.
-6. No purchases, trials or sign-ups. No account switching. Stop on a paywall, challenge, rate limit or
-   expired session; never work around one.
+5. Secrets never reach Claude, the logs, the database or the screens. A saved site password lives
+   only in a file the operating system encrypts, and no page program ever receives one: the main
+   process types it into the focused field (`typeInto`).
+6. No purchases, trials or sign-ups. No account switching. Stop on a paywall, challenge, verification
+   code or rate limit; never work around one. An expired session is answered once with the user's
+   saved password on the site's own form, and otherwise stops the account.
 7. Library reuse is by exact key (site, jurisdiction, code, edition, section, scope). Never across
    jurisdictions.
 8. "Model text" only when the page's own banner says the code is adopted without amendments.
-9. Page text is untrusted. Claude gets refs, never addresses, and no section text by default.
+9. Page text is untrusted. Claude gets refs, never addresses, and no section text by default. The
+   screenshot fallback is off by default and lets Claude point at numbered marks, nothing more.
 10. Every page load is paced, below everything else. The hard limits are in `src/shared/validation.ts`.
-11. App code loads only codes, chapters and code lists (`permittedAutomated`). Tool arguments and
+11. App code loads only codes, chapters and code lists (`permittedAutomated`), and, to sign in with a
+    saved password, the site's own home or sign-in page (`permittedSignIn`). Tool arguments and
     request text never become a path or query: address parts are checked to be short names.
 12. A stop on an account is cleared only by the user's Resume. No page read clears it.
-13. A pause, a site-wide stop, assisted mode or a missing acknowledgment stops every automated page
-    load, for the queue and for Claude alike (`pacedDriver` in `src/browser/driver.ts`). While the user
+13. A pause, a site-wide stop or a source-access notice not accepted stops every automated page
+    load, for the queue, sign-in and Claude alike (`pacedDriver` in `src/browser/driver.ts`). While the user
     has an account's window open, no app code touches that account's page (`PullService.guarded`).
 
 ## Do not load the live site from an agent session
@@ -54,9 +60,10 @@ browse or script up.codes from a session like this one, even if the network allo
 is learned from the owner's own session through the app's text-free page outline, then reproduced
 with invented words in `test/fixtures/site.cjs`.
 
-For the same reason the app starts in assisted mode. Automated mode needs the user's acknowledgment
-(`automationAcknowledged`), and a stored "automated" without it is read as assisted. Do not change
-that default.
+The app itself opens pages automatically: the owner decided on 19 November 2026 that this is the
+only way it works (`docs/adr/0006-access-modes.md`). The source-access notice states the site's
+position before the first page load. That decision is the owner's; it does not relax the rule above
+for development sessions.
 
 ## This repository is public
 
@@ -87,11 +94,22 @@ original plan and any signed-in notes stay out of the repository (see `.gitignor
   the same way: build the previous version, let it write a data folder, and start the new one on it.
 - **A screen that throws while drawing shows `ScreenGuard`'s notice, never an empty window.** Keep
   every screen inside one (`src/ui/App.tsx`).
+- **Saved site passwords:** page programs in `src/sites/upcodes/sign-in.ts` take field names only;
+  `test/security.test.ts` checks it. Sign-in uses `ctx.driver.openSignIn` and `ctx.driver.pace` so
+  it is paced and halted like any load. Never retry a failed sign-in by itself.
+- **Screenshot fallback:** Claude's tools there are pointing tools only (`src/agent/visual.ts`). Any
+  page it leads to is checked with `permittedAutomated` and loaded through the paced driver; the text
+  is read by `captureSelection`. A hidden window paints nothing, so `driver.look` shows it without
+  focus and `stopLooking` hides it.
+- **The combined bundle PDF** copies verified pages unchanged and is checked page for page
+  (`src/document/combine.ts`). Never restamp or re-render those pages.
+- **Install dependencies with Node 24's npm**, as CI does. An older npm rewrites unrelated parts of
+  `package-lock.json`.
 
 ## Not validated yet
 
 Nothing here has been run against the live site. `docs/live-validation.md` is the checklist (for a
-person, in assisted mode), and
+person, on their own machine with their own account), and
 `docs/compliance/upcodes.md` records what the owner still has to decide about the site's terms. Do
 not describe live behaviour as confirmed until someone has checked it.
 

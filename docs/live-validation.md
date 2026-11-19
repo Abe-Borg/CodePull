@@ -3,11 +3,12 @@
 This version was built and tested without loading a page from the live site. Everything the app does
 with a page is proven in real Chromium against a synthetic site that reproduces two page structures.
 Before you rely on the app, confirm the points below on your own machine with your own subscription.
-It takes about half an hour.
+It takes about forty minutes.
 
-**This checklist is for a person, in assisted mode.** UpCodes asks automated agents not to access its
-site (see [UpCodes: access and terms](compliance/upcodes.md)), so an automated session must not
-browse it to run these checks. You open the pages. The app reads them.
+**This checklist is for a person, running the app on their own machine with their own account.**
+UpCodes asks automated agents not to access its site (see
+[UpCodes: access and terms](compliance/upcodes.md)), so an automated development session must not
+browse it to run these checks. Read that page before you start.
 
 You are checking that the app **reads** sections correctly, and that it **notices** when the site
 wants something from you.
@@ -15,12 +16,11 @@ wants something from you.
 ## Before you start
 
 1. Install and start the app (see the README).
-2. In Settings, read and accept the source-access notice. Leave access on **Assisted**.
+2. In Settings, read and accept the source-access notice. Leave the pacing at its defaults.
 3. Add an account, open its window and sign in by hand.
 
-For each pull below: make the request, choose **Open source page** in the pull queue, go to the
-section's chapter, and choose **Capture selection** without highlighting anything. That exercises the
-same reader that automated mode uses.
+The app opens the pages itself. Watch the first pulls with **Show the account window while CodePull
+is pulling** ticked in Settings, so you see what it opens.
 
 ## 1. Signing in
 
@@ -32,8 +32,8 @@ same reader that automated mode uses.
 
 ## 2. One section you know well
 
-Pull a section whose text you can compare by eye. Paste its viewer address into a new request, then
-capture it from the queue.
+Pull a section whose text you can compare by eye. Paste its viewer address into a new request and
+choose **Start**.
 
 | Check | Expected |
 |---|---|
@@ -56,9 +56,11 @@ unamended I-code are a good pair: one uses separate heading lines, the other bol
 
 ## 4. A second section from the same chapter
 
-1. Request another section that is printed on the chapter page you already have open.
-2. Choose **Capture selection** again without navigating. Expected: the app reads the new section
-   from the same page.
+1. Request another section that is printed on the same chapter page, by number.
+2. Expected: no new page load. The pacing panel's count does not change, and the pull completes.
+
+Then request a section by number only, for a code the app has not opened yet. Expected: the app reads
+the code's contents once, opens the chapter and pulls the section.
 
 ## 5. Model text
 
@@ -71,30 +73,54 @@ Request a section as model text from a jurisdiction whose page says "Adopts With
 
 ## 6. Sign-in
 
+Without a saved password:
+
 | Check | Expected |
 |---|---|
-| Sign out in the account window, then try to capture a pull | The capture is refused and says the page is showing a sign-in form. Nothing is saved |
-| Sign in again and capture | The pull is saved |
+| Sign out in the account window, choose Done, then queue a pull | The pull stops with "sign-in expired". The account is paused. No other account is used |
+| Sign in again and choose Done | The pull continues and is saved |
+
+With a saved password (**Accounts → Save password…**):
+
+| Check | Expected |
+|---|---|
+| Sign out in the account window, choose Done, then queue a pull | The app finds UpCodes' sign-in form, signs in, and the pull completes. The account shows "Last did so" with the time |
+| Note how UpCodes' sign-in works for your account | If it uses Google, Microsoft or Apple, or asks for a code, the app stops and says so. That is expected: those are yours to answer |
+| Save a wrong password, sign out, queue a pull | The pull stops with "did not accept the saved password". The app does not try again |
+| The sign-in page's address | If the app could not find the sign-in link, save a page outline of UpCodes' home page while signed out (see below) |
 
 ## 7. A plain-language request (needs an Anthropic API key)
 
 Ask for something by topic, for example "fire pump power sources in the California Electrical Code
-2022". Expected in assisted mode: Claude works out the code and section from what the app knows, asks
-if something is unclear, and queues the pull for you to capture. It opens no page. The section text is
-never in the status log.
+2022". Expected: Claude works out the code and section, asks if something is unclear, and the pull
+runs. The section text is never in the status log.
 
-## 8. Only if you have decided to use automated mode
+## 8. The screenshot fallback (needs an Anthropic API key)
 
-Read [UpCodes: access and terms](compliance/upcodes.md) first. Then, with the default pacing:
+Turn on **Settings → Claude → Let Claude look at the page when CodePull cannot find a section on it**.
+Then request a section the app cannot place by itself: one whose chapter address does not follow the
+usual numbering, for example a section in an appendix or a continued chapter.
 
 | Check | Expected |
 |---|---|
-| Request a section by number only, for a code the app has not opened yet | The app reads the code's contents once, opens the chapter and pulls the section |
-| Request a second section from the same chapter | No new page load |
-| Sign out in the account window, then queue a pull | The job stops with "sign-in expired". The account is paused. No other account is used |
+| The account window appears without taking the focus while Claude looks | Yes, and it hides again afterwards |
+| The pull completes, marked **Needs review** with a note that Claude found it on a screenshot | Compare its start and end with the page |
+| Nothing but code, chapter and code-list pages was opened | Check the window's address while it works |
+
+If Claude gives up, the pull says why in one line. Capture it by hand instead.
+
+## 9. A bundle
+
+Approve a small project plan, let it finish, and choose **Export bundle**.
+
+| Check | Expected |
+|---|---|
+| `COMBINED-with-contents.pdf` opens, with a contents page and bookmarks | Yes |
+| Each section in it is the same as its own PDF in `pdf/` | Yes. Page numbers restart for each section |
+| The contents page lists sections, codes and pages only | No reasons, dates or addresses |
 
 If you ever see the site ask for human verification or tell you to slow down, the app should already
-have stopped that account and paused the site. If it did not, switch back to Assisted and export
+have stopped that account and paused the site. If it did not, choose **Pause all** and export
 diagnostics.
 
 ## When something is wrong

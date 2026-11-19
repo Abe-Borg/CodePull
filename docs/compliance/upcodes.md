@@ -8,7 +8,7 @@
 |---|---|
 | What does the site say about automated access? | **It asks automated tools to stay away.** Its robots.txt turns away every automated agent except a few named search and SEO crawlers, and lists AI agents by name. Details below. |
 | Have the site's terms of service been reviewed for your use? | **No.** That review is the owner's, or their counsel's. Nothing in this repository answers it. |
-| What does the app do by default? | **Assisted access.** It opens nothing by itself. Automated access has to be turned on in Settings, with an acknowledgment of the site's position. |
+| What does the app do? | **It opens the pages itself**, in your own signed-in session, at the pace of a person. The owner decided on 19 November 2026 that this is the only way it works. The source-access notice states the site's position before the first page load. |
 | Has the software been run against the live site? | **No.** The reader and the queue are proven against a synthetic site in real Chromium. See [live validation](../live-validation.md). |
 | Who may use the app meanwhile? | The owner, on their own subscription, at their own judgment. Do not distribute it until the rows above are settled. |
 
@@ -31,26 +31,21 @@ A robots.txt file is addressed to automated agents. It is not the terms of servi
 by itself say what a subscriber may do in their own signed-in browser. It does state plainly how the
 site wants to be treated by software that opens its pages without a person driving.
 
-Three consequences were drawn from it:
+What follows from it:
 
-1. **The app starts in assisted mode.** A person opens every page. The app reads what is on the
-   screen, which is what a subscriber does with their own eyes and clipboard.
-2. **Automated mode is an informed choice.** Settings shows the site's position next to the switch
-   and will not save "Automated" without an acknowledgment. The honest reasons to turn it on are
-   that UpCodes has agreed to it for your account, or that you have decided to accept the risk to
-   your account. The note at the end of this page asks them.
+1. **You are told before the first page load.** The source-access notice, which must be accepted
+   before the app touches the site, says that UpCodes' robots.txt asks automated tools not to access
+   it, and that the risk to your account is yours. The honest reasons to go ahead are that UpCodes
+   has agreed to it for your account, or that you have decided to accept that risk. The note at the
+   end of this page asks them.
+2. **An earlier version started in a manual "assisted" mode.** The owner decided against keeping it:
+   the people using the app want to start a batch and walk away. Capture by hand remains, as the
+   recovery for a pull the app could not read.
 3. **This version was not tested against the live site by an agent.** The session that built it read
    robots.txt, found itself named there, and loaded nothing else. Live validation is for a person,
-   in assisted mode.
+   running the app on their own machine with their own account.
 
 ## What the app does on the site
-
-**Assisted mode** (the default):
-
-- Opens nothing by itself. You navigate in the account window and press capture. The app reads the
-  section you highlighted, or the requested section from the page you have open.
-
-**Automated mode** (only after you turn it on and tick the acknowledgment in Settings):
 
 - Opens code pages in a Chromium window that belongs to one of your accounts, with the session you
   created by signing in by hand.
@@ -65,16 +60,25 @@ Three consequences were drawn from it:
   of page: a code, one of its chapters, and a jurisdiction's list of codes.
 - Stops an account after three pulls in a row that could not be read, and rests an account's queue
   for ten minutes after three failed page loads in a row.
+- **If you saved the account's password:** when the site signs the account out during a pull, it
+  loads the site's home or sign-in page, follows the site's own sign-in link, types your email and
+  password into the site's own form, and submits it, at the paced rate. Once per sign-out. It stops
+  on a refused password, a verification code, a human check, a Google, Microsoft or Apple sign-in, or
+  a second sign-out within half an hour.
+- **If you allowed "Let Claude look at the page":** when it cannot place a section, it shows Claude
+  screenshots of the page with numbered marks. Claude points; the app opens only code, chapter and
+  code-list pages, paced, and reads the text from the page itself. At most four extra page loads for
+  one pull.
 
-## What the app never does, in either mode
+## What the app never does
 
 - Buy, start a trial, sign up or upgrade. Addresses for those cannot load in an account window.
-- Type or store your site password, or read your cookies.
+- Read your cookies, or type a saved password anywhere but the site's own sign-in form.
 - Switch accounts to get past a limit. A job stays with the account you gave it. Only you can move a
   stopped job, one at a time, and the move is logged.
-- Work around a paywall, a verification challenge, a rate limit or an expired session. Each of these
-  stops the account and tells you why. A challenge or a rate limit stops every account on the site
-  until you resume.
+- Work around a paywall, a verification challenge, a verification code or a rate limit. Each of
+  these stops the account and tells you why. A challenge or a rate limit stops every account on the
+  site until you resume. An expired session is answered only with the password you saved, once.
 - Change its user agent, hide that it is a desktop app, use proxies or open parallel tabs.
 - Upload, share or sync what it pulled. The library is a folder on your machine.
 
@@ -83,14 +87,15 @@ Three consequences were drawn from it:
 | To | What |
 |---|---|
 | UpCodes | Ordinary page requests, in your session |
-| Anthropic (only if you add an API key and make a plain-language request or a project plan) | Your request or project text; tool arguments; section numbers, heading outlines, counts and warnings. Not the section text, unless you set text sharing to "excerpts" |
+| Anthropic (only if you add an API key and make a plain-language request or a project plan, or allow the screenshot fallback) | Your request or project text; tool arguments; section numbers, heading outlines, counts and warnings. Not the section text, unless you set text sharing to "excerpts". Screenshots of a page, which show code text, only if you turned on "Let Claude look at the page". Never a saved password |
 | Nobody else | No telemetry, no crash reports, no update checks |
 
 ## Turning it off
 
-- **Settings → Source access → Assisted** stops all automatic navigation at once. The pull in flight
-  returns to the queue. This is also where the app starts.
-- **Pause** on the queue does the same until you resume.
+- **Pause all** on the queue stops all automatic navigation at once. The pull in flight returns to
+  the queue.
+- Unticking the source-access notice in **Settings → Source access** does the same, until you accept
+  it again.
 - For a build that must not drive the site at all, set `enabled: false` in
   `src/sites/upcodes/adapter.ts`. A disabled adapter is never offered or driven.
 
@@ -122,16 +127,16 @@ Fill in the brackets. Whether and when to send it is your decision.
 > I am a [role] at [company] and a paying subscriber ([account email]). I use a desktop tool on my own
 > computer that opens code sections in my own signed-in session and saves the sections I ask for as
 > PDF and Word files, for my own project work. I have seen that your robots.txt asks automated agents
-> not to access the site, so I am asking before I let the tool open pages by itself. Today I use it
-> only on pages I open by hand. I would like to confirm whether the automated use is acceptable to
-> you, or learn what conditions apply.
+> not to access the site, so I am asking whether letting the tool open pages by itself is
+> acceptable to you, or what conditions apply.
 >
 > How it behaves:
 > - One user, my own account, on my own machine. Nothing is shared, uploaded or redistributed.
 > - One page at a time, with at least 12 seconds between pages, and no more than 40 pages an hour and
 >   250 a day.
 > - It only opens pages for sections I have asked for. It does not crawl.
-> - It stops on any sign-in prompt, paywall, verification challenge or rate limit and waits for me.
+> - It stops on any paywall, verification challenge, verification code or rate limit and waits for
+>   me. If my session expires, it signs in once with my own saved credentials on your sign-in page.
 > - It never purchases, signs up or changes accounts.
 >
 > If you offer an API or another supported way to do this, I would prefer to use it. If you would like

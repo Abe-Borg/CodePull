@@ -72,7 +72,8 @@ test('a workspace made by 0.1.3 opens with its accounts, plans, queue, library a
 
   // What the old version stored is kept. What it did not have starts at this version's defaults.
   const settings = db.settings();
-  assert.equal(settings.acceptedTerms, true);
+  // The notice now says the app opens pages by itself. It is asked for again before any page loads.
+  assert.equal(settings.acceptedTerms, false);
   assert.equal(settings.stalenessDays, 90);
   assert.equal(settings.autoRefreshStale, true);
   assert.equal(settings.visualFallback, false);

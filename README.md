@@ -8,24 +8,23 @@ its source address and the date it was pulled.
 It can also read a description of a project, propose the sections that project needs, and pull the
 ones you approve into one bundle.
 
-It has two ways of working. In **assisted** mode, where it starts, you open each page and the app
-reads the section from it. In **automated** mode the app finds and opens the pages itself, at the
-pace of a person.
+It opens the pages itself, in your own signed-in session, at the pace of a person, so you can start a
+batch and walk away. If the site signs you out, it signs in again with the password you saved. If its
+reader cannot place a section, Claude can find it on a screenshot of the page, when you allow that.
 
 It runs on Windows, macOS and Linux. Windows is the main target.
 
 > **Before you rely on it**
 >
 > - **UpCodes asks automated tools not to access its site.** Its robots.txt turns away every
->   automated agent except a few named crawlers. That is why the app starts in assisted mode.
->   Automated mode is built and tested, but you turn it on yourself, in Settings, knowing the site's
->   position. [UpCodes: access and terms](docs/compliance/upcodes.md) has the details and a note you
->   can send to ask for permission.
+>   automated agent except a few named crawlers, and this app opens pages automatically. Check that
+>   your subscription allows it: the risk to your account is yours.
+>   [UpCodes: access and terms](docs/compliance/upcodes.md) has the details and a note you can send
+>   to ask for permission.
 > - **The site's terms have not been reviewed for your use.** That decision is yours.
 > - **It has not been run against the live site yet.** Everything is proven against a synthetic site
 >   that reproduces the page structures. Half an hour with
->   [the live-validation checklist](docs/live-validation.md), in assisted mode on your own machine,
->   closes that gap.
+>   [the live-validation checklist](docs/live-validation.md), on your own machine, closes that gap.
 
 ## Contents
 
@@ -37,7 +36,7 @@ It runs on Windows, macOS and Linux. Windows is the main target.
 - [Plan a project](#plan-a-project)
 - [The pull queue](#the-pull-queue)
 - [The library](#the-library)
-- [Assisted and automated access](#assisted-and-automated-access)
+- [How pulls run](#how-pulls-run)
 - [What Claude sees, and what it costs](#what-claude-sees-and-what-it-costs)
 - [Settings](#settings)
 - [Where your data is](#where-your-data-is)
@@ -60,9 +59,15 @@ It runs on Windows, macOS and Linux. Windows is the main target.
 - **Keeps documents clean.** A PDF or Word file holds the code text, one header line (code, chapter,
   article) and page numbers. The reason for the pull, its date, source address and account are kept in
   the app and in a small `.pull.json` file written beside every export.
-- **Works at the pace of a person, when it works by itself.** In automated mode: one page at a time
-  per account, at least 12 seconds apart, with hourly and daily ceilings. Sections on a chapter page
-  that is already open cost no extra page load.
+- **Works by itself, at the pace of a person.** One page at a time per account, at least 12 seconds
+  apart, with hourly and daily ceilings. Sections on a chapter page that is already open cost no extra
+  page load.
+- **Keeps going when the site signs you out.** Save an account's password and the app signs in again,
+  once, on the site's own form. A wrong password, a verification code or a human check stops the
+  account and waits for you.
+- **Finds a section on a screenshot when it must.** If the page reader cannot place a section, and you
+  allow it, Claude looks at the page and points to where the section starts and ends. The text is
+  still read from the page, and the pull is marked for review.
 - **Understands plain requests.** With an Anthropic API key, you can ask for "fire pump power sources
   in the California Electrical Code 2022". Claude works out the code, edition and section. The app
   does the reading.
@@ -72,19 +77,24 @@ It runs on Windows, macOS and Linux. Windows is the main target.
   section of the same code, the plan can add it.
 - **Remembers.** Every pull goes into a searchable library. Ask for the same section again and you get
   the saved copy, with its date, unless you ask for a fresh one.
-- **Delivers a bundle.** A plan exports as a folder: the documents, an index with every reason, a
-  report of gaps and anything that was not pulled, the project facts, and a manifest.
+- **Delivers a bundle.** A plan exports as a folder: the documents, one combined PDF of all of them,
+  an index with every reason, a report of gaps and anything that was not pulled, the project facts,
+  and a manifest.
 
 ## What it never does
 
 - Buy, start a trial, sign up or upgrade. Those pages cannot load in the app.
 - Open anything by itself except code pages, chapter pages and a jurisdiction's list of codes.
-- See, store or type your site password. You sign in by hand, in a window that belongs to that account.
+- Keep your site password anywhere but a file your operating system encrypts, or type it anywhere but
+  the site's own sign-in form. Saving it is optional. Without it you sign in by hand, in a window that
+  belongs to that account.
 - Switch accounts to get past a limit. A pull stays with the account you gave it. Only you can move a
   stopped pull to another of your accounts, one at a time.
-- Work around a sign-in prompt, a paywall, a human check or a "slow down" response. Each one stops the
-  account and tells you why. A human check or a slow-down stops every account until you resume.
-- Send section text to Claude, unless you turn that on. See
+- Work around a paywall, a human check, a verification code or a "slow down" response. Each one stops
+  the account and tells you why. A human check or a slow-down stops every account until you resume. A
+  sign-in prompt is answered once with your saved password, if you saved one; if that does not sign
+  in, the account stops.
+- Send section text or screenshots to Claude, unless you turn that on. See
   [What Claude sees](#what-claude-sees-and-what-it-costs).
 - Upload, share or sync your library. It is a folder on your computer.
 
@@ -119,12 +129,13 @@ The **New request** screen shows a short checklist. Do the three steps once.
 
 1. **Source-access notice.** Choose **Review notice**. In **Settings → Source access**, read the
    notice, tick **I have read this notice, and I may access and export the material I pull**, and
-   choose **Save settings**. Nothing touches the site before this. **Assisted** is already selected.
-   Leave it there unless you have decided to use automated access; see
-   [Assisted and automated access](#assisted-and-automated-access).
+   choose **Save settings**. Nothing touches the site before this. The notice also states UpCodes' own
+   position on automated access; see [How pulls run](#how-pulls-run).
 2. **UpCodes account.** Choose **Add account**, give it a name such as "Work subscription", then
    **Open sign-in window**. Sign in to UpCodes as you normally do. The window's toolbar says when the
-   app can see you are signed in. Choose **Done**.
+   app can see you are signed in. Choose **Done**. To let the app sign in again by itself when UpCodes
+   signs you out, choose **Save password…** on the account and enter your UpCodes email and password.
+   This is optional; see [Saved passwords](#saved-passwords).
 3. **Anthropic API key (optional).** In **Settings → Claude**, paste a key and choose **Save key**. The
    app lists the Claude models your key can use and picks one for requests and one for project plans.
    You can change both. Without a key you can still pull by section number or page address, and use
@@ -146,14 +157,9 @@ On **New request**, choose **Quick pull**. There are three ways to say what you 
 
 Then pick the **Source account**, choose **PDF** or **PDF and Word document**, and choose **Start**.
 
-What happens next depends on the access mode.
-
-- **Assisted (the default).** The pull is queued and waits for you. Open **Pull queue**, choose
-  **Open source page**, go to the chapter that prints the section, and choose **Capture selection**.
-  You do not have to highlight anything: the app finds the requested section on the page you opened.
-- **Automated.** The request shows its progress in plain lines: checking the library, opening the
-  page, reading the section, checking the documents. Page loads are paced, so a pull that needs a new
-  page can take half a minute.
+The request shows its progress in plain lines: checking the library, opening the page, reading the
+section, checking the documents. Page loads are paced, so a pull that needs a new page can take half a
+minute. You do not need to stay: the pull runs in the queue and the result goes to the library.
 
 If Claude needs to know something that changes which page is pulled, such as the edition, it asks one
 question with buttons to answer.
@@ -198,14 +204,19 @@ pulls are done, choose **Export bundle** and pick a folder. You get:
 | `INDEX.md`, `INDEX.csv` | Every section with its reason, status, pull date, account and source address |
 | `GAPS.md` | What stopped, failed or was not pulled, what needs review, gaps inside pulls, sections reused from the library, and cross-references that were not followed, with the reason |
 | `FACTS.md` | The project facts, your notes as entered, and open questions |
-| `manifest.json` | The same record for software: limits, counts, checksums |
+| `manifest.json` | The same record for software: limits, counts, checksums, and where each section starts in the combined PDF |
+| `COMBINED-with-contents.pdf` | Every section document in one file, in plan order, after a contents page CodePull makes. Bookmarked by section |
+
+The combined PDF holds each section's verified pages unchanged, so each section keeps its own page
+numbers. The contents page lists the section numbers and headings, the code each is from, and the page
+of the combined file it starts on. It holds no reasons, dates or sources; those stay in the index.
+After merging, the app compares every page with the same page of its section's own PDF.
 
 **Save ZIP** packs a bundle into one file after checking that nothing in it has changed.
 
 ## The pull queue
 
-Approved pulls go to **Pull queue**. In assisted mode each one waits for you to capture it. In
-automated mode each account works through its own pulls, one at a time.
+Approved pulls go to **Pull queue**. Each account works through its own pulls, one at a time.
 
 | State | Meaning |
 |---|---|
@@ -224,12 +235,12 @@ back to waiting and loses nothing. **Resume** carries on.
 
 | Shown as | What happened | What to do |
 |---|---|---|
-| Sign-in expired | The page asked you to sign in | **Sign in**, then **Done**. The pull continues |
+| Sign-in expired | The page asked you to sign in, and no saved password signed it in again | **Sign in**, then **Done**. The pull continues. With a saved password you see this only when that sign-in did not work: a refused password, a verification code, a sign-in through Google, Microsoft or Apple, or a second sign-out within half an hour. The pull says which |
 | Subscription needed | The account cannot view that page | Check the subscription. The app will not buy anything |
 | Human check | The site asked for verification | Open the account window, complete it yourself, then **Resume**. Every account waits until you do |
 | Asked to slow down | The site sent a rate-limit response | Wait a while, then **Resume**. Every account waits until you do |
-| Section not found | The section is not printed on the pages the app opened | Check the number, or start a new request with the page address. In automated mode with an API key, Claude is asked once to find the page before this is shown |
-| Page not recognised | The page did not look the way the reader expects | **Capture by hand**, or export diagnostics (see below) |
+| Section not found | The section is not printed on the pages the app opened | Check the number, or start a new request with the page address. With an API key, Claude is asked once to find the page before this is shown, and, if you allow it, to look at a screenshot of it |
+| Page not recognised | The page did not look the way the reader expects | With **Let Claude look at the page** on, Claude tries to find the section on a screenshot first. Otherwise **Capture by hand**, or export diagnostics (see below). The stop says when the screenshot fallback could have helped |
 | Check failed | The documents did not match the source | **Retry**. If it repeats, compare the page yourself |
 | Network problem | No connection, or a server fault, after three tries | Check the connection, then **Retry** |
 
@@ -243,6 +254,10 @@ Two safeguards keep a queue from running into trouble over and over:
 - After three failed page loads in a row, the account's waiting pulls rest for ten minutes.
 
 **Re-assign to…** moves a stopped pull to another of your accounts. The app never does this by itself.
+
+**Capture by hand** is the recovery for a pull the app could not read: open the source page in the
+account window, leave the page that prints the section open (or highlight the section), and capture.
+It is offered on a stopped pull, and on a waiting pull while the queue is paused.
 
 ## The library
 
@@ -269,48 +284,72 @@ only some parts (with your reason, which is recorded), or remove it.
 account. It contains no code text. **Prune history** drops old versions beyond the number you keep.
 Removed pulls go to a trash you empty yourself.
 
-## Assisted and automated access
-
-Choose one in **Settings → Source access**. You can switch at any time.
-
-### Assisted, the default
-
-The app opens nothing by itself.
-
-1. Make the request as usual. It waits in **Pull queue**.
-2. Choose **Open source page**. The account window opens, on the section's chapter if the app already
-   knows it.
-3. Go to the section. Either leave the page that prints it open, or highlight the section from its
-   heading to its last line.
-4. Choose **Capture selection**. The app reads what you highlighted, or the requested section from the
-   open page, runs the same checks as an automatic pull, and saves it.
-
-For model text, highlight the adoption banner on the page and choose **Use selected banner** in the
-account window's toolbar first.
-
-### Automated
+## How pulls run
 
 The queue opens pages in your own signed-in session, at the paced rate, and pulls what you approved.
+Each account works on its own pulls, one page at a time. A pull never moves to another account by
+itself.
 
 UpCodes asks automated tools not to access its site: its robots.txt turns away every automated agent
-except a few named crawlers. Automated access may be against your subscription terms and could put
-your account at risk. So the app will not save **Automated** until you tick the acknowledgment shown
-beside it. Turn it on only if UpCodes has told you it is acceptable for your account, or you accept
-that risk. [UpCodes: access and terms](docs/compliance/upcodes.md) has a note you can send them.
+except a few named crawlers. Opening pages automatically may be against your subscription terms and
+could put your account at risk. The source-access notice you accept once says so. Use the app only if
+UpCodes has told you it is acceptable for your account, or you accept that risk.
+[UpCodes: access and terms](docs/compliance/upcodes.md) has a note you can send them.
 
-Switching back to Assisted stops the queue at once. The pull that was running returns to waiting.
+**Pause all** stops every pull at once; withdrawing the source-access notice does too. The pull that
+was running returns to waiting and loses nothing.
 
 If you tick **Show the account window while CodePull is pulling**, you can watch. The window is for
 watching: its address bar is inactive while the app is working.
 
+### Saved passwords
+
+On **Accounts**, **Save password…** asks for the email or user name and the password you use on
+UpCodes. When UpCodes signs that account out during a pull, the app signs it in again on UpCodes' own
+sign-in form, then lets the pull continue. It does this once per sign-out.
+
+- The password is kept in a file your operating system encrypts (on Windows, with your Windows
+  account). The database records only that a password is saved. The password is never shown again,
+  never logged and never sent to Claude: a request to Claude that contains it is refused.
+- The app types the password into the sign-in form the way a keyboard would, after checking that the
+  page is UpCodes' own and the field is the password field. No script on the page is handed the
+  password.
+- It stops and waits for you when UpCodes refuses the password, asks for a verification code, shows a
+  human check, sends the account to Google, Microsoft or Apple to sign in, or signs it out again
+  within half an hour. None of these is retried by itself.
+- **Change password…** replaces it. **Forget password** deletes it. Removing the account deletes it
+  too, and so does **Wipe all data**.
+
+If your computer offers no encryption for saved passwords (some Linux desktops without a keyring),
+the app does not keep one, and says so.
+
+### When the reader cannot place a section: Claude looks at the page
+
+Turn on **Let Claude look at the page when CodePull cannot find a section on it** in **Settings →
+Claude**. It is off until you do, because screenshots show code text and go to the Anthropic API.
+
+When a pull cannot be read, or its section cannot be placed, the app then gives Claude screenshots of
+the page with numbered marks. Claude can only point: at a link to open, at the block where the section
+starts and the block where it ends, or ask to scroll. The app checks each choice:
+
+- A link is opened only if it is a code, chapter or list page the app may open by itself, and the
+  load is paced. Purchase and sign-up links are never offered.
+- The text between the two points is read from the page by the same reader as a capture by hand,
+  with the same checks. A start that is not the requested section is refused, and Claude is told why.
+- At most 15 steps and 4 page loads for one pull. One screenshot goes with each request; none is
+  saved.
+- While it looks, the account window is shown without taking the focus, because a hidden window draws
+  nothing. It is hidden again afterwards.
+
+A section found this way is saved marked **Needs review**, with a note on the pull. Claude's cost is
+counted with your other usage.
+
 ## What Claude sees, and what it costs
 
-Claude is used for three things: turning a plain request into a code, edition and section; reading
-project notes and drafting a plan; and, in automated mode, one bounded search for a page when a
-section cannot be found. Pulling by section number or page address never uses it.
-
-In assisted mode Claude opens no pages either. It works from what the app already knows and queues
-the pull for you to capture.
+Claude is used for four things: turning a plain request into a code, edition and section; reading
+project notes and drafting a plan; one bounded search for a page when a section cannot be found; and,
+if you allow it, looking at a screenshot of a page the reader could not place. Pulling by section
+number or page address never uses it.
 
 | Sent to Anthropic | When |
 |---|---|
@@ -318,10 +357,12 @@ the pull for you to capture.
 | Code names, editions, section numbers, counts, warnings | Always |
 | Heading titles of a pulled section | At the default setting, **Outlines** |
 | Short excerpts of saved text, up to 800 characters at a time | Only at **Outlines and short excerpts** |
-| Whole sections | Never |
-| Your API key, passwords, cookies, page addresses | Never. A request that contains a credential is refused before it leaves |
+| Screenshots of a page the reader could not place, with numbered marks | Only with **Let Claude look at the page** on. They show code text |
+| Whole sections as text | Never |
+| Your API key, saved passwords, cookies, page addresses | Never. A request that contains a credential is refused before it leaves |
 
-Claude cannot open an address, click, type or sign in. It names pages by references the app gives it.
+Claude cannot open an address, type or sign in. It names pages by references the app gives it, and on
+a screenshot it can only point at the numbers the app drew.
 
 Each piece of work has limits on steps and tokens. At a limit it stops and asks whether to continue.
 The top bar shows tokens and an estimated cost for the month. The estimate comes from a price list in
@@ -335,6 +376,8 @@ The top bar shows tokens and an estimated cost for the month. The estimate comes
   your key can use.
 - **Model for requests** and **Model for project plans**: picked from that list.
 - **Text sharing**: *Nothing from pages*, *Outlines* (default) or *Outlines and short excerpts*.
+- **Let Claude look at the page when CodePull cannot find a section on it.** Off by default. See
+  [When the reader cannot place a section](#when-the-reader-cannot-place-a-section-claude-looks-at-the-page).
 - **Limits for one piece of work**:
 
 | Limit | Default | Range |
@@ -349,8 +392,8 @@ The top bar shows tokens and an estimated cost for the month. The estimate comes
 
 ### Source access
 
-- **Assisted** (the default) or **Automated**. Automated needs the acknowledgment shown beside it.
-- The source-access notice and its checkbox.
+- The source-access notice and its checkbox. The notice includes UpCodes' own position on automated
+  access.
 - **Show the account window while CodePull is pulling**.
 - **Capture the adopting-agency table and print it in documents, when a section has one.** Off by
   default: the table is kept with the pull but not printed.
@@ -379,8 +422,8 @@ limits.
 
 - **Export diagnostics** saves a zip with the app version, your settings, the state of the queue and
   the activity log. It holds no code text, no passwords and no API key.
-- **Wipe all data** deletes every pull, document and plan, the activity log, your saved API key and
-  the browser sessions of all accounts, then restarts. Files you exported elsewhere are not touched.
+- **Wipe all data** deletes every pull, document and plan, the activity log, your saved API key, saved
+  site passwords and the browser sessions of all accounts, then restarts. Files you exported elsewhere are not touched.
 
 ## Where your data is
 
@@ -391,6 +434,7 @@ Everything is on your computer, in the app's data folder. On Windows that is `%A
 | Plans, the queue, the library index, the activity log | `app.db` |
 | Documents and the saved section trees | `artifacts\` |
 | Anthropic API key, encrypted | `anthropic-key.bin` |
+| Saved site passwords, encrypted by the operating system, one file per account | `site-passwords\` |
 | Your site sign-in for each account | `Partitions\acct-…` |
 
 The database and documents are ordinary files, protected by your Windows account and nothing more.
@@ -402,12 +446,13 @@ Anthropic when you use Claude. Nothing else.
 ### If you used version 0.1
 
 This version opens the same data folder, so your accounts, plans, queue and library are there when it
-starts. The first start copies the database to `app.db.bak-3` beside it, then updates it. Three
-things are different afterwards:
+starts. The first start copies the database to `app.db.bak-3` beside it, then updates it. Three things
+to know afterwards:
 
-- **Access is Assisted.** Nothing opens a page by itself until you choose otherwise in Settings.
-- **Pulls that were waiting are still waiting**, each on the account it had. A queue you had paused
-  stays paused.
+- **You are asked to accept the source-access notice again.** It now says that the app opens pages
+  by itself, and what UpCodes says about that. Nothing touches the site until you accept it.
+- **Pulls that were waiting are still waiting**, each on the account it had. Once you accept the
+  notice they run by themselves, unless you had paused the queue: a paused queue stays paused.
 - **Requests you made to Claude in 0.1 are closed and no longer listed.** The plans they drafted are
   kept, and their tokens still count in the month's total. A question 0.1 was waiting on cannot be
   answered here. Ask again from **New request**.
@@ -449,10 +494,11 @@ with invented text, and against a recorded Claude.
 | `npm run smoke` | The app starts, the screens mount, the database and key storage work |
 | `npm run test:golden` | Documents made from the sample match the reference layout |
 | `npm run test:browser` | The page reader: headings, lists, tables, amendments, gaps, selection, session and stop detection, navigation rules, two accounts kept apart |
-| `npm run test:automation` | Pulls through the queue: finding pages, pacing, chapter reuse, every stop, assisted capture, crash recovery |
-| `npm run test:batch` | Twenty sections on one account, paused, switched to assisted mode and closed twice mid-run |
-| `npm run test:workflow` | The whole product with a recorded Claude: request, question, project plan, approval, cross-references, bundle |
-| `npm run test:review` | The screens |
+| `npm run test:automation` | Pulls through the queue: finding pages, pacing, chapter reuse, every stop, signing in again with a saved password (and stopping on a refused password, a verification code or a repeat sign-out), capture by hand, crash recovery |
+| `npm run test:batch` | Twenty sections on one account, paused, the notice withdrawn and closed twice mid-run, and a combined PDF of all twenty |
+| `npm run test:visual` | The screenshot fallback with a recorded Claude: numbered marks, refused links, a linked chapter, a wrong start refused by the reader, the pull saved for review |
+| `npm run test:workflow` | The whole product with a recorded Claude: request, question, project plan, approval, cross-references, bundle and its combined PDF |
+| `npm run test:review` | The screens, including saving and forgetting a password and the screenshot-fallback switch |
 
 Every rule in [What it never does](#what-it-never-does) has a test named for it. Search `test/` for
 `rule_R`.
@@ -472,15 +518,15 @@ systems.
 
 | Folder | What is in it |
 |---|---|
-| `src/main` | Start-up, the operations the screens can call, the library, logging |
+| `src/main` | Start-up, the operations the screens can call, the library and bundles, saved site passwords, logging |
 | `src/ui` | The screens. They have no network access and no file access |
 | `src/browser` | Account windows, navigation rules, pacing |
 | `src/sites` | The contract a code site must meet, and the UpCodes module |
-| `src/extract` | The page reader and the builder that turns lines into a section tree |
-| `src/document` | The section tree, PDF and Word rendering, verification |
+| `src/extract` | The page reader, the builder that turns lines into a section tree, and the screenshot marks |
+| `src/document` | The section tree, PDF and Word rendering, verification, the combined bundle PDF |
 | `src/pull` | The pull procedure: find the page, read, verify, stage |
 | `src/queue` | The scheduler |
-| `src/agent` | The Claude tool loop: prompts, tools, limits, safety checks |
+| `src/agent` | The Claude tool loop: prompts, tools, limits, safety checks, and the screenshot fallback's navigator |
 | `src/db` | The database and its migrations |
 | `assets` | The system prompt, site notes, model preferences, price list |
 | `test` | Unit tests, app checks, the synthetic site |
@@ -502,10 +548,8 @@ Each of these is optional or later work in the plan this app was built from.
 
 | Not built | What happens instead |
 |---|---|
-| Saved site passwords and autofill | You sign in by hand. The session lasts as long as the site keeps it |
-| A screenshot-driven fallback for pages the reader cannot handle | The pull stops as "Page not recognised", and you can capture by hand |
 | A screenshot of the source beside each pull | Compare with the page yourself. The source address is one click away |
-| One combined PDF for a whole bundle | One document per section, plus the index |
-| Automatic updates and a signed installer | Build the installer yourself. Windows will warn that it is unsigned |
+| Automatic updates | Build or download a new version yourself. An update check would contact GitHub, which the app does not do today |
+| A signed installer | Windows SmartScreen warns the first time. Signing needs a code-signing certificate bought in your name or your company's |
 | Encryption of the library | Files are protected by your operating-system account |
 | A second code site | The contract is in place. See [Adding a code site](docs/adding-a-site.md) |
