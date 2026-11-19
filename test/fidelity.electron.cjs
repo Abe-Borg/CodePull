@@ -1,0 +1,1231 @@
+// What the page prints is what the documents print. Each check reads an invented fixture page
+// through the real driver and site module, writes the verified PDF and Word documents, and reads
+// both back: the PDF with pdf.js (fonts, sizes and positions), the Word file as its XML.
+// Run after compiling: node test/run-electron.cjs test/fidelity.electron.cjs
+const { app, session } = require('electron');
+const assert = require('node:assert/strict');
+const path = require('node:path');
+const fs = require('node:fs');
+const os = require('node:os');
+const crypto = require('node:crypto');
+const JSZip = require('jszip');
+const { DOMParser } = require('@xmldom/xmldom');
+const { ElectronViewDriver, pacedDriver } = require('../dist/browser/driver.js');
+const { Pacing } = require('../dist/browser/pacing.js');
+const { getSiteAdapter } = require('../dist/sites/registry.js');
+const { writeVerifiedArtifacts, treeToHtml, printPage } = require('../dist/document');
+const { Store } = require('../dist/db/store');
+const { Library } = require('../dist/main/library');
+const { reservedChapter } = require('../dist/pull/pull-service');
+const site = require('./fixtures/site.cjs');
+
+const work = fs.mkdtempSync(path.join(os.tmpdir(), 'codepull-fidelity-'));
+app.setPath('userData', path.join(work, 'profile'));
+app.disableHardwareAcceleration();
+app.on('window-all-closed', () => {});
+
+const adapter = getSiteAdapter('upcodes');
+const M = { jurisdiction: 'nevada', codeId: 'example-mechanical-code-2024', edition: '2024' };
+const checks = [];
+/** A named check. The name says what it proves. */
+const check = (name, fn) => checks.push({ name, fn });
+
+// ───────── Reading the documents back ─────────
+
+let pdfjs;
+/** Every text item of a PDF with its font, size and position (y from the top of the page). */
+async function readPdf(source) {
+  pdfjs ??= await import('pdfjs-dist/legacy/build/pdf.mjs');
+  const task = pdfjs.getDocument({
+    data: new Uint8Array(Buffer.isBuffer(source) ? source : fs.readFileSync(source)),
+    verbosity: 0,
+    fontExtraProperties: true,
+  });
+  const doc = await task.promise;
+  const pages = [];
+  try {
+    for (let n = 1; n <= doc.numPages; n++) {
+      const page = await doc.getPage(n);
+      const viewport = page.getViewport({ scale: 1 });
+      const ops = await page.getOperatorList();
+      const content = await page.getTextContent();
+      const items = content.items
+        .filter((item) => 'str' in item && item.str)
+        .map((item) => {
+          let font = '';
+          try {
+            font = page.commonObjs.get(item.fontName).name ?? '';
+          } catch {
+            // A font pdf.js could not describe.
+          }
+          return {
+            s: item.str,
+            x: item.transform[4],
+            w: item.width,
+            y: viewport.height - item.transform[5],
+            size: Math.hypot(item.transform[0], item.transform[1]),
+            font,
+            italic: /Italic|Oblique/.test(font),
+            bold: /Bold/.test(font),
+          };
+        });
+      // Each picture's printed size: the transform in force when it is painted, in points.
+      const pictures = [];
+      let matrix = [1, 0, 0, 1, 0, 0];
+      const saved = [];
+      ops.fnArray.forEach((fn, i) => {
+        if (fn === pdfjs.OPS.save) saved.push(matrix);
+        else if (fn === pdfjs.OPS.restore) matrix = saved.pop() ?? [1, 0, 0, 1, 0, 0];
+        else if (fn === pdfjs.OPS.transform) {
+          const [a, b, c, d, e, f] = ops.argsArray[i];
+          const [A, B, C, D, E, F] = matrix;
+          matrix = [
+            a * A + b * C,
+            a * B + b * D,
+            c * A + d * C,
+            c * B + d * D,
+            e * A + f * C + E,
+            e * B + f * D + F,
+          ];
+        } else if (fn === pdfjs.OPS.paintImageXObject || fn === pdfjs.OPS.paintInlineImageXObject)
+          pictures.push({
+            width: Math.hypot(matrix[0], matrix[1]),
+            height: Math.hypot(matrix[2], matrix[3]),
+          });
+      });
+      pages.push({
+        width: viewport.width,
+        height: viewport.height,
+        items,
+        images: pictures.length,
+        pictures,
+      });
+    }
+  } finally {
+    await task.destroy();
+  }
+  return pages;
+}
+/** The page's body text items, without the page number in the bottom margin. */
+const body = (page) => page.items.filter((i) => i.y < page.height - 61 && i.s.trim());
+/** The page's body lines, top to bottom; the items of one line in reading order. */
+function pageLines(page) {
+  const rows = [];
+  for (const item of body(page)) {
+    const row = rows.find((r) => Math.abs(r.y - item.y) < 3);
+    if (row) row.items.push(item);
+    else rows.push({ y: item.y, items: [item] });
+  }
+  return rows
+    .sort((a, b) => a.y - b.y)
+    .map((r) =>
+      r.items
+        .sort((a, b) => a.x - b.x)
+        // Items set apart on the line, such as a list marker and its text, read with a space.
+        .map((i, n, all) => (n && i.x > all[n - 1].x + all[n - 1].w + 1.5 ? ' ' : '') + i.s)
+        .join('')
+        .replace(/\s+/g, ' ')
+        .trim(),
+    );
+}
+const allText = (pages) => pages.flatMap((p) => p.items.map((i) => i.s)).join('');
+/**
+ * Runs of consecutive items that satisfy `test`, joined into their text. A run that wraps onto
+ * the next line is joined with a space, as it reads.
+ */
+function runsWhere(items, test) {
+  const runs = [];
+  let open = false,
+    previous;
+  for (const item of items) {
+    if (test(item)) {
+      const wrapped = previous && Math.abs(item.y - previous.y) > previous.size * 0.8;
+      if (open) runs[runs.length - 1] += (wrapped && !/\s$/.test(previous.s) ? ' ' : '') + item.s;
+      else runs.push(item.s);
+      open = true;
+    } else if (item.s.trim()) open = false;
+    previous = item;
+  }
+  return runs.map((r) => r.trim()).filter(Boolean);
+}
+
+const W = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
+/** Word paragraphs as runs with their formatting, in document order. */
+async function readDocx(file) {
+  const zip = await JSZip.loadAsync(fs.readFileSync(file));
+  const xml = await zip.file('word/document.xml').async('string');
+  const doc = new DOMParser().parseFromString(xml, 'application/xml');
+  const on = (props, name) => {
+    const el = props && props.getElementsByTagNameNS(W, name)[0];
+    return !!el && el.getAttributeNS(W, 'val') !== 'false' && el.getAttributeNS(W, 'val') !== '0';
+  };
+  const paragraphs = Array.from(doc.getElementsByTagNameNS(W, 'p')).map((p) =>
+    Array.from(p.getElementsByTagNameNS(W, 'r')).map((r) => {
+      const props = r.getElementsByTagNameNS(W, 'rPr')[0];
+      const align = props?.getElementsByTagNameNS(W, 'vertAlign')[0]?.getAttributeNS(W, 'val');
+      return {
+        text: Array.from(r.getElementsByTagNameNS(W, 't'))
+          .map((t) => t.textContent)
+          .join(''),
+        i: on(props, 'i'),
+        b: on(props, 'b'),
+        sup: align === 'superscript',
+        sub: align === 'subscript',
+      };
+    }),
+  );
+  return { zip, xml, paragraphs, runs: paragraphs.flat() };
+}
+
+// ───────── Pulling a fixture section ─────────
+
+let ctx;
+async function pull(chapter, section, extra = {}, context = ctx) {
+  const chapterUrl = site.origin + chapter;
+  const opened = await adapter.openSection(
+    context,
+    { url: chapterUrl + '#' + section, chapterUrl, confidence: 'exact_pattern' },
+    { reuseLoadedChapter: true, wholeChapter: extra.scope?.kind === 'chapter' },
+  );
+  const target = {
+    ...M,
+    section,
+    scope: { kind: 'section' },
+    textBasis: 'jurisdiction_adopted',
+    ...extra,
+  };
+  const capture = await adapter.extractSection(context, opened, target);
+  const result = await writeVerifiedArtifacts({
+    ...capture,
+    review: capture.review && {
+      flagged: capture.review.flagged,
+      kept: Object.keys(capture.review.crops).length,
+    },
+    identity: target,
+    accountLabel: 'Fixture account',
+    appVersion: 'test',
+    outputDir: path.join(work, 'out', section.replace(/\W+/g, '_') + '-' + Date.now()),
+  });
+  return {
+    capture,
+    tree: capture.tree,
+    result,
+    pdf: await readPdf(result.pdfPath),
+    docx: await readDocx(result.docxPath),
+  };
+}
+const textOf = (block) => block.text ?? '';
+const spanTexts = (block, mark) =>
+  block.spans.filter((s) => s.marks.includes(mark)).map((s) => block.text.slice(s.start, s.end));
+const blockWith = (tree, words) =>
+  tree.blocks.find((b) => 'text' in b && textOf(b).includes(words)) ??
+  assert.fail('No block contains “' + words + '”.');
+
+// ───────── 1. The formatting checklist ─────────
+
+check(
+  'formatting: a defined term stays one italic run over the whole phrase and its plural',
+  async () => {
+    const { tree, pdf, docx } = await pull(site.mech2, '201.1');
+    const p = blockWith(tree, 'public way');
+    assert.deepEqual(spanTexts(p, 'i'), ['public way', 'public ways', 'sample landing']);
+    // The definition link is its own run and does not split the italic phrase.
+    assert.deepEqual(spanTexts(p, 'xref_section'), ['public way']);
+    assert.deepEqual(
+      runsWhere(body(pdf[0]), (i) => i.italic),
+      ['public way', 'public ways', 'sample landing'],
+    );
+    assert.deepEqual(
+      docx.runs.filter((r) => r.i).map((r) => r.text),
+      ['public way', 'public ways', 'sample landing'],
+      'one italic Word run per phrase',
+    );
+  },
+);
+
+check(
+  'formatting: a mixed fraction keeps its superscript and subscript; a printed ½ stays ½',
+  async () => {
+    const { tree, pdf, docx } = await pull(site.mech2, '201.2');
+    const p = blockWith(tree, 'sample units');
+    assert.match(p.text, /gap of 11\/2 sample units, or ½ unit/, 'the characters stay as printed');
+    assert.match(p.text, /and 33\/4 units/);
+    assert.deepEqual(spanTexts(p, 'sup'), ['1', '3']);
+    assert.deepEqual(spanTexts(p, 'sub'), ['2', '4']);
+    const items = body(pdf[0]);
+    const baseline = items.find((i) => i.s.includes('Keep a gap'));
+    for (const [digit, kind] of [
+      ['1', 'sup'],
+      ['3', 'sup'],
+      ['2', 'sub'],
+      ['4', 'sub'],
+    ]) {
+      const item = items.find(
+        (i) => i.s === digit && Math.abs(i.y - baseline.y) > 1 && Math.abs(i.y - baseline.y) < 8,
+      );
+      assert.ok(item, 'the ' + kind + ' ' + digit + ' is set off the baseline in the PDF');
+      assert.ok(item.size < baseline.size, 'and smaller');
+      assert.equal(kind === 'sup' ? item.y < baseline.y : item.y > baseline.y, true, kind + ' ' + digit);
+    }
+    assert.ok(allText(pdf).includes('½'));
+    const runs = docx.runs;
+    assert.deepEqual(
+      runs
+        .filter((r) => r.sup && /^\d$/.test(r.text))
+        .map((r) => r.text)
+        .slice(0, 2),
+      ['1', '3'],
+    );
+    assert.deepEqual(
+      runs.filter((r) => r.sub).map((r) => r.text),
+      ['2', '4'],
+    );
+    assert.ok(runs.some((r) => r.text.includes('½')));
+  },
+);
+
+check(
+  'formatting: m², m³, ft³ and cm² keep their superscripts, as markup or as characters, in text and tables',
+  async () => {
+    const { tree, pdf, docx } = await pull(site.mech2, '201.2');
+    const p = blockWith(tree, 'Rooms of');
+    assert.equal(p.text, 'Rooms of 2 m2 and 4 m³ hold ducts of 6 ft3 and grilles of 8 cm².');
+    assert.deepEqual(spanTexts(p, 'sup'), ['2', '3']);
+    const table = tree.blocks.find((b) => b.type === 'table');
+    const cell = (row, col) => row[col];
+    const head = cell(table.header[0], 1);
+    assert.equal(head.text, 'Area (m2)');
+    assert.deepEqual(
+      head.spans.filter((s) => s.marks.includes('sup')).map((s) => head.text.slice(s.start, s.end)),
+      ['2'],
+      'a superscript inside a header cell is kept',
+    );
+    const ft = cell(table.rows[1], 1);
+    assert.equal(ft.text, '9 ft3');
+    assert.deepEqual(
+      ft.spans.filter((s) => s.marks.includes('sup')).map((s) => ft.text.slice(s.start, s.end)),
+      ['3'],
+    );
+    assert.equal(cell(table.rows[0], 1).text, '12 m²');
+    const text = allText(pdf);
+    for (const unit of ['m³', 'cm²', '12 m²'])
+      assert.ok(text.includes(unit), unit + ' prints as printed');
+    const items = body(pdf[0]);
+    const rooms = items.find((i) => i.s.includes('Rooms of'));
+    const raised = items.filter((i) => /^[23]$/.test(i.s) && rooms.y - i.y > 1 && rooms.y - i.y < 8);
+    assert.equal(raised.length, 2, 'both marked-up exponents are raised in the PDF');
+    const supText = docx.runs.filter((r) => r.sup).map((r) => r.text);
+    assert.ok(supText.filter((t) => t === '2').length >= 2, 'm2 in text and in the header cell');
+    assert.ok(supText.filter((t) => t === '3').length >= 2, 'ft3 in text and in the table');
+    assert.ok(docx.runs.some((r) => r.text.includes('m³')));
+  },
+);
+
+check(
+  'formatting: ® and ™ print as the page shows them, small and raised, upright inside italics',
+  async () => {
+    const { tree, pdf, docx } = await pull(site.mech2, '201.3');
+    const p = blockWith(tree, 'Sample Standard');
+    assert.deepEqual(spanTexts(p, 'sup'), ['®', '™', '®']);
+    const amended = p.spans.find((s) => s.marks.includes('sup') && s.start > p.text.indexOf('Amended'));
+    assert.ok(!amended.marks.includes('i'), 'the page sets the amended ® upright');
+    const items = body(pdf[0]);
+    const marks = items.filter((i) => i.s === '®' || i.s === '™');
+    assert.equal(marks.length, 3);
+    for (const m of marks) {
+      // The word the mark follows, set on the line's baseline.
+      const before = items[items.indexOf(m) - 1];
+      assert.ok(m.size < before.size, m.s + ' is smaller than the text');
+      assert.ok(m.y < before.y - 1, m.s + ' is raised above the baseline');
+    }
+    assert.equal(marks[2].italic, false, 'the amended ® is upright in the PDF');
+    assert.equal(
+      runsWhere(items, (i) => i.italic).some((r) => r.includes('Amended devices bear the Sample Mark')),
+      true,
+    );
+    const wordMarks = docx.runs.filter((r) => /[®™]/.test(r.text));
+    assert.deepEqual(
+      wordMarks.map((r) => [r.text, r.sup, r.i]),
+      [
+        ['®', true, false],
+        ['™', true, false],
+        ['®', true, false],
+      ],
+    );
+  },
+);
+
+check(
+  'formatting: italic amendments, agency tags, italic titles and amended markers print as on the page',
+  async () => {
+    const { tree, pdf, docx } = await pull(site.mech2, '201.4');
+    const p = blockWith(tree, 'Amended sample text');
+    // Both agency tags are recorded; only the italic run is amendment text.
+    assert.deepEqual(spanTexts(p, 'amend_tag'), ['[SFM]', '[BSC]']);
+    assert.deepEqual(spanTexts(p, 'i'), ['[SFM] Amended sample text is printed in italics.']);
+    assert.deepEqual(spanTexts(p, 'amend'), ['[SFM] Amended sample text is printed in italics.']);
+    const heading = tree.blocks.find((b) => b.type === 'heading' && b.marker === '(A)');
+    assert.deepEqual(heading.markerMarks, ['i', 'b'], 'the amended heading marker is italic');
+    const titled = tree.blocks.filter((b) => b.type === 'paragraph' && b.variant === 'titled');
+    assert.deepEqual(
+      titled.map((b) => [b.marker, b.title, b.titleTerminator, !!b.titleTerminatorItalic]),
+      [
+        ['(a)', 'General', '.', true],
+        ['(b)', 'Feeder Samples', '.', false],
+      ],
+    );
+    const items = tree.blocks.filter((b) => b.type === 'list_item');
+    assert.deepEqual(
+      items.map((b) => [b.marker, b.markerMarks]),
+      [
+        ['(1)', ['i']],
+        ['(2)', ['i']],
+        ['3.', ['i']],
+      ],
+      'CSS-counter markers and a printed number keep the italics of the amended items',
+    );
+    const all = pdf.flatMap(body);
+    const pdfItalic = runsWhere(all, (i) => i.italic);
+    assert.ok(pdfItalic.includes('[SFM] Amended sample text is printed in italics.'));
+    assert.ok(!pdfItalic.some((r) => r.includes('[BSC]')), 'the tag after it is upright');
+    assert.ok(all.find((i) => i.s.startsWith('(A)'))?.italic, '(A) prints italic');
+    assert.ok(pdfItalic.includes('General.'), 'the period sits inside the italic title');
+    assert.ok(pdfItalic.includes('Feeder Samples'));
+    assert.ok(!pdfItalic.some((r) => r.startsWith('Feeder Samples.')));
+    for (const marker of ['(1)', '(2)', '3.'])
+      assert.ok(all.find((i) => i.s.trim() === marker)?.italic, marker + ' prints italic');
+    const word = docx.runs;
+    assert.ok(word.find((r) => r.text === '(A)').i);
+    assert.ok(word.find((r) => r.text === 'General.').i);
+    assert.ok(word.find((r) => r.text === 'Feeder Samples').i);
+    assert.ok(!word.find((r) => r.text.startsWith('. ')).i);
+    for (const marker of ['(1)', '(2)', '3.']) assert.ok(word.find((r) => r.text === marker).i, marker);
+  },
+);
+
+check('formatting: nested list markers drawn by CSS counters print exactly as rendered', async () => {
+  const { tree, pdf, docx } = await pull(site.mech2, '201.5');
+  const items = tree.blocks.filter((b) => b.type === 'list_item');
+  assert.deepEqual(
+    items.map((b) => [b.marker, b.text, b.level]),
+    [
+      ['(1)', 'First sample condition', 1],
+      ['a.', 'Lettered sample one', 2],
+      ['b.', 'Lettered sample two', 2],
+      ['(i)', 'Deep sample one', 3],
+      ['(ii)', 'Deep sample two', 3],
+      ['(2)', 'Second sample condition', 1],
+    ],
+  );
+  const all = pdf.flatMap(body);
+  const x = (marker) => all.find((i) => i.s.trim() === marker)?.x ?? assert.fail(marker + ' in PDF');
+  assert.ok(x('(1)') < x('a.') && x('a.') < x('(i)'), 'each level is set further in');
+  assert.equal(Math.round(x('(1)')), Math.round(x('(2)')));
+  const markers = docx.paragraphs
+    .filter((p) => p.some((r) => r.text.includes('sample')))
+    .map((p) => p[0].text);
+  for (const m of ['(1)', 'a.', 'b.', '(i)', '(ii)', '(2)']) assert.ok(markers.includes(m), m);
+});
+
+// ───────── 2. Keep-with-next pagination ─────────
+
+const longMeta = () => ({
+  headerLine: 'Example Mechanical Code 2024 · Chapter 4 Long Samples',
+  codeTitle: 'Example Mechanical Code 2024',
+  jurisdiction: M.jurisdiction,
+  codeId: M.codeId,
+  edition: M.edition,
+  chapterLabel: 'Chapter 4 Long Samples',
+  targetCanonical: '401.1',
+  scope: { kind: 'section' },
+  sourceUrl: site.origin + site.mech4 + '#401.1',
+  pulledAt: new Date().toISOString(),
+  extractorVersion: 'test',
+  heuristicsUsed: [],
+});
+let serial = 0;
+const id = (prefix) => prefix + ++serial;
+const heading401 = () => ({
+  id: id('h'),
+  depth: 0,
+  type: 'heading',
+  marker: '401.1',
+  text: 'Long Samples',
+  spans: [],
+});
+const para = (text) => ({ id: id('p'), depth: 0, type: 'paragraph', variant: 'body', text, spans: [] });
+const item = (marker, text, level = 1) => ({
+  id: id('l'),
+  depth: 1,
+  type: 'list_item',
+  level,
+  marker,
+  text,
+  spans: [],
+});
+const sampleTable = (rows) => ({
+  id: id('t'),
+  depth: 0,
+  type: 'table',
+  caption: 'Table 401.2 Sample Clearances',
+  header: [[{ text: 'Sample item' }, { text: 'Sample clearance' }]],
+  rows: Array.from({ length: rows }, (_, i) => [
+    { text: 'Sample row ' + (i + 1) },
+    { text: (i + 1) * 3 + ' units' },
+  ]),
+});
+/**
+ * Print the same tail after 18 to 32 filler lines, so that at some offset its first line falls
+ * at the foot of page 1. Returns each document's body lines, page by page.
+ */
+async function sweep(tail) {
+  const dir = fs.mkdtempSync(path.join(work, 'sweep-'));
+  const runs = [];
+  for (let k = 18; k <= 32; k++) {
+    const tree = {
+      schemaVersion: 1,
+      meta: longMeta(),
+      blocks: [
+        heading401(),
+        ...Array.from({ length: k }, (_, i) => para('Filler sample line number ' + (i + 1) + '.')),
+        ...tail(),
+      ],
+    };
+    const pages = await readPdf(await printPage(treeToHtml(tree), dir));
+    runs.push({ k, pages: pages.map(pageLines) });
+  }
+  return runs;
+}
+/** The last body line of every page that has a page after it. */
+const pageEnds = (runs) =>
+  runs.flatMap(({ k, pages }) => pages.slice(0, -1).map((lines) => ({ k, last: lines.at(-1) })));
+
+check(
+  'pagination: an "Exceptions:" line never ends a page alone; it moves with the exceptions',
+  async () => {
+    const runs = await sweep(() => [
+      { id: id('x'), depth: 1, type: 'note', kind: 'exception', text: 'Exceptions:', spans: [] },
+      item('1.', 'The first sample exception applies to placeholder rooms only.'),
+      item('2.', 'The second sample exception applies to placeholder closets.'),
+    ]);
+    for (const { k, last } of pageEnds(runs)) assert.notEqual(last, 'Exceptions:', 'offset ' + k);
+    assert.ok(
+      runs.some((r) => r.pages[1]?.[0] === 'Exceptions:'),
+      'at one offset the label reached the foot of the page and moved to the next with its items',
+    );
+  },
+);
+
+check(
+  'pagination: a list number never ends a page apart from its text, nor a lead-in apart from its items',
+  async () => {
+    const long = 'Long sample condition that wraps across several lines of the document body. ';
+    const runs = await sweep(() => [
+      item('(1)', 'Short sample condition.'),
+      item('(2)', long.repeat(4).trim()),
+      item('(3)', 'Lead-in sample condition with lettered items below:'),
+      item('a.', 'Lettered sample item one.', 2),
+      item('b.', 'Lettered sample item two.', 2),
+    ]);
+    for (const { k, last } of pageEnds(runs)) {
+      assert.ok(!/^(?:\(\d\)|[ab]\.)$/.test(last), 'offset ' + k + ': a marker alone ends the page');
+      assert.ok(!/^\(3\) Lead-in/.test(last), 'offset ' + k + ': the lead-in ends the page alone');
+    }
+    assert.ok(runs.some((r) => /^\([123]\) /.test(r.pages[1]?.[0] ?? '')));
+  },
+);
+
+check(
+  'pagination: a table caption and its header row never end a page without the first data row',
+  async () => {
+    const runs = await sweep(() => [sampleTable(10)]);
+    for (const { k, last } of pageEnds(runs)) {
+      assert.notEqual(last, 'Table 401.2 Sample Clearances', 'offset ' + k + ': the caption is alone');
+      assert.notEqual(last.replace(/ /g, ''), 'SampleitemSampleclearance', 'offset ' + k);
+    }
+    assert.ok(runs.some((r) => r.pages[1]?.[0] === 'Table 401.2 Sample Clearances'));
+  },
+);
+
+check(
+  'pagination: a table that spans pages repeats its header rows, and both documents still verify',
+  async () => {
+    const table = sampleTable(70);
+    const tree = { schemaVersion: 1, meta: longMeta(), blocks: [heading401(), table] };
+    const rawLines = [
+      '401.1 Long Samples',
+      table.caption,
+      'Sample item Sample clearance',
+      ...table.rows.map((r) => r.map((c) => c.text).join(' ')),
+    ];
+    const result = await writeVerifiedArtifacts({
+      tree,
+      rawLines,
+      accountLabel: 'Fixture account',
+      appVersion: 'test',
+      boundaryConfirmed: true,
+      outputDir: path.join(work, 'out', 'repeat-' + Date.now()),
+    });
+    assert.equal(result.report.checks.V2.ok, true);
+    assert.equal(result.report.checks.V3.ok, true);
+    const pages = (await readPdf(result.pdfPath)).map(pageLines);
+    assert.ok(pages.length >= 2, 'the table spans pages');
+    for (const lines of pages.slice(1))
+      assert.equal(lines[0].replace(/ /g, ''), 'SampleitemSampleclearance', 'header row on each page');
+    const docx = await readDocx(result.docxPath);
+    assert.match(docx.xml, /<w:tblHeader(?: w:val="(?:true|1)")?\/>/, 'Word repeats the header row');
+  },
+);
+
+// ───────── 7. Tables: whole, readable, never clipped ─────────
+
+/** Word table rows as cells: text, and whether the cell continues a merge from the row above. */
+function wordRows(xml, words) {
+  const doc = new DOMParser().parseFromString(xml, 'application/xml');
+  const table = Array.from(doc.getElementsByTagNameNS(W, 'tbl')).find((t) =>
+    t.textContent.includes(words),
+  );
+  return Array.from(table.getElementsByTagNameNS(W, 'tr')).map((tr) =>
+    Array.from(tr.getElementsByTagNameNS(W, 'tc')).map((tc) => {
+      const merge = tc.getElementsByTagNameNS(W, 'vMerge')[0];
+      const span = tc.getElementsByTagNameNS(W, 'gridSpan')[0];
+      return {
+        text: Array.from(tc.getElementsByTagNameNS(W, 't'))
+          .map((t) => t.textContent)
+          .join(''),
+        merge: merge ? merge.getAttributeNS(W, 'val') || 'continue' : undefined,
+        span: span ? Number(span.getAttributeNS(W, 'val')) : 1,
+      };
+    }),
+  );
+}
+
+check('tables: row and column spans survive into both documents', async () => {
+  const { tree, pdf, docx, result } = await pull(site.mech2, '201.7');
+  assert.equal(result.report.checks.V2.ok && result.report.checks.V3.ok, true);
+  const table = tree.blocks.find((b) => b.type === 'table');
+  assert.deepEqual(
+    table.header.map((r) => r.map((c) => [c.text, c.colspan, c.rowspan])),
+    [
+      [
+        ['Sample duct', 1, 2],
+        ['Sample size (in.)', 2, 1],
+      ],
+      [
+        ['Width', 1, 1],
+        ['Depth', 1, 1],
+      ],
+    ],
+  );
+  assert.deepEqual(
+    table.rows.map((r) => r.map((c) => [c.text, c.rowspan])),
+    [
+      [
+        ['Supply', 1],
+        ['12', 1],
+        ['8', 1],
+      ],
+      [
+        ['Return', 2],
+        ['14', 1],
+        ['10', 1],
+      ],
+      [
+        ['16', 1],
+        ['11', 1],
+      ],
+    ],
+  );
+  const items = body(pdf[0]);
+  const at = (s) => items.find((i) => i.s.trim() === s) ?? assert.fail(s + ' is not in the PDF');
+  assert.ok(
+    Math.abs(at('Sample duct').y - at('Sample size (in.)').y) < 1,
+    'the tall header cell starts on the first header row',
+  );
+  assert.ok(
+    at('Width').y > at('Sample size (in.)').y,
+    'the wide header cell sits above the row it spans',
+  );
+  assert.ok(
+    at('Sample size (in.)').x < at('Depth').x && Math.abs(at('Sample size (in.)').x - at('Width').x) < 2,
+  );
+  assert.ok(
+    Math.abs(at('16').x - at('14').x) < 1,
+    'under a cell two rows tall, the next row starts in the second column',
+  );
+  assert.ok(Math.abs(at('11').x - at('10').x) < 1);
+  const rows = wordRows(docx.xml, 'Sample duct');
+  assert.deepEqual(
+    rows.map((r) => r.map((c) => [c.text, c.merge ?? '', c.span])),
+    [
+      [
+        ['Sample duct', 'restart', 1],
+        ['Sample size (in.)', '', 2],
+      ],
+      [
+        ['', 'continue', 1],
+        ['Width', '', 1],
+        ['Depth', '', 1],
+      ],
+      [
+        ['Supply', '', 1],
+        ['12', '', 1],
+        ['8', '', 1],
+      ],
+      [
+        ['Return', 'restart', 1],
+        ['14', '', 1],
+        ['10', '', 1],
+      ],
+      [
+        ['', 'continue', 1],
+        ['16', '', 1],
+        ['11', '', 1],
+      ],
+    ],
+  );
+});
+
+const tableCells = (page) => page.items.filter((i) => /^Sample(?:Column|Value)\d+$/.test(i.s.trim()));
+
+check(
+  'tables: a wide table is scaled to the page width from its measured columns, never clipped',
+  async () => {
+    const { tree, pdf, docx, result } = await pull(site.mech2, '201.8');
+    assert.equal(result.report.checks.V2.ok, true, 'every cell is printed, so the PDF text verifies');
+    const table = tree.blocks.find((b) => b.type === 'table');
+    const fit = result.report.layout.tables[table.id];
+    assert.equal(fit.landscape, false, JSON.stringify(fit));
+    assert.ok(fit.scale >= 0.7 && fit.scale < 1, 'scaled, but not below the floor: ' + fit.scale);
+    const page = pdf.find((p) => p.items.some((i) => i.s.includes('SampleColumn01')));
+    assert.equal(page.width, 612, 'a portrait page');
+    const cells = tableCells(page);
+    assert.equal(cells.length, table.header[0].length * (1 + table.rows.length), 'every cell whole');
+    for (const c of cells) {
+      assert.ok(c.x >= 71 && c.x + c.w <= page.width - 72 + 1, c.s + ' lies inside the margins');
+      assert.ok(Math.abs(c.size - 10 * fit.scale) < 0.3, c.s + ' is set at the measured scale');
+    }
+    assert.ok(
+      docx.xml.includes('<w:sz w:val="' + Math.round(20 * fit.scale) + '"/>'),
+      'Word uses the same scale',
+    );
+  },
+);
+
+check(
+  'tables: a table too wide to read at the floor is set on a landscape page in both documents',
+  async () => {
+    const { tree, pdf, docx, result } = await pull(site.mech2, '201.9');
+    assert.equal(result.report.checks.V2.ok, true);
+    const table = tree.blocks.find((b) => b.type === 'table');
+    assert.equal(result.report.layout.tables[table.id].landscape, true);
+    const page = pdf.find((p) => p.items.some((i) => i.s.includes('SampleColumn01')));
+    assert.deepEqual([page.width, page.height], [792, 612], 'a landscape page');
+    const cells = tableCells(page);
+    assert.equal(cells.length, table.header[0].length * (1 + table.rows.length));
+    for (const c of cells)
+      assert.ok(c.x >= 71 && c.x + c.w <= page.width - 72 + 1, c.s + ' inside the margins');
+    assert.equal(pdf[0].width, 612, 'the heading stays on a portrait page');
+    assert.equal(pdf.at(-1).width, 612, 'the text after the table returns to portrait');
+    const landscapeAt = docx.xml.indexOf('w:orient="landscape"');
+    assert.ok(
+      landscapeAt > docx.xml.indexOf('SampleValue048'),
+      'the table closes a landscape section in Word',
+    );
+    assert.ok(docx.xml.lastIndexOf('<w:sectPr') > landscapeAt, 'and a portrait section follows');
+  },
+);
+
+// ───────── 3. Figures, equations and diagrams as images ─────────
+
+const sha256 = (bytes) => crypto.createHash('sha256').update(bytes).digest('hex');
+
+check(
+  'figures: a diagram, a drawing and an equation are kept as the pictures the page drew, at their printed size',
+  async () => {
+    const { capture, tree, pdf, docx, result } = await pull(site.mech2, '201.10');
+    const images = tree.blocks.filter((b) => b.type === 'image');
+    assert.deepEqual(
+      images.map((b) => [b.kind, Math.round(b.width), Math.round(b.height)]),
+      [
+        ['figure', 320, 140],
+        ['equation', images[1].width && Math.round(images[1].width), Math.round(images[1].height)],
+        ['figure', 240, 90],
+      ],
+    );
+    assert.ok(images[1].width > 40 && images[1].height > 30, 'the equation is drawn, not an icon');
+    for (const b of images) {
+      const png = capture.images[b.sha256];
+      assert.ok(png, 'the picture is kept beside the tree');
+      assert.equal(sha256(png), b.sha256, 'and named by its checksum');
+      assert.equal(png.readUInt32BE(16), b.pixelWidth, 'the PNG is the size recorded');
+      const file = path.join(path.dirname(result.pdfPath), 'images', b.sha256 + '.png');
+      assert.equal(sha256(fs.readFileSync(file)), b.sha256, 'written next to the documents');
+    }
+    // Nothing in a picture becomes text: no label is retyped, read or recognised.
+    for (const words of ['Sample supply duct', 'Airflow'])
+      assert.ok(
+        !capture.rawLines.some((l) => l.includes(words)) && !allText(pdf).includes(words),
+        words,
+      );
+    assert.deepEqual(
+      tree.blocks.filter((b) => b.type === 'gap').map((b) => b.reason),
+      ['figure_not_captured'],
+      'the blank picture holds nothing to keep and stays a recorded gap',
+    );
+    assert.match(tree.blocks.find((b) => b.type === 'gap').detail, /could not be kept as an image/);
+    assert.equal(result.report.checks.V2.ok && result.report.checks.V3.ok, true);
+    assert.equal(result.report.stats.images, 3);
+    const printed = pdf.flatMap((p) => p.pictures);
+    assert.equal(printed.length, 3, 'the PDF paints each picture once');
+    for (const [i, b] of images.entries()) {
+      assert.ok(Math.abs(printed[i].width - b.width * 0.75) < 1.5, 'printed at the page size (width) ');
+      assert.ok(
+        Math.abs(printed[i].height - b.height * 0.75) < 1.5,
+        'printed at the page size (height)',
+      );
+    }
+    assert.equal((docx.xml.match(/<w:drawing>/g) ?? []).length, 3, 'Word places each picture once');
+    assert.ok(docx.xml.includes('cx="' + 320 * 9525 + '"'), 'Word sets the figure at its page width');
+    assert.equal(Object.keys(docx.zip.files).filter((n) => n.startsWith('word/media/')).length, 3);
+  },
+);
+
+check(
+  'figures: when the account window draws nothing, every figure stays a recorded gap, as before',
+  async () => {
+    const hidden = { ...ctx, driver: { ...ctx.driver, captureElements: async () => new Map() } };
+    const { capture, tree, result } = await pull(site.mech2, '201.10', {}, hidden);
+    assert.equal(tree.blocks.filter((b) => b.type === 'image').length, 0);
+    assert.equal(capture.images, undefined);
+    assert.deepEqual(
+      tree.blocks.filter((b) => b.type === 'gap').map((b) => b.reason),
+      ['figure_not_captured', 'figure_not_captured', 'figure_not_captured', 'figure_not_captured'],
+    );
+    assert.equal(result.report.checks.V2.ok && result.report.checks.V3.ok, true);
+  },
+);
+
+check(
+  'figures: an image block without its picture fails verification instead of being dropped',
+  async () => {
+    const { capture, tree } = await pull(site.mech2, '201.10');
+    const first = tree.blocks.find((b) => b.type === 'image');
+    const images = { ...capture.images };
+    delete images[first.sha256];
+    await assert.rejects(
+      writeVerifiedArtifacts({
+        ...capture,
+        images,
+        identity: { ...M, section: '201.10' },
+        accountLabel: 'Fixture account',
+        appVersion: 'test',
+        outputDir: path.join(work, 'out', 'missing-' + Date.now()),
+      }),
+      (error) =>
+        error.report?.checks.V7.ok === false &&
+        error.report.checks.V7.details.missingImages[0] === first.id,
+    );
+  },
+);
+
+check(
+  'figures: the library keeps the pictures, lists their checksums in .pull.json and renders them again',
+  async () => {
+    const { capture, tree } = await pull(site.mech2, '201.10');
+    const store = new Store(
+      path.join(work, 'figures.db'),
+      path.join(__dirname, '..', 'src', 'db', 'migrations'),
+    );
+    const library = new Library(store, path.join(work, 'library'), 'test');
+    const target = { ...M, section: '201.10', scope: 'section', textBasis: 'jurisdiction_adopted' };
+    const id = library.commit(await library.stage(capture, target, null, 'Fixture account', false));
+    const shas = tree.blocks.filter((b) => b.type === 'image').map((b) => b.sha256);
+    assert.deepEqual(
+      library.sidecar(id).images.map((i) => i.sha256),
+      shas,
+    );
+    assert.equal(
+      (library.detail(id).html.match(/<img alt="" src="data:image\/png;base64,/g) ?? []).length,
+      3,
+      'the viewer shows them',
+    );
+    await library.rerender(id);
+    assert.equal(library.sidecar(id).images.length, 3, 'rendered again from the saved pictures');
+    assert.match(library.sidecar(id).sha256.pdf, /^[0-9a-f]{64}$/);
+    store.close?.();
+  },
+);
+
+// ───────── 4. Whole chapters and whole codes ─────────
+
+const headings = (tree) => tree.blocks.filter((b) => b.type === 'heading').map((b) => b.marker);
+
+check('harvest: a whole chapter is read as one unit, every section in order, and verifies', async () => {
+  const { tree, result } = await pull(site.mech1, '1', { scope: { kind: 'chapter' } });
+  assert.equal(tree.meta.scope.kind, 'chapter');
+  assert.deepEqual(headings(tree), ['Chapter 1', '101.1', '101.2']);
+  assert.equal(result.report.checks.V2.ok && result.report.checks.V3.ok, true);
+  assert.equal(reservedChapter(tree), false);
+});
+
+check('harvest: an appendix is pulled whole, like a chapter', async () => {
+  const { tree, result } = await pull(site.mechA, 'A', { scope: { kind: 'chapter' } });
+  assert.deepEqual(headings(tree), ['Appendix A', 'A101.1']);
+  assert.match(tree.meta.headerLine, /Appendix A Sample Appendix$/);
+  assert.equal(result.report.checks.V2.ok, true);
+});
+
+check('harvest: a chapter page that prints only "[Reserved]" is recognised as reserved', async () => {
+  const chapterUrl = site.origin + site.mech6;
+  const opened = await adapter.openSection(
+    ctx,
+    { url: chapterUrl, chapterUrl, confidence: 'exact_pattern' },
+    { wholeChapter: true },
+  );
+  const capture = await adapter.extractSection(ctx, opened, {
+    ...M,
+    section: '6',
+    scope: { kind: 'chapter' },
+    textBasis: 'jurisdiction_adopted',
+  });
+  assert.deepEqual(headings(capture.tree), ['Chapter 6']);
+  assert.equal(reservedChapter(capture.tree), true);
+});
+
+check(
+  'pagination: a long chapter verifies, and no page of it ends on a lone label or caption',
+  async () => {
+    const { pdf, result } = await pull(site.mech4, '4', { scope: { kind: 'chapter' } });
+    assert.equal(result.report.checks.V2.ok && result.report.checks.V3.ok, true);
+    assert.ok(pdf.length >= 6, 'a long chapter: ' + pdf.length + ' pages');
+    for (const [i, page] of pdf.slice(0, -1).entries()) {
+      const last = pageLines(page).at(-1);
+      const where = 'page ' + (i + 1) + ' ends with ' + last;
+      assert.notEqual(last, 'Exceptions:', where);
+      assert.ok(!/^Table 401\.\d+ Sample Clearances$/.test(last), where);
+      assert.ok(!/^Where any of the following sample conditions apply:$/.test(last), where);
+      assert.ok(!/with lettered items below:$/.test(last), where);
+      assert.notEqual(last.replace(/ /g, ''), 'SampleitemSampleclearance', where);
+      assert.ok(!/^(?:\d+\.|[ab]\.)$/.test(last), where);
+    }
+  },
+);
+
+// ───────── 5. Reissue pass ─────────
+
+check(
+  'reissue: the same tree renders to the same PDF and Word bytes, with no print time inside',
+  async () => {
+    const { capture } = await pull(site.mech2, '201.2');
+    const render = (name) =>
+      writeVerifiedArtifacts({
+        ...capture,
+        review: undefined,
+        identity: { ...M, section: '201.2' },
+        accountLabel: 'Fixture account',
+        appVersion: 'test',
+        outputDir: path.join(work, 'out', name + '-' + Date.now()),
+      });
+    const a = await render('same-a');
+    await new Promise((resolve) => setTimeout(resolve, 1100));
+    const b = await render('same-b');
+    for (const kind of ['pdfPath', 'docxPath'])
+      assert.equal(sha256(fs.readFileSync(a[kind])), sha256(fs.readFileSync(b[kind])), kind);
+    assert.ok(!/\/(?:CreationDate|ModDate)/.test(fs.readFileSync(a.pdfPath).toString('latin1')));
+    const core = await (
+      await JSZip.loadAsync(fs.readFileSync(a.docxPath))
+    )
+      .file('docProps/core.xml')
+      .async('string');
+    assert.ok(!/dcterms:(?:created|modified)/.test(core));
+  },
+);
+
+check(
+  'reissue: one pass rebuilds only the documents that changed, keeps the earlier files and records both checksums',
+  async () => {
+    const { PDFDocument } = require('pdf-lib');
+    const store = new Store(
+      path.join(work, 'reissue.db'),
+      path.join(__dirname, '..', 'src', 'db', 'migrations'),
+    );
+    const library = new Library(store, path.join(work, 'reissue-library'), 'test');
+    const targets = ['201.1', '201.3'].map((section) => ({
+      ...M,
+      section,
+      scope: 'section',
+      textBasis: 'jurisdiction_adopted',
+    }));
+    const ids = [];
+    for (const target of targets) {
+      const { capture } = await pull(site.mech2, target.section);
+      ids.push(library.commit(await library.stage(capture, target, null, 'Fixture account', false)));
+    }
+    // An earlier renderer made the first PDF: the same text, other bytes.
+    const file = library.file(ids[0], 'pdf');
+    const older = Buffer.from(await (await PDFDocument.load(fs.readFileSync(file))).save());
+    fs.writeFileSync(file, older);
+    store.run(
+      'UPDATE artifacts SET sha256=?,bytes=? WHERE pull_id=? AND kind=?',
+      sha256(older),
+      older.length,
+      ids[0],
+      'pdf',
+    );
+    const accountId = store.addAccount('Fixture account');
+    const plan = {
+      id: crypto.randomUUID(),
+      title: 'Reissue sample',
+      mode: 'quick',
+      request: '',
+      status: 'draft',
+      createdAt: new Date().toISOString(),
+      accountId,
+      items: targets.map((t) => ({
+        ...t,
+        id: crypto.randomUUID(),
+        reason: 'Sample',
+        included: true,
+        forceRefresh: false,
+      })),
+      facts: [],
+      questions: [],
+      includeDocx: true,
+    };
+    store.tx(() => store.writeDraft(plan, true));
+    store.approve(plan);
+    const dest = fs.mkdtempSync(path.join(work, 'bundles-'));
+    const delivered = await library.bundle(store.plan(plan.id), dest);
+    const deliveredFiles = fs.readdirSync(path.join(delivered, 'pdf')).filter((f) => f.endsWith('.pdf'));
+    const pass = async (from) => {
+      const row = store.one(
+        'SELECT dir_path,summary_json FROM bundles WHERE plan_id=? ORDER BY created_at DESC LIMIT 1',
+        plan.id,
+      );
+      assert.equal(String(row.dir_path), from);
+      const archive = JSON.parse(String(row.summary_json)).archive;
+      const outcomes = new Map();
+      for (const id of ids)
+        outcomes.set(id, await library.reissue(id, { delivered: library.delivered(archive, id) }));
+      const folder = await library.bundle(store.plan(plan.id), dest, {
+        from: path.basename(from),
+        at: new Date().toISOString(),
+        outcomes,
+      });
+      return { outcomes, folder };
+    };
+    const { outcomes, folder } = await pass(delivered);
+    const first = outcomes.get(ids[0]),
+      second = outcomes.get(ids[1]);
+    assert.equal(first.reissued, true);
+    assert.deepEqual(first.replaced, ['pdf'], 'only the document that changed is rebuilt');
+    assert.equal(first.pdf.delivered, sha256(older));
+    assert.notEqual(first.pdf.current, first.pdf.delivered);
+    assert.equal(first.docx.changed, false);
+    assert.deepEqual([second.reissued, second.replaced], [false, []]);
+    // The earlier file is kept, recorded with both checksums, and survives the orphan sweep.
+    const kept = store.one(
+      "SELECT old_path,old_sha256,new_sha256 FROM reissues WHERE pull_id=? AND kind='pdf'",
+      ids[0],
+    );
+    assert.deepEqual([kept.old_sha256, kept.new_sha256], [sha256(older), first.pdf.current]);
+    await library.sweepOrphans();
+    assert.equal(
+      sha256(fs.readFileSync(path.join(work, 'reissue-library', String(kept.old_path)))),
+      sha256(older),
+    );
+    // The new bundle says what changed; no document says it.
+    const manifest = JSON.parse(fs.readFileSync(path.join(folder, 'manifest.json'), 'utf8'));
+    assert.equal(manifest.reissue.fromBundle, path.basename(delivered));
+    assert.deepEqual([manifest.reissue.reissued, manifest.reissue.unchanged], [1, 1]);
+    const csv = fs.readFileSync(path.join(folder, 'INDEX.csv'), 'utf8');
+    assert.match(csv, /"PDF sha256","Delivered PDF sha256","Reissued"/);
+    assert.ok(csv.includes('"' + first.pdf.current + '","' + sha256(older) + '","yes"'));
+    assert.ok(csv.includes('"' + second.pdf.current + '","' + second.pdf.delivered + '","no"'));
+    assert.match(fs.readFileSync(path.join(folder, 'INDEX.md'), 'utf8'), /This bundle reissues/);
+    for (const name of deliveredFiles) {
+      const now = sha256(fs.readFileSync(path.join(folder, 'pdf', name)));
+      const then = sha256(fs.readFileSync(path.join(delivered, 'pdf', name)));
+      if (name.endsWith('_' + ids[0].slice(0, 6) + '.pdf')) {
+        assert.equal(then, sha256(older), 'the delivered bundle is left as it was');
+        assert.equal(now, first.pdf.current);
+      } else assert.equal(now, then, 'an unchanged document is the delivered file');
+      assert.ok(!/reissue|sha256/i.test(allText(await readPdf(path.join(folder, 'pdf', name)))));
+    }
+    // A second pass finds nothing to rebuild.
+    const again = await pass(folder);
+    assert.deepEqual(
+      [...again.outcomes.values()].map((o) => [o.reissued, o.replaced.length]),
+      [
+        [false, 0],
+        [false, 0],
+      ],
+    );
+    assert.equal(store.all('SELECT id FROM reissues').length, 1);
+  },
+);
+
+// ───────── 8. Review aid: the source beside a flagged block ─────────
+
+check(
+  'review: each flagged block keeps a picture of its source region, in the library and the viewer only',
+  async () => {
+    const { capture, tree, pdf, docx, result } = await pull(site.mech2, '201.11');
+    const alone = tree.blocks.find((b) => b.type === 'heading' && b.marker === '(A)');
+    const gap = tree.blocks.find((b) => b.type === 'gap');
+    assert.equal(gap.reason, 'extraction_unsupported_node');
+    assert.equal(capture.review.flagged, 2);
+    assert.deepEqual(Object.keys(capture.review.crops).sort(), [alone.id, gap.id].sort());
+    for (const png of Object.values(capture.review.crops))
+      assert.equal(png.subarray(1, 4).toString(), 'PNG', 'a picture of the page');
+    assert.deepEqual(result.report.checks.V9, { ok: true, details: { flagged: 2, kept: 2 } });
+    // The documents hold code text only: no picture of the source.
+    assert.equal(
+      pdf.reduce((n, p) => n + p.images, 0),
+      0,
+    );
+    assert.ok(!docx.xml.includes('<w:drawing>'));
+    const store = new Store(
+      path.join(work, 'review.db'),
+      path.join(__dirname, '..', 'src', 'db', 'migrations'),
+    );
+    const library = new Library(store, path.join(work, 'review-library'), 'test');
+    const target = { ...M, section: '201.11', scope: 'section', textBasis: 'jurisdiction_adopted' };
+    const id = library.commit(await library.stage(capture, target, null, 'Fixture account', false));
+    const folder = path.dirname(library.file(id, 'tree_json'));
+    for (const blockId of [alone.id, gap.id])
+      assert.ok(fs.existsSync(path.join(folder, 'review', blockId + '.png')), 'kept beside the tree');
+    const detail = library.detail(id);
+    assert.equal(
+      (detail.html.match(/<div class="review">/g) ?? []).length,
+      2,
+      'beside each flagged block',
+    );
+    assert.match(
+      detail.checks.find((c) => c.id === 'V9').detail,
+      /^2 of 2 flagged blocks have a picture/,
+    );
+    const sidecar = JSON.stringify(library.sidecar(id));
+    assert.ok(!sidecar.includes('iVBORw0KGgo'), '.pull.json carries no picture');
+    const out = fs.mkdtempSync(path.join(work, 'export-'));
+    await library.exportPull(id, 'pdf', out);
+    assert.deepEqual(
+      fs
+        .readdirSync(out)
+        .map((f) => path.extname(f))
+        .sort(),
+      ['.json', '.pdf'],
+      'an export carries the document and its provenance only',
+    );
+  },
+);
+
+check('review: when the window draws nothing, a flagged block simply has no picture', async () => {
+  const hidden = { ...ctx, driver: { ...ctx.driver, captureElements: async () => new Map() } };
+  const { capture, result } = await pull(site.mech2, '201.11', {}, hidden);
+  assert.deepEqual(capture.review, { flagged: 2, crops: {} });
+  assert.deepEqual(result.report.checks.V9, {
+    ok: true,
+    skipped: true,
+    details: { flagged: 2, kept: 0 },
+  });
+});
+
+// ───────── 6. Site chrome inside a section ─────────
+
+check(
+  'chrome: promotion boxes, carousels, badges and related-diagram cards inside a section reach no document',
+  async () => {
+    const { capture, tree, pdf, docx } = await pull(site.mech2, '201.6');
+    const chrome = [
+      'Updated',
+      'Unlock sample diagrams',
+      'plans and pricing',
+      'Sample Fan 3000',
+      'Sample Duct Kit',
+      'New',
+      'Sample Grille Pro',
+      'Sample Filter Max',
+      'Related diagrams',
+      'Sample duct diagram',
+      'Sample fan diagram',
+      'Did you know',
+    ];
+    const texts = tree.blocks.flatMap((b) => ('text' in b ? [b.text] : []));
+    assert.deepEqual(
+      tree.blocks.map((b) => [b.type, b.type === 'heading' ? b.marker + ' ' + b.text : (b.text ?? '')]),
+      [
+        ['heading', '201.6 Sample Ventilation'],
+        ['paragraph', 'Sample rooms shall be ventilated at the placeholder rate.'],
+        ['paragraph', 'Exhaust openings shall face away from sample intakes.'],
+        ['paragraph', 'Sample filters shall be replaced at the placeholder interval.'],
+      ],
+      'only the code text, and no gap for the card pictures',
+    );
+    const pdfText = allText(pdf);
+    const wordText = docx.runs.map((r) => r.text).join('');
+    for (const words of chrome) {
+      const pattern = new RegExp('\\b' + words + '\\b');
+      assert.ok(!capture.rawLines.some((l) => pattern.test(l)), words + ' is not in the source lines');
+      assert.ok(!texts.some((t) => pattern.test(t)), words + ' is not in the tree');
+      assert.ok(!pattern.test(pdfText), words + ' is not in the PDF');
+      assert.ok(!pattern.test(wordText), words + ' is not in the Word document');
+    }
+    assert.equal(
+      pdf.reduce((n, p) => n + p.images, 0),
+      0,
+      'no card picture is printed',
+    );
+  },
+);
+
+// ───────── Running the checks ─────────
+
+app
+  .whenReady()
+  .then(async () => {
+    const driver = new ElectronViewDriver(() => adapter);
+    const kv = new Map();
+    const pacing = new Pacing(
+      { get: (k, f) => (kv.has(k) ? kv.get(k) : f), set: (k, v) => void kv.set(k, v) },
+      () => ({
+        minDelaySec: 6,
+        jitterSec: 0,
+        maxPerHour: 120,
+        maxPerDay: 600,
+        intraChapterDelayMs: 500,
+        activeWorkers: 2,
+      }),
+      { now: () => Date.now(), random: () => 0, sleep: async () => {} },
+    );
+    const fixtureSite = site.createSite();
+    session
+      .fromPartition('persist:acct-fidelity')
+      .protocol.handle('https', (request) => fixtureSite.handle(request));
+    ctx = { driver: pacedDriver(driver, pacing, () => 'Fixture'), accountId: 'fidelity', log: () => {} };
+    let failed = 0;
+    for (const { name, fn } of checks) {
+      try {
+        await fn();
+        console.log('ok  ' + name);
+      } catch (error) {
+        failed++;
+        console.error('FAILED  ' + name + '\n' + (error && error.stack ? error.stack : error));
+      }
+    }
+    assert.ok(
+      !fixtureSite.state.requests.some((p) => /pricing|sign-up|checkout/.test(p)),
+      'no purchase page was requested',
+    );
+    await driver.closeAll();
+    if (failed) throw new Error(failed + ' of ' + checks.length + ' fidelity checks failed.');
+    console.log('Passed ' + checks.length + ' fidelity checks.');
+  })
+  .then(
+    () => app.exit(0),
+    (error) => {
+      console.error(error && error.stack ? error.stack : error);
+      app.exit(1);
+    },
+  );

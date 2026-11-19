@@ -123,6 +123,39 @@ Claude works out the code, the edition and the section, and checks the page's ti
 banner before anything is pulled. If something that matters is unclear, such as which edition, it asks
 one question. Choose an answer and **Send answer**.
 
+### A whole code
+
+Choose **Whole code** on **New request** to pull an entire code, one PDF per chapter and appendix.
+
+1. Pick the **Jurisdiction**, the **Code** and the **Edition (year)** as for a section. There is no
+   section to enter.
+2. Leave **Text basis** at *As adopted by the jurisdiction* unless you want the unamended model code.
+   Model text is accepted only from pages whose banner says the code is adopted without amendments.
+3. Pick the **Source account** and the documents you want, then choose **Read the contents**.
+
+The app reads the code's contents (one page load, or the list it saved in the last week) and opens a
+draft plan. The **Whole code** panel lists every chapter and appendix in the contents' order:
+
+| Shown as | Meaning |
+|---|---|
+| To pull | One job, one PDF |
+| Reserved | The contents print it as reserved. No job, no page load, no document |
+| Cannot place | The contents give it no number to pull it by. It is listed as a gap in the bundle |
+
+The bar at the bottom says how many chapters will be read, one page load each, and about how long that
+takes at your pacing. A whole code is often a few dozen page loads; at 40 an hour that can be most of
+an hour or more, and the bar says when the hourly or daily limit sets the pace. Nothing is pulled
+until you choose **Approve & run**.
+
+Each chapter then runs through the queue like any pull, with the same pacing and stops. A chapter
+whose page turns out to print it as reserved finishes with no document and says so. A chapter that
+cannot be pulled stops with a reason, like any pull. When the jobs are done, **Export bundle**: its
+`INDEX.md` has a **Chapters** table listing every chapter as TEXT, RESERVED or GAP, with its page count
+and the PDF's checksum.
+
+To pull just one chapter or appendix, use **Enter exact section** with **Scope** set to *Chapter* and
+the chapter number (or the appendix letter) as the section.
+
 ### After you choose Start
 
 The request shows what is happening, one line at a time, and how many steps and tokens it has used.
@@ -140,6 +173,15 @@ if the section is already in the library** under **Options** to fetch it fresh.
 
 Opening a pull shows the section as it will print, with its details beside it.
 
+Figures, diagrams and equations appear as the pictures the page drew, at the size the page printed
+them. If a picture could not be captured, a gap mark stands in its place and the pull says why.
+
+For a pull marked **Needs review**, each flagged block (a gap, or a block a check points at, such as a
+heading with no text under it) has a picture of the source page beside it, outlined, captioned *On the
+source page*. Compare the two and you are done in seconds. These pictures are taken when the section
+is read and kept only in your library: they are never printed in a document, exported, bundled or sent
+to Claude. If the account window did not draw the page at that moment, the block has no picture.
+
 **Source details** lists the code, edition and jurisdiction, the page address, when it was pulled and
 with which account, the adoption banner exactly as the page printed it, and the versions of the app
 and of the page reader.
@@ -156,10 +198,10 @@ and of the page reader.
 | Source and capture details | Address, date, account and versions are recorded |
 | Capture assumptions and omissions | Anything the reader assumed or left out is listed |
 | Site controls excluded | No button or menu text got into the section |
-| Source screenshot | Not recorded in this version |
+| Source pictures for review | How many flagged blocks have a picture of the source beside them. Skipped when nothing was flagged |
 
 A pull marked **Needs review** passed its checks but has something for you to look at: a gap where a
-figure was, a control inside a sentence, a marker that had to be worked out, or a start and end
+figure could not be captured, a control inside a sentence, a marker that had to be worked out, or a start and end
 Claude pointed to on a screenshot. Open the reason, compare
 with the page, and choose **Mark as reviewed** when you are satisfied.
 
@@ -189,7 +231,9 @@ selected parts, with your reason recorded. The complete pull stays in the librar
 
 **Pull again** fetches the section from the site and keeps the old copy as an earlier version. If the
 text changed, the new pull says so. **Make documents again** rebuilds the PDF and Word file from the
-saved copy without visiting the site.
+saved copy without visiting the site. The same saved copy always makes the same file, so a document
+that comes out unchanged is kept as it was; one that changed replaces it, and the earlier file is kept
+as an earlier version.
 
 ## Plan a project
 
@@ -255,13 +299,15 @@ folder. Read `GAPS.md` first. It lists, in this order:
 1. Pulls that stopped and need you, with the reason and what to do.
 2. Pulls that failed.
 3. Sections that were not pulled.
-4. Pulls that need review.
-5. Gaps inside pulls.
-6. Notes, such as a subsection that was pulled as part of its parent.
-7. Sections reused from the library, with their dates.
-8. Cross-references that were not followed, and why.
+4. Chapters printed as reserved (for a whole code).
+5. Pulls that need review.
+6. Gaps inside pulls.
+7. Notes, such as a subsection that was pulled as part of its parent.
+8. Sections reused from the library, with their dates.
+9. Cross-references that were not followed, and why.
 
-`INDEX.md` lists every section with its reason. `FACTS.md` holds the facts and your notes.
+`INDEX.md` lists every section with its reason, its page count and its PDF's checksum; for a whole
+code it also has the **Chapters** table. `FACTS.md` holds the facts and your notes.
 
 `COMBINED-with-contents.pdf` holds every section document in one file, in the plan's order, after a
 contents page CodePull makes. The contents page gives each section's number and heading, the code it
@@ -271,12 +317,33 @@ checks every page against the section's own PDF before saving it.
 
 **Save ZIP** packs the folder into one file. **Show in folder** opens it.
 
+### Reissue documents
+
+After an update that improves how documents are made, choose **Reissue documents** on the plan (or on
+its row in **Project plans**). The app makes every document of the plan's last bundle again from the
+saved copies, without visiting the site, and writes a new bundle beside the delivered one.
+
+- A document whose content is the same as the copy you delivered is not rebuilt: the new bundle holds
+  the delivered file.
+- A document that changed is rebuilt and verified. The library keeps the earlier file as an earlier
+  version.
+- The new bundle's `INDEX.md` says so at the top. `INDEX.csv` and `manifest.json` give, for each
+  document, the delivered checksum, the current one and **Reissued** yes or no.
+- The delivered bundle folder is not touched.
+
+No document says it was reissued.
+
 ## The pull queue
 
 **Pull queue** lists every pull, newest first, with filters for state, account and plan.
 
 Each account works through its own pulls one at a time, and two accounts can work at once by
 default.
+
+When a section has a figure, a diagram or an equation, its account window appears for a moment,
+without taking the focus, while the app captures the picture, and hides again. A hidden window draws
+nothing, so this is the only way to keep the picture. The same happens to keep a picture of the source
+beside a flagged block.
 
 **Pacing** shows, for each account, the page loads this hour and today against the limits. When an
 account reaches a limit, its pulls wait until the limit allows another page. A section on a chapter

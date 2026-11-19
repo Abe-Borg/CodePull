@@ -12,7 +12,7 @@ const names: Record<string, string> = {
   V6: 'Source and capture details',
   V7: 'Capture assumptions and omissions',
   V8: 'Site controls excluded',
-  V9: 'Source screenshot',
+  V9: 'Source pictures for review',
   heading_without_body: 'Heading without body text',
   marker_sequence: 'Heading numbering',
   boundary_unconfirmed: 'Section ending',
@@ -35,17 +35,27 @@ function excerpt(block?: Block) {
 
 /** Project current and historical reports into the human-readable viewer and bundle. */
 export function describeVerification(tree: SectionTree, report: VerifyReport) {
+  const pictures = report.stats.images ?? 0;
+  const kept = pictures
+    ? ` ${pictures} ${pictures === 1 ? 'figure or equation' : 'figures and equations'} printed as captured pictures.`
+    : '';
   const checks: Check[] = Object.entries(report.checks).map(([id, check]) => {
     let detail = '';
-    if (check.skipped)
+    const pictures = id === 'V9' ? (check.details as { flagged?: number; kept?: number }) : undefined;
+    if (id === 'V9' && pictures?.flagged)
+      detail = pictures.kept
+        ? `${pictures.kept} of ${pictures.flagged} flagged ${pictures.flagged === 1 ? 'block has' : 'blocks have'} a picture of the source beside it in the viewer.`
+        : 'The account window did not draw the source, so no picture of it could be kept.';
+    else if (check.skipped)
       detail = id === 'V9' ? 'No source screenshot was recorded.' : 'This document was not checked.';
     else if (!check.ok)
       detail = 'The recorded check failed. Compare the capture with the source before use.';
     else if (id === 'V1') detail = `${report.stats.rawLines} source lines compared.`;
     else if (id === 'V2')
-      detail = `${report.stats.pdfPages} PDF ${report.stats.pdfPages === 1 ? 'page' : 'pages'} checked.`;
+      detail =
+        `${report.stats.pdfPages} PDF ${report.stats.pdfPages === 1 ? 'page' : 'pages'} checked.` + kept;
     else if (id === 'V3' && report.stats.docxParagraphs !== undefined)
-      detail = `${report.stats.docxParagraphs} paragraphs checked.`;
+      detail = `${report.stats.docxParagraphs} paragraphs checked.` + kept;
     return {
       id,
       label: names[id] ?? id,

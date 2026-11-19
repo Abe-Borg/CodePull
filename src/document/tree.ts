@@ -69,6 +69,8 @@ const block = z.discriminatedUnion('type', [
     ...body,
     type: z.literal('heading'),
     marker: label,
+    /** How the printed marker is set, e.g. italic in amended text. Absent: like the heading. */
+    markerMarks: z.array(mark).optional(),
     prefixTags: z.array(label).optional(),
   }),
   z.object({
@@ -77,8 +79,11 @@ const block = z.discriminatedUnion('type', [
     type: z.literal('paragraph'),
     variant: z.enum(['body', 'continuation', 'titled']),
     marker: label.optional(),
+    markerMarks: z.array(mark).optional(),
     title: z.string().optional(),
     titleTerminator: z.string().optional(),
+    /** The page sets the title's closing period or colon in italics, with the title. */
+    titleTerminatorItalic: z.boolean().optional(),
   }),
   z.object({
     ...base,
@@ -86,6 +91,7 @@ const block = z.discriminatedUnion('type', [
     type: z.literal('list_item'),
     level: z.union([z.literal(1), z.literal(2), z.literal(3)]),
     marker: label,
+    markerMarks: z.array(mark).optional(),
   }),
   z.object({
     ...base,
@@ -100,6 +106,22 @@ const block = z.discriminatedUnion('type', [
     header: z.array(z.array(cell)),
     rows: z.array(z.array(cell)),
     provenance2: z.enum(['code_table', 'adoption_table']).optional(),
+  }),
+  z.object({
+    ...base,
+    /**
+     * A figure, diagram or equation, kept as the picture the page drew. Never retyped, never read
+     * by a model or by character recognition. The bytes live beside the tree, named by `sha256`.
+     */
+    type: z.literal('image'),
+    kind: z.enum(['figure', 'equation']),
+    sha256: z.string().regex(/^[0-9a-f]{64}$/),
+    mime: z.literal('image/png'),
+    /** The size printed on the page, in CSS pixels. Documents print it at this size. */
+    width: z.number().positive().max(10_000),
+    height: z.number().positive().max(10_000),
+    pixelWidth: natural.min(1).max(40_000),
+    pixelHeight: natural.min(1).max(40_000),
   }),
   z.object({
     ...base,
@@ -236,6 +258,7 @@ export function flattenBlock(b: Block): string[] {
       ];
     case 'figure':
       return b.caption ? [b.caption] : [];
+    case 'image':
     case 'gap':
       return [];
   }

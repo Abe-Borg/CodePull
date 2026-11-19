@@ -6,7 +6,14 @@ import type { Library } from '../main/library';
 import { DeferError, type PullService } from '../pull/pull-service';
 import type { BlockReason, Job, Settings } from '../shared/bridge';
 import { completedPullDetail } from '../shared/pull-status';
-import { BlockedError, Halted, NetworkError, TakenByUser, type SiteAdapter } from '../sites/adapter';
+import {
+  BlockedError,
+  Halted,
+  NetworkError,
+  ReservedChapter,
+  TakenByUser,
+  type SiteAdapter,
+} from '../sites/adapter';
 import type { Catalog } from '../sites/catalog';
 import { captureTarget } from '../pull/pull-service';
 
@@ -295,6 +302,16 @@ export class Scheduler {
           if (!cancelled()) store.requeue(job.id, 'Waiting in the queue.', undefined, true);
           this.deps.changed();
           if (this.stopped) return;
+          continue;
+        }
+        if (error instanceof ReservedChapter) {
+          // Nothing to pull: the job is done, without a document, and says why.
+          store.finish(job.id, 'complete', error.message);
+          store.jobCheckpoint(job.id, { reserved: true });
+          this.trouble.delete(accountId);
+          this.faults.delete(accountId);
+          this.deps.log('queue', 'job.reserved', {}, { accountId, jobId: job.id });
+          this.deps.changed();
           continue;
         }
         if (error instanceof Halted || error instanceof TakenByUser) {

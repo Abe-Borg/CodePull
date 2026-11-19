@@ -8,6 +8,14 @@
  */
 import type { Cell, Span } from '../document/tree';
 
+/** Where a block sits on the page, so its region can be kept as a picture for review. */
+export interface Anchor {
+  path: string;
+  tag: string;
+  width: number;
+  height: number;
+}
+
 export interface VisibleLine {
   kind: 'text';
   text: string;
@@ -20,8 +28,12 @@ export interface VisibleLine {
   indent: boolean;
   listLevel: number;
   cssMarker?: string;
+  /** How a marker drawn by CSS is printed: italic or bold, as the page draws it. */
+  markerMarks?: Span['marks'];
   renderedMarkerPath?: string;
   markerMissing?: boolean;
+  /** Only for blocks a check may flag: headings, bold run-ins and items whose marker is missing. */
+  anchor?: Anchor;
 }
 export interface VisibleTable {
   kind: 'table';
@@ -29,12 +41,24 @@ export interface VisibleTable {
   header: Cell[][];
   rows: Cell[][];
   raw: string[];
+  anchor?: Anchor;
 }
 export interface VisibleGap {
   kind: 'gap';
   detail: string;
   figure: boolean;
   table?: boolean;
+  /** A picture the main process may capture: where it is, its tag and its printed size. */
+  capture?: { path: string; tag: string; width: number; height: number; equation: boolean };
+  anchor?: Anchor;
+  /** Filled in by the main process when the picture was captured. The gap becomes an image. */
+  image?: {
+    sha256: string;
+    width: number;
+    height: number;
+    pixelWidth: number;
+    pixelHeight: number;
+  };
 }
 export interface OutlineEntry {
   marker: string;
@@ -84,9 +108,13 @@ export function domKit() {
   const HARD_CHROME =
     'script,style,noscript,template,nav,aside,footer,form,dialog,select,textarea,input,' +
     '[role=navigation],[role=toolbar],[role=dialog],[role=search],[role=menu],[role=menubar],' +
-    '[role=tooltip],[role=tablist]';
+    '[role=tooltip],[role=tablist],[role=complementary],[role=banner],[role=contentinfo],' +
+    '[role=marquee],[role=alertdialog],[role=feed],[aria-roledescription=carousel i],' +
+    '[aria-roledescription=slide i]';
   const INTERACTIVE = 'button,[role=button],[role=tab],[role=menuitem]';
-  const MEDIA = 'canvas,img,svg,video,audio,iframe,object,embed,math,picture';
+  const MEDIA = 'canvas,img,svg,video,audio,iframe,object,embed,math,picture,[role=math]';
+  /** Pictures that can be kept as images: figures, diagrams and equations. */
+  const PICTURE = 'canvas,img,svg,math,picture,[role=math]';
   const BLOCK_DISPLAY =
     /^(?:block|list-item|flex|grid|flow-root|table|table-cell|table-row|table-caption)$/;
   // Control labels observed on viewer pages. Matched only against a whole standalone label.
@@ -122,6 +150,7 @@ export function domKit() {
     indent: boolean;
     listLevel: number;
     cssMarker?: string;
+    markerMarks?: Mark[];
     renderedMarkerPath?: string;
     markerMissing: boolean;
     /** Capture assumptions made for this block alone. */
@@ -148,6 +177,7 @@ export function domKit() {
     detail: string;
     figure: boolean;
     table?: boolean;
+    capture?: VisibleGap['capture'];
     cov: number;
   }
   type Block = TextBlock | TableBlock | GapBlock;
@@ -168,11 +198,111 @@ export function domKit() {
   function hard(el: Element): boolean {
     let v = hardCache.get(el);
     if (v === undefined) {
-      v = !!el.closest(HARD_CHROME) || floating(el);
+      v = !!el.closest(HARD_CHROME) || floating(el) || inChromeBox(el);
       hardCache.set(el, v);
     }
     return v;
   }
+  // Site chrome placed inside a section's content: promotion boxes, product carousels, badges and
+  // cards of related pages. Recognised by structure and computed style, never by class name, and
+  // only where nothing printed as code could be inside.
+  const COMMERCE =
+    /(?:^|[^a-z])(?:pricing|check-?out|subscri\w*|upgrade\w*|trials?|sign-?ups?|register|purchase\w*|buy|cart|plans?)(?:$|[^a-z])/i;
+  const boxCache = new Map<Element, boolean>();
+  function inChromeBox(el: Element): boolean {
+    for (let a: Element | null = el, depth = 0; a && depth < 12; a = a.parentElement, depth++) {
+      if (a === document.body || a === document.documentElement) return false;
+      let v = boxCache.get(a);
+      if (v === undefined) {
+        v = chromeBox(a);
+        boxCache.set(a, v);
+      }
+      if (v) return true;
+    }
+    return false;
+  }
+  /** A link that leads out of the code text: another site, or a page of this site that is not a code. */
+  function leaves(a: HTMLAnchorElement): 'commerce' | 'away' | undefined {
+    let url: URL;
+    try {
+      url = new URL(a.href, location.href);
+    } catch {
+      return;
+    }
+    if (url.origin === location.origin && url.pathname === location.pathname) return;
+    if (url.origin === location.origin && COMMERCE.test(url.pathname)) return 'commerce';
+    if (url.origin === location.origin && url.pathname.startsWith('/viewer/')) return;
+    // A link that only wraps a picture, such as a full-size figure, is part of the figure.
+    if (!/[\p{L}]{3}/u.test(a.textContent ?? '') || /\.(?:png|jpe?g|gif|svg|webp)$/i.test(url.pathname))
+      return;
+    return 'away';
+  }
+  function boxed(style: CSSStyleDeclaration): boolean {
+    const background = style.backgroundColor;
+    const painted =
+      !!background && background !== 'transparent' && !/rgba\([^)]*,\s*0\)$/.test(background);
+    const sides = ['Top', 'Right', 'Bottom', 'Left'].filter(
+      (side) =>
+        parseFloat(style.getPropertyValue('border-' + side.toLowerCase() + '-width')) > 0 &&
+        style.getPropertyValue('border-' + side.toLowerCase() + '-style') !== 'none',
+    ).length;
+    return painted || sides >= 2 || (!!style.boxShadow && style.boxShadow !== 'none');
+  }
+  /** Anything that holds a printed heading is code, however it is styled. */
+  function holdsHeading(el: Element): boolean {
+    for (const h of el.querySelectorAll(HEADING_TAGS + ',b,strong')) {
+      const t = norm(h.textContent ?? '').slice(0, 60);
+      if (DOTTED.test(t) || KEYWORD.test(t)) return true;
+    }
+    return false;
+  }
+  const leaving = (root: Element) =>
+    Array.from(root.querySelectorAll<HTMLAnchorElement>('a[href]')).map(leaves);
+  function chromeBox(el: Element): boolean {
+    if (el.matches('table,thead,tbody,tr,td,th,caption,li,ol,ul,' + HEADING_TAGS)) return false;
+    const style = cs(el);
+    // A badge: a short pill of plain words beside the text, such as "New" or "Premium".
+    if (/^inline-(?:block|flex)$/.test(style.display)) {
+      // A defined term or a link styled as a chip is something to read, not a badge.
+      if (el.closest('a[href],' + INTERACTIVE)) return false;
+      if (!(parseFloat(style.borderTopLeftRadius) > 0) || !boxed(style)) return false;
+      const text = norm(el.textContent ?? '');
+      return (
+        text.length > 0 &&
+        text.length <= 24 &&
+        /^[A-Za-z][A-Za-z ]*$/.test(text) &&
+        !el.querySelector('*:not(svg):not(svg *):not(i):not(span)')
+      );
+    }
+    if (!BLOCK_DISPLAY.test(style.display)) return false;
+    const scroller = /auto|scroll/.test(style.overflowX) && /flex|grid/.test(style.display);
+    const box = boxed(style);
+    if (!scroller && !box) return false;
+    if (el.querySelector('table') || holdsHeading(el)) return false;
+    // A strip of picture cards that scrolls sideways and links elsewhere: a carousel.
+    if (
+      scroller &&
+      Array.from(el.children).filter(
+        (card) => card.querySelector('img,svg,picture') && leaving(card).some(Boolean),
+      ).length >= 2
+    )
+      return true;
+    if (!box) return false;
+    const links = leaving(el);
+    // A box that sells: a link to a purchase, trial or sign-up page, or a control labelled like one.
+    if (
+      links.includes('commerce') ||
+      Array.from(el.querySelectorAll(INTERACTIVE + ',a')).some((c) =>
+        /^(?:Start (?:your |a )?Free Trial|Upgrade(?: now| to [\w ]+)?|Subscribe|Unlock premium features|Sign up(?: free)?|Try [\w ]{1,30} free)$/i.test(
+          norm(c.textContent ?? ''),
+        ),
+      )
+    )
+      return true;
+    // A card of pictures that link elsewhere: related diagrams, products, articles.
+    return links.includes('away') && !!el.querySelector('img,svg,picture,canvas');
+  }
+
   const floatCache = new Map<Element, boolean>();
   /** Fixed overlays (chat bubbles, cookie bars, sticky toolbars) are never part of the text. */
   function floating(el: Element): boolean {
@@ -246,6 +376,99 @@ export function domKit() {
       return s.replace(/(^|[\s([{"'“‘-])(\p{Ll})/gu, (_, a, b) => a + b.toUpperCase());
     return s;
   }
+  /**
+   * Raised or lowered text: a `sup` or `sub` element, or computed `vertical-align: super | sub`
+   * on the text's own inline boxes, up to the block that owns it.
+   */
+  function shifted(el: Element, stop: Element): Mark | undefined {
+    for (
+      let a: Element | null = el, depth = 0;
+      a && a !== stop && depth < 16;
+      a = a.parentElement, depth++
+    ) {
+      if (a.localName === 'sup') return 'sup';
+      if (a.localName === 'sub') return 'sub';
+      const v = cs(a).verticalAlign;
+      if (v === 'super') return 'sup';
+      if (v === 'sub') return 'sub';
+    }
+    if (el.closest('sup')) return 'sup';
+    if (el.closest('sub')) return 'sub';
+    return undefined;
+  }
+  /** The formatting marks of text set in this element, as computed style prints it. */
+  function formatting(el: Element, stop: Element): Mark[] {
+    const style = cs(el);
+    const marks: Mark[] = [];
+    if (/italic|oblique/.test(style.fontStyle)) marks.push('i');
+    if (parseInt(style.fontWeight, 10) >= 600 || style.fontWeight === 'bold') marks.push('b');
+    const shift = shifted(el, stop);
+    if (shift) marks.push(shift);
+    return marks;
+  }
+  /** How a list marker drawn by a pseudo-element is printed. */
+  function pseudoMarks(li: Element, pseudo: string): Mark[] | undefined {
+    const style = getComputedStyle(li, pseudo);
+    const marks: Mark[] = [];
+    if (/italic|oblique/.test(style.fontStyle)) marks.push('i');
+    if (parseInt(style.fontWeight, 10) >= 600 || style.fontWeight === 'bold') marks.push('b');
+    return marks.length ? marks : undefined;
+  }
+  /**
+   * Add a run of text with formatting marks to a span list. One mark set stays one span: across
+   * element boundaries, and, for italic and bold, across the plain spaces between two styled
+   * words, which print the same either way. Raised and lowered text is never widened.
+   */
+  function addSpan(spans: Span[], text: string, start: number, end: number, marks: Mark[]) {
+    if (!marks.length || end <= start) return;
+    const previous = spans[spans.length - 1];
+    if (previous && !previous.href && previous.marks.join() === marks.join()) {
+      const between = text.slice(previous.end, start);
+      if (
+        previous.end === start ||
+        (/^ +$/.test(between) && marks.every((m) => m === 'i' || m === 'b'))
+      ) {
+        previous.end = end;
+        return;
+      }
+    }
+    spans.push({ start, end, marks });
+  }
+  /**
+   * Where an element draws. For an equation that is the extent of its parts, plus a small margin
+   * for overhanging glyphs: a block equation's own box spans the whole column.
+   */
+  function drawnBox(el: Element): { left: number; top: number; width: number; height: number } {
+    const r = el.getBoundingClientRect();
+    if (!el.matches('math,[role=math]') || !el.children.length) return r;
+    let left = Infinity,
+      top = Infinity,
+      right = -Infinity,
+      bottom = -Infinity;
+    for (const child of el.children) {
+      const b = child.getBoundingClientRect();
+      if (!b.width && !b.height) continue;
+      left = Math.min(left, b.left);
+      top = Math.min(top, b.top);
+      right = Math.max(right, b.right);
+      bottom = Math.max(bottom, b.bottom);
+    }
+    if (!(left < right && top < bottom)) return r;
+    left = Math.max(r.left, left - 3);
+    top = Math.max(r.top, top - 3);
+    right = Math.min(r.right, right + 3);
+    bottom = Math.min(r.bottom, bottom + 3);
+    return { left, top, width: right - left, height: bottom - top };
+  }
+  function anchorOf(el: Element): Anchor {
+    const r = drawnBox(el);
+    return {
+      path: elementPath(el),
+      tag: el.localName,
+      width: Math.round(r.width * 100) / 100,
+      height: Math.round(r.height * 100) / 100,
+    };
+  }
   function elementPath(element: Element) {
     const parts: string[] = [];
     for (let el: Element | null = element; el; el = el.parentElement) {
@@ -318,7 +541,10 @@ export function domKit() {
       }
       let text = '',
         full = '';
+      // Formatting and links are separate runs, so a link inside an italic phrase leaves the
+      // phrase one italic run.
       const spans: Span[] = [];
+      const links: Span[] = [];
       let fullBox: Element | null = null,
         keptBox: Element | null = null;
       let chars = 0,
@@ -350,16 +576,23 @@ export function domKit() {
           if (p.bold) lead = text.length;
           else if (solidChars) leadOpen = false;
         }
-        if (p.marks.length) {
-          const previous = spans[spans.length - 1];
-          if (
-            previous &&
-            previous.end === start &&
-            previous.href === p.href &&
-            previous.marks.join() === p.marks.join()
-          )
-            previous.end = text.length;
-          else spans.push({ start, end: text.length, marks: p.marks, href: p.href });
+        addSpan(
+          spans,
+          text,
+          start,
+          text.length,
+          p.marks.filter((m) => m !== 'xref_section'),
+        );
+        if (p.href) {
+          const previous = links[links.length - 1];
+          if (previous && previous.end === start && previous.href === p.href) previous.end = text.length;
+          else
+            links.push({
+              start,
+              end: text.length,
+              marks: ['xref_section'],
+              href: p.href,
+            });
         }
       }
       text = text.replace(/ +$/, '');
@@ -367,13 +600,15 @@ export function domKit() {
       coverage.push(full);
       if (!text || CHROME_LABEL.test(text)) return;
       for (const s of spans) s.end = Math.min(s.end, text.length);
-      const kept = spans.filter((s) => s.end > s.start);
+      for (const s of links) s.end = Math.min(s.end, text.length);
+      const kept = [...spans, ...links].filter((s) => s.end > s.start);
       const listOwner = g.el.closest('li');
       const li = listOwner && !markedItems.has(listOwner) && !hard(listOwner) ? listOwner : null;
       if (li) markedItems.add(li);
       let listLevel = 0;
       for (let el = li?.parentElement; el; el = el.parentElement) if (el.matches('ol,ul')) listLevel++;
       let cssMarker: string | undefined;
+      let markerMarks: Mark[] | undefined;
       let renderedMarkerPath: string | undefined;
       const printed = LIST_PREFIX.test(text);
       if (li) {
@@ -382,6 +617,7 @@ export function domKit() {
           const literal = /^["']([^"'\\]{1,18})["']$/.exec(content)?.[1]?.trim();
           if (literal) {
             cssMarker = literal;
+            markerMarks = pseudoMarks(li, pseudo);
             break;
           }
         }
@@ -393,8 +629,14 @@ export function domKit() {
           if (
             cs(li).listStyleImage === 'none' &&
             ![marker, before].some((pseudo) => /url\(|\s\/\s/i.test(pseudo.content))
-          )
+          ) {
             renderedMarkerPath = elementPath(li);
+            // A counter drawn before the item is the one painted; otherwise the list marker.
+            markerMarks = pseudoMarks(
+              li,
+              /^(?:none|normal)$/.test(before.content) ? '::marker' : '::before',
+            );
+          }
         }
       } else {
         // Generated words outside a list cannot be read back as text. Record them instead of guessing.
@@ -426,6 +668,7 @@ export function domKit() {
         indent: parseFloat(style.textIndent) > 0,
         listLevel: Math.min(listLevel, 3),
         cssMarker,
+        markerMarks,
         renderedMarkerPath,
         markerMissing: Boolean(li && !cssMarker && !printed),
         flags,
@@ -438,7 +681,7 @@ export function domKit() {
     }
 
     function media(el: Element) {
-      const r = el.getBoundingClientRect();
+      const r = drawnBox(el);
       const svgText =
         el.localName === 'svg'
           ? Array.from(el.querySelectorAll('text'), (t) => t.textContent ?? '').join(' ')
@@ -449,23 +692,67 @@ export function domKit() {
         el.getAttribute('aria-hidden') === 'true' ||
         el.getAttribute('role') === 'presentation' ||
         (r.width <= 40 && r.height <= 40);
+      // An equation's characters are selectable text: Chromium reports them, so the reader does too.
+      const equation = el.matches('math,[role=math]');
+      const own = equation ? (el.textContent ?? '') : svgText;
       if (icon) {
-        if (svgText.trim()) {
+        if (own.trim()) {
           flush();
-          coverage.push(svgText);
+          coverage.push(own);
         }
         return;
       }
       flush();
-      const label = el.localName;
+      const label = equation ? 'equation' : el.localName;
+      const picture = el.matches(PICTURE);
       blocks.push({
         kind: 'gap',
         el,
-        figure: ['svg', 'img', 'canvas', 'video', 'picture'].includes(label),
+        figure: picture,
         detail: 'A visible ' + label + ' element requires comparison with the source.',
+        ...(picture && {
+          capture: {
+            path: elementPath(el),
+            tag: el.localName,
+            width: Math.round(r.width * 100) / 100,
+            height: Math.round(r.height * 100) / 100,
+            equation,
+          },
+        }),
         cov: coverage.length,
       });
-      coverage.push(svgText);
+      coverage.push(own);
+    }
+
+    /** A cell's text with its formatting runs: superscripts, subscripts, italic and bold. */
+    function cellText(cell: Element): { text: string; spans: Span[] } {
+      let text = '';
+      const spans: Span[] = [];
+      let box: Element | null = null;
+      const walker = document.createTreeWalker(cell, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT);
+      while (walker.nextNode()) {
+        const node = walker.currentNode;
+        if (node instanceof Element) {
+          if (node.localName === 'br' && text && !text.endsWith(' ')) text += ' ';
+          continue;
+        }
+        const el = node.parentElement;
+        if (!el || el.closest('script,style,template,noscript')) continue;
+        const style = cs(el);
+        if (style.visibility !== 'visible' || !textRendered(node as Text)) continue;
+        let value = transform((node as Text).data, style.textTransform).replace(/\s+/gu, ' ');
+        const b = boxOf(el, cell);
+        if (box && box !== b && text && !text.endsWith(' ')) text += ' ';
+        box = b;
+        if (!text || text.endsWith(' ')) value = value.replace(/^ /, '');
+        if (!value) continue;
+        const start = text.length;
+        text += value;
+        addSpan(spans, text, start, text.length, formatting(el, cell));
+      }
+      text = text.replace(/ +$/, '');
+      for (const s of spans) s.end = Math.min(s.end, text.length);
+      return { text, spans: spans.filter((s) => s.end > s.start) };
     }
 
     function table(el: HTMLTableElement) {
@@ -492,7 +779,15 @@ export function domKit() {
         });
         return;
       }
-      const block: TableBlock = { kind: 'table', el, header: [], rows: [], raw: [], cov, covEnd: cov };
+      const block: TableBlock = {
+        kind: 'table',
+        el,
+        header: [],
+        rows: [],
+        raw: [],
+        cov,
+        covEnd: cov,
+      };
       const shown = (x: Element) => cs(x).display !== 'none' && cs(x).visibility === 'visible';
       if (el.caption && shown(el.caption)) {
         const caption = norm(inner(el.caption));
@@ -503,11 +798,18 @@ export function domKit() {
       }
       for (const row of Array.from(el.rows).filter(shown)) {
         const cells = Array.from(row.cells).filter(shown);
-        const values = cells.map((c) => ({
-          text: norm(inner(c)),
-          colspan: c.colSpan || 1,
-          rowspan: c.rowSpan || 1,
-        }));
+        const values = cells.map((c) => {
+          const text = norm(inner(c));
+          const rich = cellText(c);
+          // Styling is kept only when the walk reads the very characters Chromium reports.
+          const spans = rich.text === text && rich.spans.length ? rich.spans : undefined;
+          return {
+            text,
+            colspan: c.colSpan || 1,
+            rowspan: c.rowSpan || 1,
+            ...(spans && { spans }),
+          };
+        });
         (row.parentElement?.tagName === 'THEAD' ? block.header : block.rows).push(values);
         block.raw.push(values.map((c) => c.text).join(' '));
       }
@@ -553,17 +855,20 @@ export function domKit() {
       if (!/\S/.test(value) && (!group || group.el !== block)) return;
       if (group && group.el !== block) flush();
       if (!group)
-        group = { el: block, pieces: [], first: node, firstOffset: start, last: node, lastOffset: end };
+        group = {
+          el: block,
+          pieces: [],
+          first: node,
+          firstOffset: start,
+          last: node,
+          lastOffset: end,
+        };
       group.last = node;
       group.lastOffset = end;
       const ctl = el.closest(INTERACTIVE);
       const excluded = hard(el) || unseen(el) || ICON_FONT.test(style.fontFamily);
-      const marks: Mark[] = [];
-      const bold = parseInt(style.fontWeight, 10) >= 600 || style.fontWeight === 'bold';
-      if (/italic|oblique/.test(style.fontStyle)) marks.push('i');
-      if (bold) marks.push('b');
-      if (el.closest('sup')) marks.push('sup');
-      if (el.closest('sub')) marks.push('sub');
+      const marks = formatting(el, block);
+      const bold = marks.includes('b');
       let href: string | undefined;
       const link = el.closest('a[href]') as HTMLAnchorElement | null;
       if (link) {
@@ -700,7 +1005,9 @@ export function domKit() {
     const found: string[] = [];
     const isBoundary = (h: Heading, base: string, scope: LocateSpec['scope']) => {
       if (h.kind === 'paren') return false;
-      if (scope === 'chapter') return h.kind === 'keyword' && h.keyword === 'chapter';
+      // A chapter, an appendix or an annex runs to the next of any of them.
+      if (scope === 'chapter')
+        return h.kind === 'keyword' && ['chapter', 'appendix', 'annex'].includes(h.keyword!);
       if (scope === 'article')
         return (
           h.kind === 'keyword' &&
@@ -715,7 +1022,9 @@ export function domKit() {
     };
     const starts = headings.filter((h) =>
       spec.scope === 'chapter'
-        ? h.kind === 'keyword' && h.keyword === 'chapter' && same(h.marker, spec.section)
+        ? h.kind === 'keyword' &&
+          ['chapter', 'appendix', 'annex'].includes(h.keyword!) &&
+          same(h.marker, spec.section)
         : spec.scope === 'article'
           ? h.kind === 'keyword' &&
             ['article', 'section'].includes(h.keyword!) &&
@@ -831,9 +1140,12 @@ export function domKit() {
       const b = blocks[i]!;
       if (b.kind !== 'text' || !b.heading || b.text.length >= 140) continue;
       if (!article && /^Article\s+[\w.-]+\b/i.test(b.text)) article = b.text;
-      if (!chapter && /^Chapter\s+[\w.-]+\b/i.test(b.text)) chapter = b.text;
+      if (!chapter && /^(?:Chapter|Appendix|Annex)\s+[\w.-]+\b/i.test(b.text)) chapter = b.text;
     }
-    if (!chapter) chapter = headingTexts.find((t) => t.length < 140 && /^Chapter\s+[\w.-]+\b/i.test(t));
+    if (!chapter)
+      chapter = headingTexts.find(
+        (t) => t.length < 140 && /^(?:Chapter|Appendix|Annex)\s+[\w.-]+\b/i.test(t),
+      );
     // Read the short adoption label printed outside the code text. Never infer it from a jurisdiction.
     const labels = new Map<string, string>();
     for (const el of document.querySelectorAll('h1,h2,h3,h4,p,span,strong,b,dt,dd,div,a,li')) {
@@ -877,6 +1189,8 @@ export function domKit() {
     return blocks.map((b) =>
       b.kind === 'text'
         ? {
+            // Paths cost room on a long chapter: only blocks a check may flag carry one.
+            ...((b.heading || b.boldPrefix > 0 || b.markerMissing) && { anchor: anchorOf(b.el) }),
             kind: 'text' as const,
             text: b.text,
             raw: b.text,
@@ -886,12 +1200,27 @@ export function domKit() {
             indent: b.indent,
             listLevel: b.listLevel,
             cssMarker: b.cssMarker,
+            markerMarks: b.markerMarks,
             renderedMarkerPath: b.renderedMarkerPath,
             markerMissing: b.markerMissing || undefined,
           }
         : b.kind === 'table'
-          ? { kind: 'table' as const, caption: b.caption, header: b.header, rows: b.rows, raw: b.raw }
-          : { kind: 'gap' as const, detail: b.detail, figure: b.figure, table: b.table },
+          ? {
+              kind: 'table' as const,
+              caption: b.caption,
+              header: b.header,
+              rows: b.rows,
+              raw: b.raw,
+              anchor: anchorOf(b.el),
+            }
+          : {
+              kind: 'gap' as const,
+              detail: b.detail,
+              figure: b.figure,
+              table: b.table,
+              capture: b.capture,
+              anchor: anchorOf(b.el),
+            },
     );
   }
   /** Ask Chromium for the visible text of a range without leaving a selection behind. */
@@ -922,10 +1251,12 @@ export function domKit() {
   return {
     HEADING_TAGS,
     DOTTED,
+    KEYWORD,
     cs,
     norm,
     inner,
     hard,
+    drawnBox,
     collect,
     locate,
     headingOf,
@@ -962,7 +1293,12 @@ export function readLocated(kit: DomKit, spec: LocateSpec, edition: string): Dom
     if (container) while (end > place.start + 1 && !container.contains(blocks[end - 1]!.el)) end--;
   }
   const part = blocks.slice(place.start, end);
-  if (part.length > 20_000) return { error: 'limit', message: 'The section exceeds the capture limit.' };
+  // A whole chapter may hold many thousands of blocks; a section is far smaller.
+  if (part.length > (spec.scope === 'chapter' ? 150_000 : 20_000))
+    return {
+      error: 'limit',
+      message: 'The section exceeds the capture limit.',
+    };
   const first = part[0]!,
     last = part[part.length - 1]!;
   const range = document.createRange();
@@ -1016,9 +1352,15 @@ export function readSelection(
   const range = selection.getRangeAt(0);
   const selectedText = selection.toString();
   if (selectedText.length > 2_000_000)
-    return { error: 'limit', message: 'The selection is too large. Select a single section.' };
+    return {
+      error: 'limit',
+      message: 'The selection is too large. Select a single section.',
+    };
   if (!selectedText.trim())
-    return { error: 'invalid', message: 'The selection contains no visible text.' };
+    return {
+      error: 'invalid',
+      message: 'The selection contains no visible text.',
+    };
   const root =
     range.commonAncestorContainer.nodeType === Node.ELEMENT_NODE
       ? (range.commonAncestorContainer as Element)
@@ -1096,7 +1438,8 @@ export function readSelection(
     selection: selectedText,
     coverage,
     title: meta.title,
-    chapter: labels.filter((t) => /^Chapter\s+[\w.-]+\b/i.test(t)).pop() ?? meta.chapter,
+    chapter:
+      labels.filter((t) => /^(?:Chapter|Appendix|Annex)\s+[\w.-]+\b/i.test(t)).pop() ?? meta.chapter,
     article: labels.filter((t) => /^Article\s+[\w.-]+\b/i.test(t)).pop() ?? meta.article,
     adoption: meta.adoption,
     parentSection,
@@ -1113,7 +1456,7 @@ export function readIdentity(kit: DomKit, edition: string) {
   const headings = blocks.map((b, i) => kit.headingOf(b, i)).filter((h) => !!h);
   const meta = kit.pageMeta(blocks, blocks.length - 1, () => false, edition);
   const first = blocks.find(
-    (b) => b.kind === 'text' && b.heading && /^Chapter\s+[\w.-]+\b/i.test(b.text),
+    (b) => b.kind === 'text' && b.heading && /^(?:Chapter|Appendix|Annex)\s+[\w.-]+\b/i.test(b.text),
   );
   return {
     title: meta.title,
@@ -1147,7 +1490,12 @@ export function readOutline(kit: DomKit) {
               .join(''),
         );
       const style = kit.cs(b.el);
-      const base = { kind: b.kind, path: path.join(' > '), display: style.display, hasId: !!b.el.id };
+      const base = {
+        kind: b.kind,
+        path: path.join(' > '),
+        display: style.display,
+        hasId: !!b.el.id,
+      };
       if (b.kind !== 'text') return base;
       return {
         ...base,
@@ -1171,20 +1519,29 @@ export function readOutline(kit: DomKit) {
 
 /** Readiness probe. Called repeatedly; keeps its previous observation in the isolated world. */
 export function renderProbe(kit: DomKit, quietMs: number) {
-  const scope = globalThis as unknown as { __codepullProbe?: { signature: string; since: number } };
+  const scope = globalThis as unknown as {
+    __codepullProbe?: { signature: string; since: number };
+  };
   const body = document.body;
   const signature = body
     ? body.getElementsByTagName('*').length + ':' + (body.textContent ?? '').length
     : '';
-  const state = (scope.__codepullProbe ??= { signature: '', since: Date.now() });
+  const state = (scope.__codepullProbe ??= {
+    signature: '',
+    since: Date.now(),
+  });
   if (state.signature !== signature) {
     state.signature = signature;
     state.since = Date.now();
   }
-  let headings = 0;
+  let headings = 0,
+    chapters = 0;
   if (body) {
     for (const el of body.querySelectorAll(kit.HEADING_TAGS)) {
-      if (kit.DOTTED.test(kit.norm(el.textContent ?? '').slice(0, 60)) && ++headings >= 3) break;
+      const t = kit.norm(el.textContent ?? '').slice(0, 60);
+      // A chapter heading alone is enough only for a whole chapter: a reserved one prints nothing else.
+      if (/^(?:Chapter|Appendix|Annex)\s/i.test(t) && kit.KEYWORD.test(t)) chapters++;
+      if (kit.DOTTED.test(t) && ++headings >= 3) break;
     }
     if (!headings) {
       const walker = document.createTreeWalker(body, NodeFilter.SHOW_TEXT);
@@ -1200,7 +1557,28 @@ export function renderProbe(kit: DomKit, quietMs: number) {
     quietFor: Date.now() - state.since,
     stable: Date.now() - state.since >= quietMs,
     headings,
+    chapters,
     complete: document.readyState === 'complete',
+  };
+}
+
+/**
+ * Bring one element into view and report where it is drawn, for a capture of exactly that
+ * rectangle. Scrolling is the only thing it does to the page. Null when the element is gone.
+ */
+export function elementBox(kit: DomKit, path: string) {
+  const el = document.querySelector(path);
+  if (!el) return null;
+  el.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' });
+  const r = kit.drawnBox(el);
+  return {
+    tag: el.localName,
+    x: r.left,
+    y: r.top,
+    width: r.width,
+    height: r.height,
+    viewWidth: document.documentElement.clientWidth,
+    viewHeight: document.documentElement.clientHeight,
   };
 }
 

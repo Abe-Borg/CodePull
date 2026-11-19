@@ -36,8 +36,9 @@ separate, sandboxed page that can only ask the main process for named operations
 
 Code text comes from the page and from nowhere else. No model writes, completes, corrects or
 summarizes it. Claude chooses which section to pull and where to look. Software reads the page, builds
-the document and checks it. Anything the software could not reproduce as text is recorded as a gap in
-the document and in the pull's report.
+the document and checks it. A figure, diagram or equation is kept as the picture the page drew.
+Anything else the software could not reproduce is recorded as a gap in the document and in the pull's
+report.
 
 The hard rules are tested by name. Search the tests for `rule_R` to see each one exercised.
 
@@ -52,15 +53,28 @@ The hard rules are tested by name. Search the tests for `rule_R` to see each one
    verification challenges and rate-limit responses are recognized here and stop the account.
 3. **Read it.** `src/extract/page.ts` runs in the page's isolated world. It finds the printed heading of
    the requested section, takes everything up to the next heading of the same or a higher level, and
-   returns lines with their formatting. Site controls are dropped. Tables are parsed. Images and
-   anything else that is not text become gaps.
+   returns lines with their formatting (computed italics, bold, superscript and subscript, and the
+   styling of markers). Site controls are dropped, including promotion boxes, carousels, badges and
+   cards of related pages placed inside the section. Tables are parsed with their cells' formatting.
+   Pictures (svg, img, canvas, MathML) are recorded with their position and printed size; anything
+   else that is not text becomes a gap.
+   - **Pictures.** The main process scrolls each recorded picture into view, checks it is the same
+     element at the same size, and captures that rectangle (`ElectronViewDriver.captureElements`). A
+     captured picture becomes an image block; one that cannot be captured stays a gap. The account
+     window is shown without focus for this, because a hidden window draws nothing.
 4. **Check the reading.** The reader also returns what Chromium itself would select over the same
    range. `src/extract/build-tree.ts` compares the two letter for letter and refuses the capture when
    they differ.
 5. **Build the tree.** The lines become a typed section tree: headings, paragraphs, list items, notes,
-   exceptions, tables and gaps, each with its depth and its text runs.
+   exceptions, tables, images and gaps, each with its depth and its text runs. Then the blocks
+   verification will flag are captured from the page as pictures for review (they stay in the
+   library, never in a document).
 6. **Make and check the documents.** `src/document` renders the tree to PDF (Chromium print) and Word.
-   The verifier then reads the PDF text and the Word XML back and compares them with the tree.
+   In the print page, wide tables are measured and set smaller to fit, or on a landscape page; Word
+   follows that layout. Lead-ins, captions and header rows keep with what follows. Output is
+   reproducible: the same tree gives the same bytes (`src/document/stable.ts`). The verifier then reads
+   the PDF text and the Word XML back and compares them with the tree, setting aside only header rows
+   repeated at the top of a continuation page, and counts the pictures in both.
 7. **Save.** A pull that passes is staged, then committed to the library in one transaction with its
    files, checksums, source address, date, account label and versions.
 
@@ -72,6 +86,9 @@ allowed it, the screenshot fallback (`Workspace.lookAtPage`, [decision 8](adr/00
 In the screenshot fallback Claude only points at numbered marks; app code opens checked links through
 the paced driver and reads the section between the two pointed-to blocks with the same reader as a
 capture by hand. The pull is saved with a review hint.
+
+A chapter-scope pull reads a whole chapter, appendix or annex as one unit. A page that prints only
+"[Reserved]" for it ends the job complete with no document (`ReservedChapter`).
 
 When step 2 finds the account signed out and the user saved a password, the queue signs in once on
 the site's own form (`signIn` in the site module, typed by `ElectronViewDriver.typeInto`;
@@ -97,6 +114,19 @@ plan; cannot pull), `fallback_nav` (find one page the catalog could not place; c
 `xref_expand` (reserved; the queue follows cross-references deterministically today). The screenshot
 fallback (`src/agent/visual.ts`) is not a tool-loop run: it has its own five pointing tools, no
 access to the library or the catalog, and is recorded as a `fallback_nav` run for its cost.
+
+## Whole codes and reissues
+
+`Workspace.harvest` drafts a plan for a whole code: the contents (one paced page load, or the saved
+list), then one chapter-scope item per chapter and appendix, each with its page address, in order.
+Chapters the contents mark reserved get no item. The plan records every chapter (`Plan.harvest`), the
+review screen shows the page loads and time at the user's pacing (`src/shared/harvest.ts`), and the
+bundle lists every chapter as TEXT, RESERVED or GAP with its pages and checksum.
+
+`Workspace.reissue` renders every document of a plan's last bundle again from the saved captures, with
+no page load (`Library.reissue`). Only a document whose content differs from the delivered copy is
+rebuilt; earlier files are kept and recorded in `reissues`. A new bundle is written beside the delivered
+one with the old and new checksums.
 
 ## The queue
 
@@ -152,6 +182,9 @@ Everything is local, under the app's data folder (`%APPDATA%\CodePull` on Window
 |---|---|
 | Plans, jobs, pulls, catalog, runs, logs | `app.db` (SQLite, with full-text search over pulled text) |
 | Documents and trees | `artifacts/` |
+| Pictures of image blocks, named by checksum | `artifacts/<year>/<pull>/images/` |
+| Pictures of flagged blocks' source, for review in the app only | `artifacts/<year>/<pull>/review/` |
+| Earlier versions of reissued documents | where they were written; listed in the `reissues` table |
 | Anthropic API key | `anthropic-key.bin`, encrypted by the operating system |
 | Saved site passwords | `site-passwords/<account id>.bin`, encrypted by the operating system; not kept without encryption |
 | Site sessions | one Chromium profile per account, `Partitions/acct-<id>` |
@@ -174,12 +207,12 @@ Each screen has its own, so the others keep working.
 |---|---|
 | `src/main` | Start-up, IPC allowlist, the Workspace, library and bundles, saved site passwords, logging, request resolver |
 | `src/ui` | Screens. No network access, no Node access |
-| `src/shared` | Types and validation shared by both sides |
+| `src/shared` | Types and validation shared by both sides, and the whole-code helpers and estimate |
 | `src/db` | SQLite store, migrations, cross-reference expansion |
 | `src/browser` | Account windows, navigation policy, pacing |
 | `src/sites` | The site adapter contract, the registry, the catalog, and the UpCodes module |
 | `src/extract` | The page reader, the tree builder, and the screenshot fallback's marks |
-| `src/document` | Tree schema, HTML, PDF, Word, verification, cross-reference parsing, the combined bundle PDF |
+| `src/document` | Tree schema, HTML, PDF, Word, verification, cross-reference parsing, reproducible output, the combined bundle PDF |
 | `src/pull` | The pull procedure |
 | `src/queue` | The scheduler |
 | `src/agent` | Claude client, prompts, tools, budgets, safety checks, runtime, the screenshot navigator |

@@ -8,26 +8,47 @@ export function escapeHtml(s: string): string {
   );
 }
 const tags: Partial<Record<Mark, string>> = { i: 'i', b: 'b', sup: 'sup', sub: 'sub' };
+const order: Mark[] = ['i', 'b', 'sup', 'sub'];
+/** Wrap already escaped HTML in the tags for the formatting marks it carries. */
+function wrap(html: string, marks: readonly Mark[] = []): string {
+  return order
+    .filter((m) => marks.includes(m))
+    .reduce((out, m) => '<' + tags[m] + '>' + out + '</' + tags[m] + '>', html);
+}
+/**
+ * The text as runs of printed formatting. Neighbouring runs that print the same, such as an
+ * italic phrase that is partly a link, are one run.
+ */
+export function printedRuns(text: string, spans: Span[]): { text: string; marks: Mark[] }[] {
+  const runs: { text: string; marks: Mark[] }[] = [];
+  for (const s of segments(text, spans)) {
+    const marks = order.filter((m) => s.marks.includes(m));
+    const last = runs[runs.length - 1];
+    if (last && last.marks.join() === marks.join()) last.text += s.text;
+    else runs.push({ text: s.text, marks });
+  }
+  return runs;
+}
 function styled(text: string, spans: Span[]): string {
-  return segments(text, spans)
-    .map((s) =>
-      s.marks.reduce((out, m) => {
-        const tag = tags[m];
-        return tag ? '<' + tag + '>' + out + '</' + tag + '>' : out;
-      }, escapeHtml(s.text)),
-    )
+  return printedRuns(text, spans)
+    .map((r) => wrap(escapeHtml(r.text), r.marks))
     .join('');
 }
 
-function blockHtml(b: Block): string {
+/** The pictures of a tree's image blocks, by sha256. */
+export type TreeImages = Readonly<Record<string, Buffer>>;
+
+function blockHtml(b: Block, images?: TreeImages): string {
   switch (b.type) {
     case 'heading': {
       const tag = 'h' + Math.min(4, b.depth + 2);
+      const tagsBefore = b.prefixTags?.length ? escapeHtml(b.prefixTags.join(' ')) + ' ' : '';
       return (
         '<' +
         tag +
         '>' +
-        escapeHtml([...(b.prefixTags ?? []), b.marker].join(' ')) +
+        tagsBefore +
+        wrap(escapeHtml(b.marker), b.markerMarks) +
         ' ' +
         styled(b.text, b.spans) +
         '</' +
@@ -38,11 +59,12 @@ function blockHtml(b: Block): string {
     case 'paragraph': {
       const prefix =
         b.variant === 'titled'
-          ? escapeHtml(b.marker!) +
+          ? wrap(escapeHtml(b.marker!), b.markerMarks) +
             ' <i>' +
             escapeHtml(b.title!) +
-            '</i>' +
-            escapeHtml(b.titleTerminator!) +
+            (b.titleTerminatorItalic
+              ? escapeHtml(b.titleTerminator!) + '</i>'
+              : '</i>' + escapeHtml(b.titleTerminator!)) +
             ' '
           : '';
       return (
@@ -67,7 +89,7 @@ function blockHtml(b: Block): string {
         '<div class="ol level-' +
         b.level +
         '"><div>' +
-        escapeHtml(b.marker) +
+        wrap(escapeHtml(b.marker), b.markerMarks) +
         '</div><div>' +
         styled(b.text, b.spans) +
         '</div></div>'
@@ -76,6 +98,19 @@ function blockHtml(b: Block): string {
       return '<div class="gap">· · ·</div>';
     case 'figure':
       return b.caption ? '<p>' + escapeHtml(b.caption) + '</p>' : '';
+    case 'image': {
+      const bytes = images?.[b.sha256];
+      // Without its picture the block prints as a gap, which the PDF check then refuses. A
+      // picture is never dropped without trace.
+      if (!bytes) return '<div class="gap">· · ·</div>';
+      return (
+        '<div class="img"><img alt="" src="data:image/png;base64,' +
+        bytes.toString('base64') +
+        '" style="width:' +
+        b.width +
+        'px"></div>'
+      );
+    }
     case 'table': {
       const rows = (r: typeof b.rows, tag: string) =>
         r
@@ -101,16 +136,28 @@ function blockHtml(b: Block): string {
               '</tr>',
           )
           .join('');
+      // Header rows are a real table head: Chromium repeats it on every page the table spans.
       return (
-        '<table>' +
+        '<table data-table="' +
+        escapeHtml(b.id) +
+        '">' +
         (b.caption ? '<caption>' + escapeHtml(b.caption) + '</caption>' : '') +
+        (b.header.length ? '<thead>' + rows(b.header, 'th') + '</thead>' : '') +
         '<tbody>' +
-        rows(b.header, 'th') +
         rows(b.rows, 'td') +
         '</tbody></table>'
       );
     }
   }
+}
+
+/**
+ * A label that must not end a page alone: an "Exception(s):" line or any other lead-in that ends
+ * with a colon, such as a list item that introduces the items below it. It moves with what follows.
+ */
+export function keepsWithNext(b: Block): boolean {
+  if (b.type === 'note' || b.type === 'list_item' || b.type === 'paragraph') return /:\s*$/.test(b.text);
+  return false;
 }
 
 let bundledFonts: string | undefined;
@@ -161,21 +208,57 @@ p{margin:0 0 9px;orphans:2;widows:2}.lp{text-indent:14px}
 .gap{color:#b5bcc4;text-align:center;letter-spacing:4px;margin:18px 0}
 table{width:100%;border-collapse:collapse;margin:6px 0 12px}caption{text-align:left;font-weight:bold;break-after:avoid}
 th,td{border:1px solid #bbc2c9;padding:3px 5px;vertical-align:top;text-align:left}th{background:#eff1f4}tr{break-inside:avoid}
+thead{break-after:avoid}tbody>tr:first-child{break-before:avoid}.kn{break-after:avoid}
+caption{font-size:10pt}@page wide{size:Letter landscape}.wide{page:wide}
+.img{margin:6px 0 12px;break-inside:avoid}.img img{display:block;max-width:100%;height:auto}
 @media screen{body{max-width:6.5in;margin:32px auto;padding:0 24px}}
 `;
 
 export function treeToHtml(
   tree: SectionTree,
-  opts: { viewer?: boolean; includeAdoptionTable?: boolean; embedFonts?: boolean } = {},
+  opts: {
+    viewer?: boolean;
+    includeAdoptionTable?: boolean;
+    embedFonts?: boolean;
+    images?: TreeImages;
+    /** Viewer only: pictures of flagged blocks' source regions, shown beside each block. */
+    crops?: Readonly<Record<string, Buffer>>;
+  } = {},
 ): string {
-  const body = exportBlocks(tree, opts.includeAdoptionTable).map((b) => {
+  const blocks = exportBlocks(tree, opts.includeAdoptionTable);
+  const body = blocks.map((b, i) => {
     const indent = (b.type === 'heading' ? Math.max(0, b.depth - 1) : b.depth) * 18;
     const attr = opts.viewer ? ' data-block-id="' + escapeHtml(b.id) + '"' : '';
-    return '<div' + attr + ' style="margin-left:' + indent + 'px">' + blockHtml(b) + '</div>';
+    const keep = i < blocks.length - 1 && keepsWithNext(b) ? ' class="kn"' : '';
+    const html =
+      '<div' +
+      attr +
+      keep +
+      ' style="margin-left:' +
+      indent +
+      'px">' +
+      blockHtml(b, opts.images) +
+      '</div>';
+    // In the viewer a flagged block sits beside a picture of the page it came from.
+    const crop = opts.viewer ? opts.crops?.[b.id] : undefined;
+    return crop
+      ? '<div class="review"><div class="mine">' +
+          html +
+          '</div><figure class="source"><img alt="The source page at this block" src="data:image/png;base64,' +
+          crop.toString('base64') +
+          '"><figcaption>On the source page</figcaption></figure></div>'
+      : html;
   });
-  const css = (opts.embedFonts === false ? '' : fonts()) + printStyle;
+  const reviewStyle =
+    opts.viewer && opts.crops && Object.keys(opts.crops).length
+      ? '@media screen{body{max-width:10in}}.review{display:flex;gap:14px;align-items:flex-start;' +
+        'border-left:3px solid #d8a13a;padding-left:8px;margin:4px 0}.review .mine{flex:1;min-width:0}' +
+        '.source{flex:0 0 42%;margin:0;border:1px dashed #c9b27c;padding:4px;background:#fffdf6}' +
+        '.source img{display:block;max-width:100%;height:auto}.source figcaption{font-size:8pt;color:#7a6a3c}'
+      : '';
+  const css = (opts.embedFonts === false ? '' : fonts()) + printStyle + reviewStyle;
   return (
-    '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'; font-src data:"><title>' +
+    '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'; font-src data:; img-src data:"><title>' +
     escapeHtml(tree.meta.headerLine) +
     '</title><style>' +
     css +

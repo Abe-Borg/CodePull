@@ -1,7 +1,8 @@
 // End-to-end automated pulls against the synthetic site, through the same Workspace operations
 // the renderer uses. Run after compiling: electron test/automation.electron.cjs
-const { app, session } = require('electron');
+const { app, dialog, session } = require('electron');
 const assert = require('node:assert/strict');
+const { createHash } = require('node:crypto');
 const path = require('node:path');
 const os = require('node:os');
 const fs = require('node:fs');
@@ -734,7 +735,116 @@ async function exercise() {
     await ws.account('done', A.id);
     await ws.pause(false);
 
-    // 13. A capture interrupted by a crash returns to the queue for the same account.
+    // 13. A whole code: its contents read once, then one job per chapter through the same queue,
+    // pacing and stop rules. A chapter the contents mark reserved is never loaded; one whose page
+    // prints it as reserved gets no document; a page the site does not have is a gap. The bundle
+    // lists every chapter, in order, with what became of it.
+    const N = { jurisdiction: 'nevada', codeId: 'example-mechanical-code-2024', edition: '2024' };
+    const loadsBeforeContents = viewerLoads(a).length;
+    const wholeCode = await ws.harvest({
+      ...N,
+      textBasis: 'jurisdiction_adopted',
+      accountId: A.id,
+      includeDocx: true,
+    });
+    assert.deepEqual(
+      viewerLoads(a).slice(loadsBeforeContents),
+      [fixture.mechanical],
+      'one page load drafts the plan: the contents',
+    );
+    assert.equal(wholeCode.status, 'draft', 'nothing is pulled before approval');
+    assert.deepEqual(
+      wholeCode.harvest.chapters.map((c) => [c.designation, c.contents]),
+      [
+        ['1', 'text'],
+        ['2', 'text'],
+        ['3', 'reserved'],
+        ['4', 'text'],
+        ['5', 'text'],
+        ['6', 'text'],
+        ['A', 'text'],
+      ],
+    );
+    assert.deepEqual(
+      wholeCode.items.map((i) => [i.section, i.scope, i.sourceUrl]),
+      [
+        ['1', 'chapter', fixture.origin + fixture.mech1],
+        ['2', 'chapter', fixture.origin + fixture.mech2],
+        ['4', 'chapter', fixture.origin + fixture.mech4],
+        ['5', 'chapter', fixture.origin + fixture.mech5],
+        ['6', 'chapter', fixture.origin + fixture.mech6],
+        ['A', 'chapter', fixture.origin + fixture.mechA],
+      ],
+    );
+    await ws.approve(wholeCode);
+    const chapterJobs = await until(
+      'every chapter job to finish',
+      (s) => {
+        const jobs = s.jobs.filter((j) => j.planId === wholeCode.id);
+        return (
+          jobs.length === 6 &&
+          jobs.every((j) => ['complete', 'blocked', 'failed'].includes(j.status)) &&
+          jobs
+        );
+      },
+      180_000,
+    );
+    const chapterJob = Object.fromEntries(chapterJobs.map((j) => [j.target.section, j]));
+    for (const n of ['1', '2', '4', 'A'])
+      assert.ok(chapterJob[n].status === 'complete' && chapterJob[n].pullId, 'chapter ' + n + ' pulled');
+    assert.deepEqual(
+      tree(chapterJob['1'].pullId)
+        .blocks.filter((x) => x.type === 'heading')
+        .map((x) => x.marker),
+      ['Chapter 1', '101.1', '101.2'],
+      'one document holds the whole chapter',
+    );
+    assert.equal(chapterJob['6'].status, 'complete');
+    assert.equal(chapterJob['6'].pullId, undefined, 'a chapter printed as reserved has no document');
+    assert.match(chapterJob['6'].detail, /^Reserved/);
+    assert.notEqual(chapterJob['5'].status, 'complete');
+    assert.ok(
+      !a.state.requests.includes(fixture.mech3),
+      'a chapter reserved in the contents is never loaded',
+    );
+    const chapterDir = path.join(workDir, 'whole-code');
+    fs.mkdirSync(chapterDir);
+    const chooseFolder = dialog.showOpenDialog;
+    dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [chapterDir] });
+    let codeBundle;
+    try {
+      codeBundle = await ws.bundle(wholeCode.id);
+    } finally {
+      dialog.showOpenDialog = chooseFolder;
+    }
+    const codeManifest = JSON.parse(fs.readFileSync(path.join(codeBundle, 'manifest.json'), 'utf8'));
+    assert.deepEqual(
+      codeManifest.harvest.chapters.map((c) => [c.title, c.status]),
+      [
+        ['Chapter 1 Administration Samples', 'TEXT'],
+        ['Chapter 2 Formatting Samples', 'TEXT'],
+        ['Chapter 3 [Reserved]', 'RESERVED'],
+        ['Chapter 4 Long Samples', 'TEXT'],
+        ['Chapter 5 Sample Hydronics', 'GAP'],
+        ['Chapter 6 Sample Plumbing', 'RESERVED'],
+        ['Appendix A Sample Appendix', 'TEXT'],
+      ],
+    );
+    for (const c of codeManifest.harvest.chapters.filter((x) => x.status === 'TEXT')) {
+      const bytes = fs.readFileSync(path.join(codeBundle, c.pdf));
+      assert.equal(createHash('sha256').update(bytes).digest('hex'), c.sha256, c.title + ' checksum');
+      assert.ok(c.pages >= 1 && c.sourceUrl && c.pulledAt, c.title + ' record');
+    }
+    const codeIndex = fs.readFileSync(path.join(codeBundle, 'INDEX.md'), 'utf8');
+    assert.match(codeIndex, /## Chapters/);
+    assert.match(codeIndex, /\| 3 \| Chapter 3 \\\[Reserved\\\] \| RESERVED \|/);
+    assert.match(codeIndex, /\| 5 \| Chapter 5 Sample Hydronics \| GAP \|/);
+    assert.match(
+      fs.readFileSync(path.join(codeBundle, 'GAPS.md'), 'utf8'),
+      /## Reserved chapters[\s\S]*§ 6 — Printed as reserved on its page\./,
+    );
+
+    // 14. A capture interrupted by a crash returns to the queue for the same account.
     const interrupted = await quick(A.id, target(E, '700.16'), { forceRefresh: true });
     await finished(interrupted);
     store.run(
@@ -760,7 +870,8 @@ async function exercise() {
         'reuse of a loaded chapter at the page-load limit, a stop that only Resume clears, a human check served as "denied", ' +
         'a server fault retried, an account stopped after three unreadable pulls, a watch window that loads nothing, ' +
         'network retry, not-found stop, manual reassignment, ' +
-        'forbidden addresses, text-free diagnostics, capture by hand and crash recovery.',
+        'forbidden addresses, text-free diagnostics, capture by hand, a whole code chapter by chapter (reserved and missing ' +
+        'chapters included) with its chapter index, and crash recovery.',
     );
   } finally {
     await ws.stop().catch(() => {});

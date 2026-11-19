@@ -16,12 +16,11 @@ export const section = z
   .string()
   .transform(canonicalSection)
   .pipe(
-    z
-      .string()
-      .regex(
-        /^[A-Z]*\d+[A-Z]?(?:[.-]\d+[A-Z]?)*(?:\([a-z0-9]+\))*$/i,
-        'Enter a section identifier such as 695.3 or 695.4(B).',
-      ),
+    z.string().regex(
+      // A section, or the letter of an appendix pulled whole.
+      /^(?:[A-Z]*\d+[A-Z]?(?:[.-]\d+[A-Z]?)*(?:\([a-z0-9]+\))*|[A-Z]{1,2})$/i,
+      'Enter a section identifier such as 695.3 or 695.4(B).',
+    ),
   );
 export const target = z.object({
   jurisdiction: slug,
@@ -80,6 +79,33 @@ export const plan = z.object({
   maxXrefPerParent: z.number().int().min(0).max(10).optional(),
   reviewedReferenceKeys: z.array(z.string()).optional(),
   bundlePath: z.string().optional(),
+  harvest: z
+    .object({
+      jurisdiction: slug,
+      codeId: slug,
+      edition: z.string().regex(/^(?:19|20)\d{2}$/),
+      readAt: z.string(),
+      chapters: z
+        .array(
+          z.object({
+            designation: z.string().max(12).optional(),
+            title: z.string().max(200),
+            url: viewerUrl,
+            contents: z.enum(['text', 'reserved', 'gap']),
+            itemId: z.string().optional(),
+          }),
+        )
+        .max(400),
+    })
+    .optional(),
+});
+export const harvestRequest = z.object({
+  jurisdiction: slug,
+  codeId: slug,
+  edition: z.string().regex(/^(?:19|20)\d{2}$/),
+  textBasis: z.enum(['jurisdiction_adopted', 'model_via_unamended_page']),
+  accountId: id,
+  includeDocx: z.boolean(),
 });
 export const draft = z.object({
   mode: z.enum(['quick', 'project']),

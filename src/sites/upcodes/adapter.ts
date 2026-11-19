@@ -1,5 +1,7 @@
+import { createHash } from 'node:crypto';
 import { blockedByStatus } from '../../browser/policy';
 import { findCrossReferences } from '../../document/references';
+import { flaggedBlocks } from '../../document/verify';
 import { buildCapture } from '../../extract/build-tree';
 import {
   harvestLinks,
@@ -24,6 +26,7 @@ import {
   type PageMeta,
   type ResolvedUrl,
   type SiteAdapter,
+  type SourceCapture,
   type TypeSaved,
   type TocChapter,
 } from '../adapter';
@@ -65,6 +68,62 @@ const titled = (slug: string) =>
     )
     .join(' ');
 type Probe = ReturnType<typeof renderProbe>;
+
+/**
+ * Keep the figures, diagrams and equations the reader found as the pictures the page drew. Each
+ * captured gap line gains its image; one that could not be captured stays a gap and says why.
+ * Returns the pictures by sha256.
+ */
+async function captureFigures(ctx: PageCtx, data: DomCapture): Promise<Record<string, Buffer>> {
+  const targets = data.lines.flatMap((line, index) =>
+    line.kind === 'gap' && line.capture ? [{ key: String(index), ...line.capture }] : [],
+  );
+  if (!targets.length) return {};
+  const shots = await ctx.driver.captureElements(ctx.accountId, targets, ctx.signal);
+  const images: Record<string, Buffer> = {};
+  for (const target of targets) {
+    const line = data.lines[Number(target.key)]!;
+    if (line.kind !== 'gap') continue;
+    const shot = shots.get(target.key);
+    if (!shot) {
+      line.detail +=
+        ' It could not be kept as an image: the account window did not draw it, it was blank, or it did not fit in the window.';
+      continue;
+    }
+    const sha256 = createHash('sha256').update(shot.png).digest('hex');
+    line.image = {
+      sha256,
+      width: Math.round(shot.width * 100) / 100,
+      height: Math.round(shot.height * 100) / 100,
+      pixelWidth: shot.pixelWidth,
+      pixelHeight: shot.pixelHeight,
+    };
+    images[sha256] = shot.png;
+  }
+  return images;
+}
+const withImages = <T extends { tree: { blocks: { type: string }[] } }>(
+  capture: T,
+  images: Record<string, Buffer>,
+): T & { images?: Record<string, Buffer> } =>
+  Object.keys(images).length ? { ...capture, images } : capture;
+
+/**
+ * For review: a picture of the source region of each block a check will flag, taken now, while the
+ * page is open. An empty capture just means no picture. The page must not have changed meanwhile.
+ */
+async function cropFlagged(ctx: PageCtx, capture: SourceCapture, url: string): Promise<SourceCapture> {
+  const { anchors, ...rest } = capture;
+  const flagged = flaggedBlocks(capture.tree, capture.rawLines, capture.boundaryConfirmed);
+  if (!flagged.length) return rest;
+  const targets = flagged.flatMap((id) => (anchors?.[id] ? [{ key: id, ...anchors[id]! }] : []));
+  const shots = targets.length
+    ? await ctx.driver.captureElements(ctx.accountId, targets, ctx.signal).catch(() => new Map())
+    : new Map();
+  const crops: Record<string, Buffer> = {};
+  if (ctx.driver.currentUrl(ctx.accountId) === url) for (const [id, shot] of shots) crops[id] = shot.png;
+  return { ...rest, review: { flagged: flagged.length, crops } };
+}
 type Link = { path: string; label: string };
 
 function locateSpec(target: CaptureTarget): LocateSpec {
@@ -87,12 +146,12 @@ function pageFailure(error: PageError): never {
     error.message,
   );
 }
-async function settled(ctx: PageCtx, timeoutMs = 30_000) {
+async function settled(ctx: PageCtx, wholeChapter = false, timeoutMs = 30_000) {
   return ctx.driver.waitFor<Probe>(
     ctx.accountId,
     renderProbe,
     [1200],
-    (p) => p.stable && (p.headings > 0 || p.quietFor > 6000),
+    (p) => p.stable && (p.headings > 0 || (wholeChapter && p.chapters > 0) || p.quietFor > 6000),
     { timeoutMs, pollMs: 300, signal: ctx.signal },
   );
 }
@@ -372,7 +431,7 @@ export const upcodes: SiteAdapter = Object.freeze({
         const result = await driver.open(accountId, resolved.url, { signal: ctx.signal });
         await judgeLoad(ctx, result.status);
       }
-      const probe = await settled(ctx);
+      const probe = await settled(ctx, !!opts.wholeChapter);
       await stopIfBlocked(ctx);
       const finalUrl = driver.currentUrl(accountId);
       const identity = parseViewerURL(finalUrl);
@@ -390,7 +449,8 @@ export const upcodes: SiteAdapter = Object.freeze({
           'not_found',
           NAME + ' opened a different code than the one requested. Check the code and jurisdiction.',
         );
-      if (!probe || !probe.headings)
+      // A whole chapter may print only its heading, as a reserved chapter does.
+      if (!probe || !(probe.headings || (opts.wholeChapter && probe.chapters)))
         throw new BlockedError(
           'layout_changed',
           'The page finished loading without any numbered section headings. It may need sign-in, or its layout has changed.',
@@ -434,15 +494,21 @@ export const upcodes: SiteAdapter = Object.freeze({
     const { driver, accountId } = ctx;
     const url = driver.currentUrl(accountId);
     const identity = parseViewerURL(url);
-    const data = await driver.evaluate<DomCapture | PageError>(accountId, readLocated, [
-      locateSpec(target),
-      target.edition,
-    ]);
+    // A whole chapter can be long. Reading it may take longer than a section, and its capture is
+    // larger; the comparison with Chromium's own reading is the same.
+    const whole = target.scope?.kind === 'chapter';
+    const data = await driver.evaluate<DomCapture | PageError>(
+      accountId,
+      readLocated,
+      [locateSpec(target), target.edition],
+      whole ? { timeoutMs: 90_000 } : undefined,
+    );
     if ('error' in data) pageFailure(data);
     await driver.renderedMarkers(accountId, data);
+    const images = await captureFigures(ctx, data);
     if (driver.currentUrl(accountId) !== url || driver.isLoading(accountId))
       throw new BlockedError('layout_changed', 'The page changed during capture. The pull was stopped.');
-    if (Buffer.byteLength(JSON.stringify(data)) > 5_000_000)
+    if (Buffer.byteLength(JSON.stringify(data)) > (whole ? 60_000_000 : 5_000_000))
       throw new BlockedError('layout_changed', 'The section exceeds the capture size limit.');
     // Provenance names the section itself, whichever fragment the reused chapter page was opened with.
     const anchor = anchorFor(target);
@@ -456,7 +522,11 @@ export const upcodes: SiteAdapter = Object.freeze({
       signals: data.signals,
       reused: opened.reused,
     });
-    return buildCapture(source, target, data, ADAPTER_VERSION);
+    return cropFlagged(
+      ctx,
+      withImages(buildCapture(source, target, data, ADAPTER_VERSION), images),
+      url,
+    );
   },
 
   async captureSelection(ctx: PageCtx, target: CaptureTarget, confirmedBanner?: string) {
@@ -492,6 +562,7 @@ export const upcodes: SiteAdapter = Object.freeze({
       throw new BlockedError('user_action_required', data.message);
     }
     await driver.renderedMarkers(accountId, data);
+    const images = await captureFigures(ctx, data);
     if (driver.currentUrl(accountId) !== url || driver.isLoading(accountId))
       throw new BlockedError(
         'layout_changed',
@@ -499,6 +570,10 @@ export const upcodes: SiteAdapter = Object.freeze({
       );
     if (Buffer.byteLength(JSON.stringify(data)) > 5_000_000)
       throw new BlockedError('layout_changed', 'The selected section exceeds the capture size limit.');
-    return buildCapture(parseViewerURL(url), target, data, ADAPTER_VERSION);
+    return cropFlagged(
+      ctx,
+      withImages(buildCapture(parseViewerURL(url), target, data, ADAPTER_VERSION), images),
+      url,
+    );
   },
 } satisfies SiteAdapter & { isViewer(url: string): boolean; adoptionLabel(text: string): boolean });

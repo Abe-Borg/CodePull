@@ -1,7 +1,14 @@
 import { BrowserWindow, WebContentsView, session, type Event, type WebContents } from 'electron';
 import { readRenderedMarkers } from '../extract/rendered-markers';
-import type { DomCapture } from '../extract/page';
-import { BlockedError, Halted, NetworkError, type SiteDriver } from '../sites/adapter';
+import { elementBox, type DomCapture } from '../extract/page';
+import {
+  BlockedError,
+  Halted,
+  NetworkError,
+  type CaptureRequest,
+  type CapturedImage,
+  type SiteDriver,
+} from '../sites/adapter';
 import { focusedField } from '../sites/upcodes/sign-in';
 import { isolated } from './isolated';
 import type { Pacing } from './pacing';
@@ -38,6 +45,23 @@ const secure = {
 const toolbarHeight = 88;
 const IDLE_MS = 10 * 60_000;
 const EVALUATE_MS = 20_000;
+/** At most this many pictures are captured from one page read. */
+const MAX_CAPTURES = 60;
+const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+/** A picture of one flat colour holds nothing to compare: the view drew no content there. */
+function blank(image: Electron.NativeImage): boolean {
+  const bitmap = image.toBitmap();
+  if (bitmap.length < 4) return true;
+  const [b, g, r] = [bitmap[0]!, bitmap[1]!, bitmap[2]!];
+  for (let i = 4; i + 2 < bitmap.length; i += 4)
+    if (
+      Math.abs(bitmap[i]! - b) > 6 ||
+      Math.abs(bitmap[i + 1]! - g) > 6 ||
+      Math.abs(bitmap[i + 2]! - r) > 6
+    )
+      return false;
+  return true;
+}
 const toolbar = (site: string) =>
   `<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; form-action https://controls.invalid"><title>CodePull account browser</title>
 <style>*{box-sizing:border-box}body{margin:0;background:#f7f8f5;color:#243930;font:14px system-ui}nav{display:flex;align-items:center;gap:8px;padding:10px 14px 5px}a,button{border:1px solid #c6d2c9;border-radius:5px;padding:6px 10px;background:white;text-decoration:none;color:#243930;white-space:nowrap;font:inherit}a.primary{background:#00794c;border-color:#00794c;color:white}form{display:flex;gap:5px;flex:1}input{flex:1;min-width:80px;border:1px solid #c6d2c9;border-radius:5px;padding:6px 9px;font:inherit}p{margin:3px 14px;color:#3d5349;font-size:12px}a:focus-visible,input:focus-visible,button:focus-visible{outline:2px solid #00794c}</style>
@@ -556,8 +580,14 @@ export class ElectronViewDriver {
     const a = this.views.get(accountId);
     return a?.banner && a.banner.url === this.currentUrl(accountId) ? a.banner.text : undefined;
   }
-  async evaluate<T>(accountId: string, main: Function, args: unknown[] = []): Promise<T> {
+  async evaluate<T>(
+    accountId: string,
+    main: Function,
+    args: unknown[] = [],
+    opts: { timeoutMs?: number } = {},
+  ): Promise<T> {
     const a = this.require(accountId);
+    const limit = Math.min(Math.max(opts.timeoutMs ?? EVALUATE_MS, 1000), 120_000);
     a.busy++;
     let timer: NodeJS.Timeout | undefined;
     try {
@@ -567,7 +597,7 @@ export class ElectronViewDriver {
         new Promise<never>((_resolve, reject) => {
           timer = setTimeout(
             () => reject(new NetworkError('The page did not answer. It may still be loading.')),
-            EVALUATE_MS,
+            limit,
           );
         }),
       ]);
@@ -601,6 +631,78 @@ export class ElectronViewDriver {
   }
   async renderedMarkers(accountId: string, capture: DomCapture): Promise<void> {
     await readRenderedMarkers(this.require(accountId).view.webContents, capture);
+  }
+  /**
+   * Pictures of elements of the account's page, from what the view has drawn: no page load. A
+   * hidden window may paint nothing, so it is shown without focus, as a watch window is, and hidden
+   * again afterwards. An element that is gone, moved, changed size or does not fit in the window,
+   * and a capture that comes back empty or blank, give nothing for that key.
+   */
+  async captureElements(
+    accountId: string,
+    targets: CaptureRequest[],
+    signal?: AbortSignal,
+  ): Promise<Map<string, CapturedImage>> {
+    const out = new Map<string, CapturedImage>();
+    if (!targets.length) return out;
+    const a = this.require(accountId);
+    const wc = a.view.webContents;
+    let shown = false;
+    if (!this.visible(a)) {
+      shown = a.shownToLook = true;
+      a.host.showInactive();
+      this.events.changed();
+      await pause(250);
+    }
+    void this.setToolbar(a, 'CodePull is keeping the pictures of this section as images.');
+    try {
+      for (const target of targets.slice(0, MAX_CAPTURES)) {
+        if (signal?.aborted || wc.isDestroyed()) break;
+        const box = await this.evaluate<ReturnType<typeof elementBox>>(accountId, elementBox, [
+          target.path,
+        ]).catch(() => null);
+        if (
+          !box ||
+          box.tag !== target.tag ||
+          Math.abs(box.width - target.width) > 2 ||
+          Math.abs(box.height - target.height) > 2 ||
+          box.x < -0.5 ||
+          box.y < -0.5 ||
+          box.x + box.width > box.viewWidth + 0.5 ||
+          box.y + box.height > box.viewHeight + 0.5
+        )
+          continue;
+        // Let the scrolled page paint before it is captured.
+        await pause(150);
+        let timer: NodeJS.Timeout | undefined;
+        const image = await Promise.race([
+          wc.capturePage({
+            x: Math.max(0, Math.floor(box.x)),
+            y: Math.max(0, Math.floor(box.y)),
+            width: Math.max(1, Math.ceil(box.width)),
+            height: Math.max(1, Math.ceil(box.height)),
+          }),
+          new Promise<undefined>((resolve) => {
+            timer = setTimeout(() => resolve(undefined), EVALUATE_MS);
+          }),
+        ])
+          .catch(() => undefined)
+          .finally(() => clearTimeout(timer));
+        if (!image || image.isEmpty() || blank(image)) continue;
+        const size = image.getSize();
+        out.set(target.key, {
+          png: image.toPNG(),
+          width: box.width,
+          height: box.height,
+          pixelWidth: size.width,
+          pixelHeight: size.height,
+        });
+      }
+    } finally {
+      if (shown) this.stopLooking(accountId);
+      a.lastUsed = Date.now();
+    }
+    return out;
   }
   /**
    * A screenshot of the account's page as it is now, for the screenshot fallback. A hidden window
@@ -705,9 +807,10 @@ export function pacedDriver(
     status: (id) => driver.status(id),
     pageAge: (id) => driver.pageAge(id),
     isLoading: (id) => driver.isLoading(id),
-    evaluate: (id, main, args) => driver.evaluate(id, main, args),
+    evaluate: (id, main, args, opts) => driver.evaluate(id, main, args, opts),
     waitFor: (id, main, args, until, opts) => driver.waitFor(id, main, args, until, opts),
     renderedMarkers: (id, capture) => driver.renderedMarkers(id, capture),
+    captureElements: (id, targets, signal) => driver.captureElements(id, targets, signal),
     settle: (id, signal) => pacing.intraChapter(id, signal),
     invalidate: (id) => driver.invalidate(id),
     openSignIn: async (accountId, url, opts) => {

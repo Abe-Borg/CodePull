@@ -3,11 +3,12 @@ import {
   sectionMarker,
   validateTree,
   type Block,
+  type Mark,
   type Scope,
   type Span,
 } from '../document/tree';
 import { reviewHints } from '../document/hints';
-import type { DomCapture, VisibleLine } from './page';
+import type { Anchor, DomCapture, VisibleLine } from './page';
 import {
   BlockedError,
   type CaptureTarget,
@@ -17,7 +18,7 @@ import {
 
 /** A printed designation at the start of a heading. The marker is kept exactly as printed. */
 const markerPattern =
-  /^(?<prefix>(?:\[[A-Za-z]+\]\s+)*)(?<marker>(?:(?:Section|Article|Chapter|§)\s+)?(?:[A-Za-z]*\d+[A-Za-z]?(?:[.-]\d+[A-Za-z]?)*(?:\([\w]+\))*\*?|\([\w]+\)|[a-z]\.))(?=\s|$)\s*/i;
+  /^(?<prefix>(?:\[[A-Za-z]+\]\s+)*)(?<marker>(?:Appendix|Annex)\s+(?:\d+|[A-Za-z]{1,2})(?=\s|$)|(?:(?:Section|Article|Chapter|§)\s+)?(?:[A-Za-z]*\d+[A-Za-z]?(?:[.-]\d+[A-Za-z]?)*(?:\([\w]+\))*\*?|\([\w]+\)|[a-z]\.))(?=\s|$)\s*/i;
 const listPrefix = /^(\([\w]+\)|[\w]+[.)]|[•◦▪])\s+/;
 const plainListPrefix = /^(\(\d+\)|\d+\.|[a-z]\.)\s+(?=\S)/;
 const agencies =
@@ -38,6 +39,20 @@ function markSource(text: string, spans: Span[]) {
   for (const m of text.matchAll(/\[\d+:[\w.()–-]+\]/g))
     result.push({ start: m.index, end: m.index + m[0].length, marks: ['xref_extract'] });
   return result;
+}
+const FORMAT: readonly Mark[] = ['i', 'b', 'sup', 'sub'];
+/** The formatting marks set over all of [start, end), e.g. an italic marker in amended text. */
+function marksOver(spans: Span[], start: number, end: number): Mark[] | undefined {
+  if (end <= start) return;
+  const marks = [
+    ...new Set(
+      spans
+        .filter((s) => s.start <= start && s.end >= end)
+        .flatMap((s) => s.marks)
+        .filter((m) => FORMAT.includes(m)),
+    ),
+  ];
+  return marks.length ? marks : undefined;
 }
 /** The spans that fall inside [from, to), re-based to `from`. */
 function slice(spans: Span[], from: number, to = Infinity) {
@@ -73,10 +88,14 @@ function titled(text: string, spans: Span[]) {
   if (!title.trim() || /[.:;]/.test(title) || !body) return;
   if (normalizeForCompare([lead[1], title + terminator, body].join(' ')) !== normalizeForCompare(text))
     return;
+  const markerMarks = marksOver(spans, 0, lead[1]!.length);
   return {
     marker: lead[1]!,
+    ...(markerMarks && { markerMarks }),
     title,
     titleTerminator: terminator,
+    // The page sets the period or colon inside the italic title.
+    ...(inside && { titleTerminatorItalic: true }),
     text: body,
     spans: slice(spans, text.length - body.length),
   };
@@ -172,7 +191,7 @@ export function buildCapture(
   const levels: { kind: string; last: number }[] = [];
   const depthFor = (printed: string) => {
     const m = printed.replace(/\*$/, '');
-    const keyword = /^(Section|Article|Chapter|§)\s+/i.exec(m);
+    const keyword = /^(Section|Article|Chapter|Appendix|Annex|§)\s+/i.exec(m);
     const paren = /^\(([A-Za-z]+|\d+)\)$/.exec(m);
     const number = keyword ? m.slice(keyword[0].length) : m;
     const kind =
@@ -200,12 +219,35 @@ export function buildCapture(
     levels[levels.length - 1]!.last = ordinal;
     return levels.length - 1;
   };
-  const nextBase = () => ({
-    id: 'b' + String(blocks.length + 1).padStart(4, '0'),
-    depth,
-    domRef: { index: rawLines.length },
-  });
+  // Where each flaggable block sits on the page: the first block made from a line that has one.
+  const anchors: Record<string, Anchor> = {};
+  let current: DomCapture['lines'][number] | undefined;
+  const anchored = new Set<object>();
+  const nextBase = () => {
+    const id = 'b' + String(blocks.length + 1).padStart(4, '0');
+    if (current?.anchor && !anchored.has(current)) {
+      anchors[id] = current.anchor;
+      anchored.add(current);
+    }
+    return { id, depth, domRef: { index: rawLines.length } };
+  };
   for (const line of data.lines) {
+    current = line;
+    if (line.kind === 'gap' && line.image && line.capture) {
+      // A picture the page drew, kept as it is. It adds no source line: it holds no text.
+      blocks.push({
+        ...nextBase(),
+        type: 'image',
+        kind: line.capture.equation ? 'equation' : 'figure',
+        sha256: line.image.sha256,
+        mime: 'image/png',
+        width: line.image.width,
+        height: line.image.height,
+        pixelWidth: line.image.pixelWidth,
+        pixelHeight: line.image.pixelHeight,
+      });
+      continue;
+    }
     if (line.kind === 'gap') {
       blocks.push({
         ...nextBase(),
@@ -261,11 +303,11 @@ export function buildCapture(
         scope.kind === 'article'
           ? marker.replace(/^(?:Article|Section)\s+/i, '')
           : scope.kind === 'chapter'
-            ? marker.replace(/^Chapter\s+/i, '')
+            ? marker.replace(/^(?:Chapter|Appendix|Annex)\s+/i, '')
             : marker;
       if (scope.kind === 'article' && !/^(?:Article|Section)\s+/i.test(marker))
         mismatch('Begin the selection at the printed article heading.');
-      if (scope.kind === 'chapter' && !/^Chapter\s+/i.test(marker))
+      if (scope.kind === 'chapter' && !/^(?:Chapter|Appendix|Annex)\s+/i.test(marker))
         mismatch('Begin the selection at the printed chapter heading.');
       firstMarker = canonicalMarker(scopedMarker);
       const sub =
@@ -281,7 +323,10 @@ export function buildCapture(
     if (marker && (first || line.heading || runIn) && !line.listLevel) {
       const current = canonicalMarker(marker);
       if (!located && !first) {
-        if (/^Chapter\s+/i.test(marker) || (scope.kind !== 'chapter' && /^Article\s+/i.test(marker)))
+        if (
+          /^(?:Chapter|Appendix|Annex)\s+/i.test(marker) ||
+          (scope.kind !== 'chapter' && /^Article\s+/i.test(marker))
+        )
           mismatch('The selection extends into the next article or chapter. End before its heading.');
         if (
           /^[A-Za-z]?\d+\./.test(current) &&
@@ -301,10 +346,13 @@ export function buildCapture(
       depth = depthFor(marker);
       const headingEnd = runIn ? boldPrefix : text.length;
       const headingText = text.slice(0, headingEnd).trimEnd();
+      const markerAt = match!.groups!.prefix?.length ?? 0;
+      const markerMarks = marksOver(spans, markerAt, markerAt + marker.length);
       blocks.push({
         ...nextBase(),
         type: 'heading',
         marker,
+        ...(markerMarks && { markerMarks }),
         prefixTags: match!.groups!.prefix?.trim().split(/\s+/).filter(Boolean),
         text: headingText.slice(match![0].length),
         spans: slice(spans, match![0].length, headingText.length),
@@ -343,11 +391,14 @@ export function buildCapture(
         : /^[a-z]\.$/.test(itemMarker) && previous?.type === 'list_item'
           ? 2
           : 1;
+      // A marker drawn by CSS is styled as its pseudo-element is; a printed one as its own text.
+      const markerMarks = line.cssMarker ? line.markerMarks : marksOver(spans, 0, prefix![1]!.length);
       blocks.push({
         ...nextBase(),
         type: 'list_item',
         level,
         marker: itemMarker,
+        ...(markerMarks?.length && { markerMarks }),
         text: text.slice(skip),
         spans: slice(spans, skip),
         provenance: {
@@ -401,7 +452,7 @@ export function buildCapture(
     const peer =
       nextMarker &&
       (scope.kind === 'chapter'
-        ? /^Chapter\s+/i.test(nextMarker)
+        ? /^(?:Chapter|Appendix|Annex)\s+/i.test(nextMarker)
         : scope.kind === 'article'
           ? /^(?:Chapter|Article)\s+/i.test(nextMarker)
           : scope.kind === 'subsection' &&
@@ -483,6 +534,7 @@ export function buildCapture(
     narrowedSection,
     outline: data.outline,
     adoptionTable,
+    anchors,
   };
 }
 export type { VisibleLine };

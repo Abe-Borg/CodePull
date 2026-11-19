@@ -11,6 +11,18 @@ const chapter8 = electrical + '/chapter/8/communications';
 // Reached only by a link on chapter 8: no numbering convention or catalog entry leads here.
 const chapter8b = electrical + '/chapter/8b/communications-continued';
 const chapter9 = fire + '/chapter/9/fire-protection';
+// A third code, for what the documents must reproduce: formatting, figures, tables, site chrome
+// inside a section, a long chapter, a reserved chapter and an appendix. Every word is invented.
+const mechanical = '/viewer/nevada/example-mechanical-code-2024';
+const mech1 = mechanical + '/chapter/1/administration-samples';
+const mech2 = mechanical + '/chapter/2/formatting-samples';
+const mech3 = mechanical + '/chapter/3/reserved';
+const mech4 = mechanical + '/chapter/4/long-samples';
+const mechA = mechanical + '/chapter/appendix-a/sample-appendix';
+// Listed in the contents, but the site has no such page: a chapter that cannot be pulled.
+const mech5 = mechanical + '/chapter/5/sample-hydronics';
+// Listed as an ordinary chapter, but its page prints it as reserved.
+const mech6 = mechanical + '/chapter/6/sample-plumbing';
 
 const page = (title, body, head = '') =>
   `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>${title}</title>${head}</head><body>${body}</body></html>`;
@@ -162,6 +174,178 @@ const chapterNine = page(
   </div><div class="foot">Terms of Service</div>`,
   '<style>.group{text-transform:uppercase}.sub{margin-left:18px}.item{margin-left:24px}</style>',
 );
+const mechanicalRoot = page(
+  'Example Mechanical Code 2024 | UpCodes',
+  `${chrome('Example Mechanical Code 2024')}<main><h1>Example Mechanical Code 2024</h1><nav><ol>
+   <li><a href="${mech1}">Chapter 1 Administration Samples</a></li>
+   <li><a href="${mech2}">Chapter 2 Formatting Samples</a></li>
+   <li><a href="${mech3}">Chapter 3 [Reserved]</a></li>
+   <li><a href="${mech4}">Chapter 4 Long Samples</a></li>
+   <li><a href="${mech5}">Chapter 5 Sample Hydronics</a></li>
+   <li><a href="${mech6}">Chapter 6 Sample Plumbing</a></li>
+   <li><a href="${mechA}">Appendix A Sample Appendix</a></li></ol></nav></main>${footer}`,
+);
+const mechanicalPage = (title, body, style = '') =>
+  page(
+    title + ' | Example Mechanical Code 2024 | UpCodes',
+    `${chrome('Example Mechanical Code 2024')}
+    <div class="adoption"><span>Adopts With Amendments</span> <span>Sample Model Code, 2024</span></div>
+    <main>${body}</main>${footer}`,
+    listStyles + '<style>' + style + '</style>',
+  );
+const mechanicalOne = mechanicalPage(
+  'Chapter 1 Administration Samples',
+  `<h1>Chapter 1 Administration Samples</h1>
+   <h2 id="101.1">101.1 Sample Title</h2><p>These placeholder rules are the sample mechanical code.</p>
+   <h2 id="101.2">101.2 Sample Scope</h2><p>This sample code covers placeholder equipment.</p>`,
+);
+// The formatting checklist: defined terms, mixed fractions, units, marks, italic amendments and
+// titles, and nested list markers drawn by CSS counters.
+const formattingStyles = `
+  .up{vertical-align:super;font-size:smaller}.down{vertical-align:sub;font-size:smaller}
+  .upright{font-style:normal}
+  .content-root .roman>li:before{content:"(" counter(list,lower-roman) ")"}
+  .promo{background:#eef4ff;border-radius:8px;padding:8px 12px;margin:8px 0}
+  .strip{display:flex;gap:8px;overflow-x:auto}.card{border:1px solid #dde;border-radius:6px;padding:6px;min-width:150px}
+  .badge{display:inline-block;background:#ffe9a8;border-radius:9px;padding:0 6px;font-size:11px}
+  .related{border:1px solid #dde;box-shadow:0 1px 3px rgba(0,0,0,.15);padding:8px}`;
+// Small invented pictures for the chrome cards. They show nothing but shapes.
+const thumb = (fill) =>
+  'data:image/svg+xml;base64,' +
+  Buffer.from(
+    `<svg xmlns="http://www.w3.org/2000/svg" width="120" height="70"><rect width="120" height="70" fill="${fill}"/><circle cx="60" cy="35" r="20" fill="#fff"/></svg>`,
+  ).toString('base64');
+// Site chrome placed inside a section's content. None of it is code text.
+const chromeSection = `
+  <h2 id="201.6">201.6 Sample Ventilation <span class="badge">Updated</span></h2>
+  <p>Sample rooms shall be ventilated at the placeholder rate.</p>
+  <div class="promo"><p>Unlock sample diagrams for every section of this placeholder code.</p>
+    <a href="/pricing">See plans and pricing</a></div>
+  <div class="strip" aria-roledescription="carousel"><div class="card"><img src="${thumb('#c33')}" width="120" height="70" alt=""><a href="https://shop.example.test/fan">Sample Fan 3000</a></div>
+    <div class="card"><img src="${thumb('#3a3')}" width="120" height="70" alt=""><a href="https://shop.example.test/duct">Sample Duct Kit</a></div></div>
+  <p>Exhaust openings shall face away from <span class="badge">New</span> sample intakes.</p>
+  <div class="strip"><div class="card"><img src="${thumb('#33c')}" width="120" height="70" alt=""><a href="https://shop.example.test/grille">Sample Grille Pro</a></div>
+    <div class="card"><img src="${thumb('#c3c')}" width="120" height="70" alt=""><a href="https://shop.example.test/filter">Sample Filter Max</a></div></div>
+  <div class="related"><h4>Related diagrams</h4><a href="/diagrams/12"><img src="${thumb('#999')}" width="120" height="70" alt=""> Sample duct diagram</a>
+    <a href="/diagrams/13"><img src="${thumb('#666')}" width="120" height="70" alt=""> Sample fan diagram</a></div>
+  <div role="complementary"><p>Did you know? Sample tips appear here.</p></div>
+  <p>Sample filters shall be replaced at the placeholder interval.</p>`;
+const formattingSections = `
+  <h2 id="201.1">201.1 Sample Terms</h2>
+  <p>Every <i>public</i> <i>way</i> shall stay clear. Two <a href="${mech2}#202.4"><i>public way</i></a><i>s</i> may meet at a <span class="term" role="button" tabindex="0"><em>sample landing</em></span>.</p>
+  <h2 id="201.2">201.2 Sample Measures</h2>
+  <p>Keep a gap of 1<sup>1</sup>/<sub>2</sub> sample units, or ½ unit where printed so, and 3<span class="up">3</span>/<span class="down">4</span> units at doors.</p>
+  <p>Rooms of 2 m<sup>2</sup> and 4 m³ hold ducts of 6 ft<span class="up">3</span> and grilles of 8 cm².</p>
+  <table><caption>Table 201.2 Sample Areas</caption><thead><tr><th>Sample room</th><th>Area (m<sup>2</sup>)</th></tr></thead>
+    <tbody><tr><td>First sample room</td><td>12 m²</td></tr><tr><td>Second sample room</td><td>9 ft<sup>3</sup></td></tr></tbody></table>
+  <h2 id="201.3">201.3 Sample Marks</h2>
+  <p>Devices listed to Sample Standard<sup>®</sup> 9 follow Placeholder<span class="up">™</span> rules. <span class="amend">Amended devices bear the Sample Mark<sup class="upright">®</sup> label.</span></p>
+  <h2 id="201.4">201.4 Sample Amendments</h2>
+  <p><span class="amend">[SFM] Amended sample text is printed in italics.</span> [BSC] An upright tag follows.</p>
+  <section><h3 class="amend">(A) Amended Sample Heading</h3>
+    <p style="text-indent:14px">(a) <i>General.</i> A titled sample paragraph with its period in italics.</p>
+    <p style="text-indent:14px">(b) <i>Feeder Samples</i>. A titled sample paragraph with an upright period.</p>
+    <div class="content-root"><ol class="u-list-parenthesized amend"><li>Amended first sample item</li><li>Amended second sample item</li></ol></div>
+    <p><i>3. An amended sample item printed with its own number.</i></p></section>
+  <h2 id="201.5">201.5 Sample Conditions</h2>
+  <p>Where any of the following sample conditions apply:</p>
+  <div class="content-root"><ol class="u-list-parenthesized"><li>First sample condition<ol class="alpha"><li>Lettered sample one</li><li>Lettered sample two<ol class="u-list-parenthesized roman"><li>Deep sample one</li><li>Deep sample two</li></ol></li></ol></li><li>Second sample condition</li></ol></div>`;
+// Tables: spanned cells, a wide table that fits once its text is set smaller, and one too wide
+// for a portrait page at the smallest readable size. The tokens cannot be broken across lines.
+const grid = (columns, rows, word) =>
+  '<thead><tr>' +
+  Array.from(
+    { length: columns },
+    (_, c) => '<th>SampleColumn' + String(c + 1).padStart(2, '0') + '</th>',
+  ).join('') +
+  '</tr></thead><tbody>' +
+  Array.from(
+    { length: rows },
+    (_, r) =>
+      '<tr>' +
+      Array.from(
+        { length: columns },
+        (_, c) => '<td>' + word + String(r * columns + c + 1).padStart(3, '0') + '</td>',
+      ).join('') +
+      '</tr>',
+  ).join('') +
+  '</tbody>';
+const tableSection = `
+  <h2 id="201.7">201.7 Sample Duct Sizes</h2>
+  <p>Sample ducts shall be sized as listed below.</p>
+  <table><caption>Table 201.7 Sample Duct Sizes</caption>
+    <thead><tr><th rowspan="2">Sample duct</th><th colspan="2">Sample size (in.)</th></tr><tr><th>Width</th><th>Depth</th></tr></thead>
+    <tbody><tr><td>Supply</td><td>12</td><td>8</td></tr><tr><td rowspan="2">Return</td><td>14</td><td>10</td></tr><tr><td>16</td><td>11</td></tr></tbody></table>
+  <h2 id="201.8">201.8 Sample Fan Schedule</h2>
+  <table><caption>Table 201.8 Sample Fan Schedule</caption>${grid(6, 3, 'SampleValue')}</table>
+  <h2 id="201.9">201.9 Sample Damper Matrix</h2>
+  <table><caption>Table 201.9 Sample Damper Matrix</caption>${grid(16, 3, 'SampleValue')}</table>
+  <p>Sample dampers not listed shall be approved.</p>`;
+// Figures and an equation, kept as pictures. Shapes and invented labels only. The last picture is
+// plain white, so it holds nothing and must stay a recorded gap.
+const white =
+  'data:image/svg+xml;base64,' +
+  Buffer.from(
+    '<svg xmlns="http://www.w3.org/2000/svg" width="200" height="80"><rect width="200" height="80" fill="#fff"/></svg>',
+  ).toString('base64');
+const figureSection = `
+  <h2 id="201.10">201.10 Sample Figures</h2>
+  <p>Sample ducts shall be laid out as shown.</p>
+  <figure><svg width="320" height="140" viewBox="0 0 320 140"><rect x="10" y="40" width="300" height="50" fill="#d9e6f2" stroke="#245" stroke-width="2"/>
+    <path d="M60 65h200" stroke="#245" stroke-width="3"/><text x="20" y="30" font-size="14">Sample supply duct</text><text x="200" y="120" font-size="12">Airflow</text></svg>
+    <figcaption>Figure 201.10(1) Sample Duct Layout</figcaption></figure>
+  <p>The sample relation is:</p>
+  <math display="block" style="font-size:28px"><mi>S</mi><mo>=</mo><mfrac><mi>A</mi><mi>B</mi></mfrac></math>
+  <canvas id="sample-canvas" width="240" height="90"></canvas>
+  <script>(() => { const c = document.getElementById('sample-canvas').getContext('2d'); c.fillStyle = '#fff'; c.fillRect(0, 0, 240, 90);
+    c.strokeStyle = '#245'; c.lineWidth = 3; c.strokeRect(10, 10, 220, 70); c.beginPath(); c.moveTo(20, 70); c.lineTo(120, 20); c.lineTo(220, 70); c.stroke(); })();</script>
+  <img width="200" height="80" src="${white}" alt="">
+  <p>Sample figures not shown shall be approved.</p>`;
+// Blocks a check flags: a heading with no text before the next, and embedded content that is
+// not text. Their source regions are kept as pictures for review.
+const reviewSection = `
+  <h2 id="201.11">201.11 Sample Review</h2>
+  <section><h3>(A) Sample Heading Alone</h3></section>
+  <section><h3>(B) Sample Following Heading</h3><p>Sample text under the following heading.</p></section>
+  <iframe width="260" height="90" srcdoc="<p>Sample embedded viewer</p>"></iframe>
+  <p>Sample closing text for the review samples.</p>`;
+const mechanicalTwo = mechanicalPage(
+  'Chapter 2 Formatting Samples',
+  `<h1>Chapter 2 Formatting Samples</h1>${formattingSections}${chromeSection}${tableSection}${figureSection}${reviewSection}
+   <h2 id="201.99">201.99 Sample Closing</h2><p>This placeholder section closes the samples.</p>`,
+  formattingStyles,
+);
+const mechanicalThree = mechanicalPage('Chapter 3 Reserved', `<h1>Chapter 3 [Reserved]</h1>`);
+const mechanicalSix = mechanicalPage('Chapter 6 Sample Plumbing', `<h1>Chapter 6 [Reserved]</h1>`);
+// A long chapter: sections of different lengths, so that exception labels, lead-ins, list numbers
+// and table captions fall at many places on a page. Every word is a placeholder.
+const filler = (s, n) =>
+  Array.from(
+    { length: n },
+    (_, i) =>
+      `<p>Placeholder requirement ${i + 1} of section ${s} applies to sample equipment in sample rooms.</p>`,
+  ).join('');
+const longSections = Array.from({ length: 12 }, (_, i) => {
+  const s = '401.' + (i + 1);
+  const rows = Array.from(
+    { length: i === 5 ? 40 : 4 + (i % 3) },
+    (_, r) => `<tr><td>Sample row ${r + 1}</td><td>${(r + 1) * (i + 2)} units</td></tr>`,
+  ).join('');
+  return `<h2 id="${s}">${s} Long Sample ${i + 1}</h2>${filler(s, 1 + ((i * 5) % 7))}
+    <p>Exceptions:</p><ol><li>Sample exception one applies to placeholder closets.</li><li>Sample exception two applies to placeholder shafts.</li></ol>
+    ${filler(s + 'b', (i * 3) % 4)}
+    <p>Where any of the following sample conditions apply:</p><ol><li>First long sample condition.</li><li>Second long sample condition with lettered items below:<ol class="alpha"><li>Lettered long sample one.</li><li>Lettered long sample two.</li></ol></li></ol>
+    <table><caption>Table ${s} Sample Clearances</caption><thead><tr><th>Sample item</th><th>Sample clearance</th></tr></thead><tbody>${rows}</tbody></table>`;
+}).join('');
+const mechanicalFour = mechanicalPage(
+  'Chapter 4 Long Samples',
+  `<h1>Chapter 4 Long Samples</h1>${longSections}`,
+);
+const mechanicalAppendix = mechanicalPage(
+  'Appendix A Sample Appendix',
+  `<h1>Appendix A Sample Appendix</h1>
+   <h2 id="A101.1">A101.1 Sample Appendix Scope</h2><p>This placeholder appendix is informative.</p>`,
+);
 const signInForm = (note = '') =>
   page(
     'Sign in | UpCodes',
@@ -223,6 +407,13 @@ function createSite() {
     [chapter8]: chapterEight,
     [chapter8b]: chapterEightPartTwo,
     [chapter9]: chapterNine,
+    [mechanical]: mechanicalRoot,
+    [mech1]: mechanicalOne,
+    [mech2]: mechanicalTwo,
+    [mech3]: mechanicalThree,
+    [mech4]: mechanicalFour,
+    [mech6]: mechanicalSix,
+    [mechA]: mechanicalAppendix,
     '/login': signIn,
   };
   const redirect = (to) => new Response(null, { status: 302, headers: { Location: origin + to } });
@@ -275,5 +466,13 @@ module.exports = {
   chapter8,
   chapter8b,
   chapter9,
+  mechanical,
+  mech1,
+  mech2,
+  mech3,
+  mech4,
+  mech5,
+  mech6,
+  mechA,
   createSite,
 };

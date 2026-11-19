@@ -64,6 +64,7 @@ function registerIpc() {
   const actions = [
     'state',
     'draft',
+    'harvest',
     'stopDraft',
     'startRun',
     'answerRun',
@@ -85,6 +86,7 @@ function registerIpc() {
     'exportPull',
     'exportIndex',
     'bundle',
+    'reissue',
     'revealBundle',
     'zipBundle',
     'settings',

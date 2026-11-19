@@ -22,6 +22,33 @@ export interface SourceCapture {
   /** Markers and short titles printed on the page, for the local catalog. */
   outline?: OutlineEntry[];
   adoptionTable?: Extract<Block, { type: 'table' }>;
+  /** The pictures of the tree's image blocks, by sha256. Kept beside the tree, never in it. */
+  images?: Record<string, Buffer>;
+  /** Where flaggable blocks sit on the page, by block ID. Used at capture time only. */
+  anchors?: Record<string, import('../extract/page').Anchor>;
+  /**
+   * For review: the blocks a check flags, and a picture of the source region of each that could
+   * be taken, by block ID. Kept in the local library only: never in a document, a bundle or
+   * anything sent to Claude.
+   */
+  review?: { flagged: number; crops: Record<string, Buffer> };
+}
+/** One element of the page to keep as a picture: where it is and how big the reader saw it. */
+export interface CaptureRequest {
+  key: string;
+  /** The element's position in the document, as the reader recorded it. */
+  path: string;
+  tag: string;
+  width: number;
+  height: number;
+}
+export interface CapturedImage {
+  png: Buffer;
+  /** The size it is drawn at on the page, in CSS pixels. */
+  width: number;
+  height: number;
+  pixelWidth: number;
+  pixelHeight: number;
 }
 export interface ViewerIdentity {
   jurisdiction: string;
@@ -83,6 +110,16 @@ export class TakenByUser extends Error {
   constructor() {
     super('The account window is open. Choose Done in it to let CodePull continue.');
     this.name = 'TakenByUser';
+  }
+}
+/**
+ * The chapter is reserved: the contents or the page print "[Reserved]" and no text. There is
+ * nothing to pull, so no document is made. Not a fault and not a stop.
+ */
+export class ReservedChapter extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'ReservedChapter';
   }
 }
 /** A transient transport failure. The queue retries these with a delay. */
@@ -166,8 +203,16 @@ export interface SiteDriver {
   /** Milliseconds since the account's page loaded, or Infinity when no page is open. */
   pageAge(accountId: string): number;
   isLoading(accountId: string): boolean;
-  /** Run an app-owned function in the page's isolated world with the shared DOM reader. */
-  evaluate<T>(accountId: string, main: Function, args?: unknown[]): Promise<T>;
+  /**
+   * Run an app-owned function in the page's isolated world with the shared DOM reader. It must
+   * answer within 20 seconds, or `timeoutMs` (at most two minutes) for reading a whole chapter.
+   */
+  evaluate<T>(
+    accountId: string,
+    main: Function,
+    args?: unknown[],
+    opts?: { timeoutMs?: number },
+  ): Promise<T>;
   waitFor<T>(
     accountId: string,
     main: Function,
@@ -177,6 +222,16 @@ export interface SiteDriver {
   ): Promise<T | undefined>;
   /** Resolve list markers that only exist once the page is laid out. */
   renderedMarkers(accountId: string, capture: import('../extract/page').DomCapture): Promise<void>;
+  /**
+   * Keep elements of the loaded page as pictures. Each is scrolled into view and the rectangle it
+   * is drawn in is captured; nothing is loaded. An element that moved or changed size, a window
+   * that paints nothing and a blank picture give no image for that key.
+   */
+  captureElements(
+    accountId: string,
+    targets: CaptureRequest[],
+    signal?: AbortSignal,
+  ): Promise<Map<string, CapturedImage>>;
   /** A short settle between two extractions from the same loaded page. */
   settle(accountId: string, signal?: AbortSignal): Promise<void>;
   /** What is showing is not a readable page. The next read of it must load it afresh. */
@@ -247,7 +302,8 @@ export interface SiteAdapter {
   openSection(
     ctx: PageCtx,
     url: ResolvedUrl,
-    opts?: { reuseLoadedChapter?: boolean },
+    /** `wholeChapter`: a page that prints only a chapter heading is readable, as a reserved one does. */
+    opts?: { reuseLoadedChapter?: boolean; wholeChapter?: boolean },
   ): Promise<OpenedPage>;
   extractPageMeta(ctx: PageCtx, opened: OpenedPage, edition: string): Promise<PageMeta>;
   /** DOM to verified-ready tree. Throws SectionNotFound when the heading is not on the page. */

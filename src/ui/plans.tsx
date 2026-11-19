@@ -10,6 +10,7 @@ import {
   FolderKanban,
   FolderOpen,
   Plus,
+  RefreshCcw,
   RotateCw,
   Save,
   Trash2,
@@ -17,6 +18,7 @@ import {
 import { useEffect, useRef, useState } from 'react';
 import type { Fact, KnownReference, Plan, PlanItem } from '../shared/bridge';
 import { quotedIn } from '../shared/quotes';
+import { harvestEstimate } from '../shared/harvest';
 import { Badge, Busy, dateTime, Empty, Modal, Notice, PageTitle, ProgressBar } from './components';
 import { useWorkspace } from './context';
 import {
@@ -52,6 +54,28 @@ function ZipBundleButton({ planId }: { planId: string }) {
     >
       <FileArchive size={14} />
       Save ZIP
+    </button>
+  );
+}
+
+/** Render the delivered documents again from their saved captures, into a new bundle beside them. */
+function ReissueButton({ planId, onDone }: { planId: string; onDone?: (path: string) => void }) {
+  const { run, busy, notify } = useWorkspace();
+  return (
+    <button
+      className="button"
+      disabled={!!busy}
+      title="Render every document of the last bundle again from its saved capture, with no page loads. Only documents that changed are rebuilt; the delivered bundle stays as it is."
+      onClick={() =>
+        void run('Reissuing documents…', async () => {
+          const path = await window.codepull.reissue(planId);
+          onDone?.(path);
+          notify('Reissued bundle written to ' + path + '. INDEX.md says which documents changed.');
+        })
+      }
+    >
+      <RefreshCcw size={14} />
+      Reissue documents
     </button>
   );
 }
@@ -126,6 +150,7 @@ export function PlansPage() {
                               Show in folder
                             </button>
                             <ZipBundleButton planId={p.id} />
+                            <ReissueButton planId={p.id} />
                           </div>
                         ) : (
                           '—'
@@ -145,6 +170,57 @@ export function PlansPage() {
 
 const clamp = (value: string, limit: { min: number; max: number }) =>
   Math.min(limit.max, Math.max(limit.min, Math.floor(Number(value)) || 0));
+
+const contentsLabel = { text: 'To pull', reserved: 'Reserved', gap: 'Cannot place' } as const;
+/** A whole-code plan: every chapter the contents list, and what each will become. */
+function HarvestSummary({ plan }: { plan: Plan }) {
+  const harvest = plan.harvest!;
+  const count = (kind: 'text' | 'reserved' | 'gap') =>
+    harvest.chapters.filter((c) => c.contents === kind).length;
+  return (
+    <section className="panel" aria-label="Whole code">
+      <div className="panel-heading">
+        <h2>Whole code</h2>
+      </div>
+      <div className="panel-body stack-small">
+        <p>
+          The contents of {harvest.codeId} ({harvest.edition}) list{' '}
+          {plural(harvest.chapters.length, 'chapter')} and appendices: {count('text')} to pull, one PDF
+          each, in order; {count('reserved')} reserved, which get no document
+          {count('gap') ? `; ${count('gap')} that CodePull cannot place` : ''}. Read{' '}
+          {dateTime(harvest.readAt)}.
+        </p>
+        <div className="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>#</th>
+                <th>Chapter</th>
+                <th>From the contents</th>
+              </tr>
+            </thead>
+            <tbody>
+              {harvest.chapters.map((c, i) => (
+                <tr key={c.url + i}>
+                  <td>{i + 1}</td>
+                  <td>{c.title}</td>
+                  <td>
+                    <Badge
+                      value={contentsLabel[c.contents]}
+                      tone={
+                        c.contents === 'text' ? 'good' : c.contents === 'reserved' ? 'plain' : 'warn'
+                      }
+                    />
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+  );
+}
 
 export function PlanReview({ initial, back }: { initial: Plan; back: () => void }) {
   const { state, busy, run, notify, navigate, openPull } = useWorkspace();
@@ -250,6 +326,9 @@ export function PlanReview({ initial, back }: { initial: Plan; back: () => void 
   const toBrowse = included.length - fromLibrary;
   const pace = state.settings.pacing;
   const perLoad = pace.minDelaySec + pace.jitterSec / 2;
+  // The hourly and daily limits apply on top of the delay between page loads.
+  const estimate = harvestEstimate(toBrowse, pace);
+  const unit = plan.harvest ? 'chapter' : 'section';
   const done = progress(jobs);
   const uncertain = plan.facts.filter((f) => f.confidence !== 'stated').length;
   const factLabels = new Map(plan.facts.map((f) => [f.id, f.label]));
@@ -299,6 +378,7 @@ export function PlanReview({ initial, back }: { initial: Plan; back: () => void 
           action={<Badge value={status.label} tone={status.tone} />}
         />
       </div>
+      {plan.harvest && <HarvestSummary plan={plan} />}
       {replanRun && (
         <div className="stack-small">
           <RunPanel run={replanRun} planLink={false} />
@@ -781,12 +861,16 @@ export function PlanReview({ initial, back }: { initial: Plan; back: () => void 
               {isDraft ? (
                 <>
                   <strong>
-                    {plural(included.length, 'section')} selected · {fromLibrary} already in your library
+                    {plural(included.length, unit)} selected · {fromLibrary} already in your library
                   </strong>
                   <br />
                   {!toBrowse
                     ? 'Nothing needs a page load.'
-                    : `${plural(toBrowse, 'section')} will be read from UpCodes: about ${duration(toBrowse * perLoad)} at your pacing, one page load about every ${Math.round(perLoad)} seconds.`}
+                    : `${plural(toBrowse, unit)} will be read from UpCodes: about ${duration(estimate.seconds)} at your pacing, one page load about every ${Math.round(perLoad)} seconds` +
+                      (estimate.hourBound ? `, and no more than ${pace.maxPerHour} an hour.` : '.') +
+                      (estimate.days > 1
+                        ? ` It runs over ${estimate.days} days: at most ${pace.maxPerDay} page loads a day.`
+                        : '')}
                   {project && (
                     <>
                       <br />
@@ -891,6 +975,7 @@ export function PlanReview({ initial, back }: { initial: Plan; back: () => void 
                       Show in folder
                     </button>
                     <ZipBundleButton planId={plan.id} />
+                    <ReissueButton planId={plan.id} onDone={(path) => patch({ bundlePath: path })} />
                   </>
                 )}
               </div>

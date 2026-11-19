@@ -4,6 +4,7 @@ const invoke = (name: string, ...args: unknown[]) => ipcRenderer.invoke('codepul
 const bridge: Bridge = {
   state: () => invoke('state'),
   draft: (data, runId) => invoke('draft', data, runId),
+  harvest: (input) => invoke('harvest', input),
   stopDraft: (runId) => invoke('stopDraft', runId),
   startRun: (input) => invoke('startRun', input),
   answerRun: (runId, answer) => invoke('answerRun', runId, answer),
@@ -22,6 +23,7 @@ const bridge: Bridge = {
   exportPull: (id, format) => invoke('exportPull', id, format),
   exportIndex: () => invoke('exportIndex'),
   bundle: (id) => invoke('bundle', id),
+  reissue: (id) => invoke('reissue', id),
   revealBundle: (id) => invoke('revealBundle', id),
   zipBundle: (id) => invoke('zipBundle', id),
   settings: (patch) => invoke('settings', patch),

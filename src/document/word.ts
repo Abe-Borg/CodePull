@@ -3,8 +3,10 @@ import {
   BorderStyle,
   Document,
   Footer,
+  ImageRun,
   Packer,
   PageNumber,
+  PageOrientation,
   Paragraph,
   Table,
   TableCell,
@@ -13,33 +15,42 @@ import {
   WidthType,
   type IRunOptions,
 } from 'docx';
-import { type Block, type SectionTree, type Span, segments, exportBlocks } from './tree';
+import { type Block, type Mark, type SectionTree, type Span, exportBlocks } from './tree';
+import { keepsWithNext, printedRuns, type TreeImages } from './html';
+import type { DocumentLayout } from './verify';
+import { stableDocx } from './stable';
 
 const color = '2B2F36';
 function run(text: string, style: IRunOptions = {}): TextRun {
   return new TextRun({ text, ...style });
 }
-function rich(text: string, spans: Span[], style: IRunOptions = {}): TextRun[] {
-  return segments(text, spans).map((s) =>
-    run(s.text, {
-      ...style,
-      bold: style.bold || s.marks.includes('b'),
-      italics: style.italics || s.marks.includes('i'),
-      superScript: s.marks.includes('sup'),
-      subScript: s.marks.includes('sub'),
-    }),
-  );
+/** Run options for formatting marks, on top of the block's own style. */
+function marked(marks: readonly Mark[] = [], style: IRunOptions = {}): IRunOptions {
+  return {
+    ...style,
+    bold: style.bold || marks.includes('b'),
+    italics: style.italics || marks.includes('i'),
+    superScript: marks.includes('sup'),
+    subScript: marks.includes('sub'),
+  };
 }
-function wordBlock(b: Block): (Paragraph | Table)[] {
+function rich(text: string, spans: Span[], style: IRunOptions = {}): TextRun[] {
+  return printedRuns(text, spans).map((r) => run(r.text, marked(r.marks, style)));
+}
+function wordBlock(b: Block, layout?: DocumentLayout, images?: TreeImages): (Paragraph | Table)[] {
   const left = b.depth * 270;
   const indent = { left };
+  // A lead-in such as "Exceptions:" stays on the page of what follows it.
+  const keepNext = keepsWithNext(b);
   switch (b.type) {
     case 'heading': {
       const style = { bold: true, size: b.depth === 0 ? 25 : b.depth === 1 ? 22 : 21 };
       return [
         new Paragraph({
           children: [
-            run([...(b.prefixTags ?? []), b.marker].join(' ') + ' ', style),
+            ...(b.prefixTags?.length ? [run(b.prefixTags.join(' ') + ' ', style)] : []),
+            run(b.marker, marked(b.markerMarks, style)),
+            run(' ', style),
             ...rich(b.text, b.spans, style),
           ],
           indent: { left: Math.max(0, left - 270) },
@@ -56,11 +67,18 @@ function wordBlock(b: Block): (Paragraph | Table)[] {
     case 'paragraph': {
       const children =
         b.variant === 'titled'
-          ? [run(b.marker! + ' '), run(b.title!, { italics: true }), run(b.titleTerminator! + ' ')]
+          ? [
+              run(b.marker!, marked(b.markerMarks)),
+              run(' '),
+              ...(b.titleTerminatorItalic
+                ? [run(b.title! + b.titleTerminator!, { italics: true }), run(' ')]
+                : [run(b.title!, { italics: true }), run(b.titleTerminator! + ' ')]),
+            ]
           : [];
       return [
         new Paragraph({
           indent: { left, firstLine: b.variant === 'body' ? 0 : 210 },
+          keepNext,
           children: [...children, ...rich(b.text, b.spans)],
         }),
       ];
@@ -70,6 +88,7 @@ function wordBlock(b: Block): (Paragraph | Table)[] {
         return [
           new Paragraph({
             indent,
+            keepNext,
             children: rich(b.text, b.spans),
             spacing: { before: 60, after: 150 },
           }),
@@ -77,6 +96,7 @@ function wordBlock(b: Block): (Paragraph | Table)[] {
       return [
         new Paragraph({
           indent: { left: left + 150, right: 150 },
+          keepNext,
           shading: { fill: 'F5F7F9' },
           spacing: { before: 90, after: 90 },
           children: rich(b.text, b.spans, { size: 18, color: '5B6470' }),
@@ -89,9 +109,14 @@ function wordBlock(b: Block): (Paragraph | Table)[] {
       return [
         new Paragraph({
           indent: { left: start, hanging },
+          keepNext,
           tabStops: [{ type: 'left', position: start }],
           spacing: { before: 30, after: 105 },
-          children: [run(b.marker), new TextRun({ children: ['\t'] }), ...rich(b.text, b.spans)],
+          children: [
+            run(b.marker, marked(b.markerMarks)),
+            new TextRun({ children: ['\t'] }),
+            ...rich(b.text, b.spans),
+          ],
         }),
       ];
     }
@@ -105,9 +130,41 @@ function wordBlock(b: Block): (Paragraph | Table)[] {
       ];
     case 'figure':
       return b.caption ? [new Paragraph({ indent, children: [run(b.caption)] })] : [];
+    case 'image': {
+      const bytes = images?.[b.sha256];
+      // As in the PDF: without its picture the block prints as a gap and the Word check refuses it.
+      if (!bytes)
+        return wordBlock({ id: b.id, depth: b.depth, type: 'gap', reason: 'figure_not_captured' });
+      // Printed at the size the page shows it, narrowed only to fit between the margins.
+      const room = 624 - left / 15;
+      const scale = Math.min(1, room / b.width);
+      return [
+        new Paragraph({
+          indent,
+          keepLines: true,
+          spacing: { before: 90, after: 180 },
+          children: [
+            new ImageRun({
+              type: 'png',
+              data: bytes,
+              transformation: {
+                width: Math.round(b.width * scale),
+                height: Math.round(b.height * scale),
+              },
+            }),
+          ],
+        }),
+      ];
+    }
     case 'table': {
+      // A table the PDF had to set smaller is set at the same scale here (sizes in half-points).
+      const fit = layout?.tables[b.id];
+      const size = fit ? Math.max(4, Math.round(20 * fit.scale)) : undefined;
       const row = (cells: (typeof b.rows)[number], header: boolean) =>
         new TableRow({
+          // Word repeats header rows at the top of every page the table spans.
+          tableHeader: header,
+          cantSplit: true,
           children: cells.map(
             (c) =>
               new TableCell({
@@ -117,7 +174,7 @@ function wordBlock(b: Block): (Paragraph | Table)[] {
                 children: [
                   new Paragraph({
                     spacing: { after: 60 },
-                    children: rich(c.text, c.spans ?? [], { bold: header }),
+                    children: rich(c.text, c.spans ?? [], { bold: header, size }),
                   }),
                 ],
               }),
@@ -146,12 +203,27 @@ function wordBlock(b: Block): (Paragraph | Table)[] {
   }
 }
 
-export async function renderDocx(tree: SectionTree, includeAdoptionTable = false): Promise<Buffer> {
+export async function renderDocx(
+  tree: SectionTree,
+  includeAdoptionTable = false,
+  layout?: DocumentLayout,
+  images?: TreeImages,
+): Promise<Buffer> {
   const header = new Paragraph({
     children: [run(tree.meta.headerLine, { size: 17, color: '7A838D' })],
     border: { bottom: { style: BorderStyle.SINGLE, color: 'E3E7EB', size: 4, space: 6 } },
     spacing: { after: 90 },
   });
+  // A table the PDF set on a landscape page gets a landscape section of its own here.
+  const groups: { landscape: boolean; children: (Paragraph | Table)[] }[] = [
+    { landscape: false, children: [header] },
+  ];
+  for (const b of exportBlocks(tree, includeAdoptionTable)) {
+    const landscape = b.type === 'table' && !!layout?.tables[b.id]?.landscape;
+    const last = groups[groups.length - 1]!;
+    if (last.landscape === landscape) last.children.push(...wordBlock(b, layout, images));
+    else groups.push({ landscape, children: wordBlock(b, layout, images) });
+  }
   const doc = new Document({
     title: tree.meta.headerLine,
     creator: 'CodePull',
@@ -163,27 +235,30 @@ export async function renderDocx(tree: SectionTree, includeAdoptionTable = false
         },
       },
     },
-    sections: [
-      {
-        properties: {
-          page: {
-            size: { width: 12240, height: 15840 },
-            margin: { left: 1440, right: 1440, top: 1296, bottom: 1296, footer: 520 },
+    sections: groups.map((group) => ({
+      properties: {
+        page: {
+          size: {
+            width: 12240,
+            height: 15840,
+            orientation: group.landscape ? PageOrientation.LANDSCAPE : PageOrientation.PORTRAIT,
           },
+          margin: { left: 1440, right: 1440, top: 1296, bottom: 1296, footer: 520 },
         },
-        footers: {
-          default: new Footer({
-            children: [
-              new Paragraph({
-                alignment: AlignmentType.CENTER,
-                children: [new TextRun({ children: [PageNumber.CURRENT], size: 17, color: '99AAAA' })],
-              }),
-            ],
-          }),
-        },
-        children: [header, ...exportBlocks(tree, includeAdoptionTable).flatMap(wordBlock)],
       },
-    ],
+      footers: {
+        default: new Footer({
+          children: [
+            new Paragraph({
+              alignment: AlignmentType.CENTER,
+              children: [new TextRun({ children: [PageNumber.CURRENT], size: 17, color: '99AAAA' })],
+            }),
+          ],
+        }),
+      },
+      children: group.children,
+    })),
   });
-  return Packer.toBuffer(doc);
+  // The same tree gives the same bytes: the file's own times are removed.
+  return stableDocx(await Packer.toBuffer(doc));
 }

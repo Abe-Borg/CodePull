@@ -21,9 +21,28 @@ export interface VerifyReport {
   status: 'verified' | 'verified_with_warnings' | 'failed';
   checks: Record<CheckId, { ok: boolean; skipped?: boolean; details?: unknown }>;
   warnings: { code: string; message: string; blockId?: string }[];
-  stats: { rawLines: number; blocks: number; gaps: number; pdfPages: number; docxParagraphs?: number };
+  stats: {
+    rawLines: number;
+    blocks: number;
+    gaps: number;
+    pdfPages: number;
+    docxParagraphs?: number;
+    /** Figures and equations kept as pictures. The text checks skip them; the documents count them. */
+    images?: number;
+  };
+  /** How the documents were laid out: wide tables scaled to fit, or set on a landscape page. */
+  layout?: DocumentLayout;
   at: string;
   verifierVersion: string;
+}
+/** Tables printed smaller than the text, or on a landscape page, by block ID. */
+export interface DocumentLayout {
+  tables: Record<string, { scale: number; landscape: boolean }>;
+}
+/** Pictures of the source kept for review (check V9): how many blocks were flagged and kept. */
+export interface ReviewPictures {
+  flagged: number;
+  kept: number;
 }
 export interface VerifyInput {
   tree: SectionTree;
@@ -58,6 +77,21 @@ function ordinal(marker: string): { kind: string; value: number } | undefined {
         kind: value === value.toLowerCase() ? 'letter' : 'capital',
         value: value.toUpperCase().charCodeAt(0) - 64,
       };
+}
+
+/**
+ * The blocks a person must compare with the source: every gap, and every block a warning points
+ * at. They are the ones whose source region is kept as a picture for review.
+ */
+export function flaggedBlocks(tree: SectionTree, rawLines: string[], boundaryConfirmed?: boolean) {
+  const { warnings } = verifySource({
+    tree,
+    rawLines,
+    boundaryConfirmed,
+    accountLabel: 'review',
+    appVersion: 'review',
+  });
+  return [...new Set(warnings.flatMap((w) => (w.blockId ? [w.blockId] : [])))];
 }
 
 export function verifySource({
@@ -185,7 +219,13 @@ export function verifySource({
       : 'failed',
     checks,
     warnings,
-    stats: { rawLines: raw.length, blocks: tree.blocks.length, gaps, pdfPages: 0 },
+    stats: {
+      rawLines: raw.length,
+      blocks: tree.blocks.length,
+      gaps,
+      pdfPages: 0,
+      images: tree.blocks.filter((b) => b.type === 'image').length,
+    },
     at: new Date().toISOString(),
     verifierVersion: '1.1.0',
   };
@@ -201,6 +241,8 @@ function expectedDocument(tree: SectionTree, includeAdoptionTable: boolean): str
     ].join(' '),
   );
 }
+const pictures = (tree: SectionTree, includeAdoptionTable: boolean) =>
+  exportBlocks(tree, includeAdoptionTable).filter((b) => b.type === 'image').length;
 function checkText(actual: string, expected: string) {
   const normalized = normalizeForCompare(actual);
   if (normalized === expected) return { ok: true };
@@ -217,17 +259,43 @@ function checkText(actual: string, expected: string) {
   };
 }
 
+/**
+ * The lines a page begins with that repeat a table's header rows, as Chromium prints them on
+ * every page a table spans. Zero unless the expected text does not itself continue with them.
+ */
+function repeatedHead(lines: string[], heads: string[], expectedRest: string): number {
+  const squash = (s: string) => s.replace(/ /g, '');
+  const rest = squash(expectedRest);
+  for (const head of heads) {
+    const want = squash(head);
+    if (!want || rest.startsWith(want)) continue;
+    let seen = '';
+    for (let i = 0; i < lines.length && seen.length < want.length; i++) {
+      seen += squash(lines[i]!);
+      if (seen === want) return i + 1;
+    }
+  }
+  return 0;
+}
+
 export async function verifyPdf(bytes: Buffer, tree: SectionTree, includeAdoptionTable = false) {
   const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs');
   const task = pdfjs.getDocument({ data: new Uint8Array(bytes), useSystemFonts: false, verbosity: 0 });
   const pdf = await task.promise;
-  const lines: string[] = [];
-  let footerOk = true;
+  const pages: string[][] = [];
+  let footerOk = true,
+    painted = 0;
   try {
     for (let number = 1; number <= pdf.numPages; number++) {
       const page = await pdf.getPage(number);
       const viewport = page.getViewport({ scale: 1 });
+      // Every image block is printed once: count the pictures the page paints.
+      const ops = await page.getOperatorList();
+      painted += ops.fnArray.filter(
+        (fn) => fn === pdfjs.OPS.paintImageXObject || fn === pdfjs.OPS.paintInlineImageXObject,
+      ).length;
       const text = await page.getTextContent();
+      const lines: string[] = [];
       let line = '',
         footer = '';
       for (const item of text.items) {
@@ -245,19 +313,36 @@ export async function verifyPdf(bytes: Buffer, tree: SectionTree, includeAdoptio
       }
       if (normalizeForCompare(footer) !== String(number)) footerOk = false;
       if (line) lines.push(line);
+      pages.push(lines.map(normalizeForCompare).filter(Boolean));
     }
     const expected = expectedDocument(tree, includeAdoptionTable);
+    const heads = exportBlocks(tree, includeAdoptionTable).flatMap((b) =>
+      b.type === 'table' && b.header.length
+        ? [normalizeForCompare(b.header.map((row) => row.map((c) => c.text).join(' ')).join(' '))]
+        : [],
+    );
     let actual = '';
-    for (const printed of lines.map(normalizeForCompare).filter(Boolean)) {
-      // A physical wrap can land inside a long identifier. Only physical breaks are optional.
-      // Intraline spaces, punctuation, and every glyph must still match in both directions.
-      if (actual && expected[actual.length] === ' ') actual += ' ';
-      actual += printed;
+    for (const [index, lines] of pages.entries()) {
+      // A table that runs onto this page repeats its header rows at the top. They are printed
+      // once more than the tree holds them, so they are set aside, and only there.
+      const skip = index ? repeatedHead(lines, heads, expected.slice(actual.length)) : 0;
+      for (const printed of lines.slice(skip)) {
+        // A physical wrap can land inside a long identifier. Only physical breaks are optional.
+        // Intraline spaces, punctuation, and every glyph must still match in both directions.
+        if (actual && expected[actual.length] === ' ') actual += ' ';
+        actual += printed;
+      }
     }
     const result = checkText(actual, expected);
+    const images = pictures(tree, includeAdoptionTable);
+    const imagesOk = painted === images;
     return {
-      ok: footerOk && result.ok,
-      details: { ...result.details, footerOk },
+      ok: footerOk && result.ok && imagesOk,
+      details: {
+        ...result.details,
+        footerOk,
+        ...((images || !imagesOk) && { images, imagesPrinted: painted }),
+      },
       pageCount: pdf.numPages,
     };
   } finally {
@@ -278,8 +363,14 @@ export async function verifyDocx(bytes: Buffer, tree: SectionTree, includeAdopti
       )
       .join(''),
   );
+  const text = checkText(paragraphs.join(' '), expectedDocument(tree, includeAdoptionTable));
+  const images = pictures(tree, includeAdoptionTable);
+  const drawn = doc.getElementsByTagNameNS(ns, 'drawing').length;
   return {
-    ...checkText(paragraphs.join(' '), expectedDocument(tree, includeAdoptionTable)),
+    ok: text.ok && drawn === images,
+    ...((!text.ok || drawn !== images) && {
+      details: { ...text.details, ...((images || drawn) && { images, imagesPlaced: drawn }) },
+    }),
     paragraphCount: paragraphs.length,
   };
 }

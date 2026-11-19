@@ -3,7 +3,8 @@
 This version was built and tested without loading a page from the live site. Everything the app does
 with a page is proven in real Chromium against a synthetic site that reproduces two page structures.
 Before you rely on the app, confirm the points below on your own machine with your own subscription.
-It takes about forty minutes.
+It takes about forty minutes, and about an hour more for the checks added in 0.2 (sections 10 to 15),
+most of it waiting for a whole code to pull.
 
 **This checklist is for a person, running the app on their own machine with their own account.**
 UpCodes asks automated agents not to access its site (see
@@ -43,7 +44,7 @@ choose **Start**.
 | Nothing from the next section, the sidebar or the toolbar is in the text | Yes |
 | Italic amendments and bracketed agency tags are kept exactly, including any misspelling | Yes |
 | List markers match the page: (1), (a), 1. | Yes |
-| Tables appear as tables. Figures appear as a marked gap | Yes |
+| Tables appear as tables. Figures and equations appear as pictures, at the size the page shows them; one that could not be captured is a marked gap | Yes |
 | The header line of the PDF names the code, chapter and article | Yes |
 | The PDF holds only code text, the header line and page numbers | Yes |
 
@@ -119,6 +120,82 @@ Approve a small project plan, let it finish, and choose **Export bundle**.
 | Each section in it is the same as its own PDF in `pdf/` | Yes. Page numbers restart for each section |
 | The contents page lists sections, codes and pages only | No reasons, dates or addresses |
 
+## 10. Formatting the reader now keeps
+
+Find a section with each of these on the live site, pull it, and compare the PDF and the Word file with
+the page.
+
+| Check | Expected |
+|---|---|
+| A defined term in italics, such as *public way*, and its plural | One italic run over the whole phrase in both documents, even where the term is a link |
+| A mixed fraction such as 1¹/₂ | The two small digits raised and lowered as on the page. Text not changed |
+| Units such as m², ft³ in text and inside a table | Superscripts kept in both places |
+| ® or ™ after a standard's name, including inside italic amendment text | Small and raised, upright where the page shows it upright |
+| An amended (italic) subsection title, list number or CSS-counter marker | Italic as on the page |
+| A heading or titled paragraph whose period sits inside the italics | The period is italic too |
+
+If the site sets superscripts by a means other than `sup` or `vertical-align`, note it: the reader
+would then miss them.
+
+## 11. Site chrome inside a section
+
+Look for anything placed inside a section's text that is not code: a box offering diagrams or a trial,
+a strip of product cards, a "New" or "Premium" badge, a card of related diagrams.
+
+| Check | Expected |
+|---|---|
+| None of it is in the pull, the PDF or the Word file | Yes. If any is, save a page outline: the chrome rules are drawn from invented fixtures |
+| No code text is missing because of these rules | Compare the outline and the text with the page carefully, especially shaded notes and boxed exceptions |
+
+## 12. Figures, equations and review pictures
+
+Pull a section with a figure and, if you can find one, an equation.
+
+| Check | Expected |
+|---|---|
+| The account window appears for a moment without taking the focus, then hides | Yes, once per section with pictures |
+| Each figure is in both documents, at about the size the page shows it, and is the right picture | Yes. A figure taller or wider than the account window stays a gap |
+| Nothing from inside a figure appears as text | Yes |
+| On Windows, with another window over the account window, the pictures are still captured | Note what happens. If they come out as gaps, watch the pull with **Show the account window** ticked |
+| A pull marked **Needs review** shows a picture of the source beside each flagged block in the viewer | Yes, outlined, captioned *On the source page*. The picture shows the same place on the page |
+| An exported PDF, Word file, `.pull.json` and bundle hold none of those review pictures | Yes |
+
+## 13. Long pages and wide tables
+
+| Check | Expected |
+|---|---|
+| A long section or chapter: no page of the PDF ends on "Exception:" or "Exceptions:", a lead-in ending with a colon, a list number alone, or a table caption | Yes |
+| A table that runs onto the next page repeats its header row there | In the PDF and in Word |
+| A wide table: every column is on the page, nothing cut off at the right | Smaller text, or a landscape page when it would be smaller than 70 % |
+| The Word file opens without a repair prompt in Word | Yes, including one with a landscape table or a picture |
+
+## 14. A whole code
+
+Pick a short code (a few dozen chapters at most). On **New request**, choose **Whole code**.
+
+| Check | Expected |
+|---|---|
+| **Read the contents** loads one page: the code's contents | The pacing panel goes up by one |
+| The plan lists every chapter and appendix in the contents' order | Compare with the site's contents |
+| Chapters marked "[Reserved]" in the contents show as Reserved | Yes, and they are never opened |
+| Appendices are named by letter and pulled | Note the appendix address form the site uses |
+| The estimate before approval is about right for your pacing | Note how long the whole code took |
+| Each chapter's PDF holds the whole chapter, start to end, in order | Spot-check two chapters against the site |
+| A chapter whose page prints only "[Reserved]" finishes with no document | Yes, marked reserved in the bundle |
+| A very long chapter reads without "The page did not answer" | Note the longest chapter that worked |
+| The bundle's `INDEX.md` lists every chapter as TEXT, RESERVED or GAP with pages and checksum | Yes, and the checksums match the files |
+
+## 15. Reissue
+
+After you have delivered a bundle, choose **Reissue documents** on its plan.
+
+| Check | Expected |
+|---|---|
+| No page is loaded | The pacing panel does not change |
+| A new bundle folder appears beside the delivered one; the delivered one is unchanged | Yes |
+| With nothing improved since, every document is marked Reissued: no, and is byte for byte the delivered file | Yes |
+| `INDEX.csv` and `manifest.json` give the delivered and current checksum for each document | Yes. No document mentions a reissue |
+
 If you ever see the site ask for human verification or tell you to slow down, the app should already
 have stopped that account and paused the site. If it did not, choose **Pause all** and export
 diagnostics.
@@ -141,6 +218,9 @@ The usual causes, and where the fix goes:
 | "The page text and the captured text differ" | The reader and Chromium disagree about what is visible | Compare the two in a debugger; usually hidden or generated text |
 | Signed in, but the app says "unknown" | The site's signed-in page changed | `src/sites/upcodes/session.ts` |
 | Wrong chapter opened first | The numbering convention does not hold for this code | Nothing to fix: the app reads the contents and remembers. Or paste the address once |
+| Site clutter in a pull, or code text missing near a shaded box | The in-section chrome rules matched too little or too much | `chromeBox` in `src/extract/page.ts` |
+| A figure is a gap although the window showed it | It moved or changed size between reading and capture, or does not fit the window | `captureElements` in `src/browser/driver.ts` |
+| A whole code lists no chapters, or chapters without numbers | The contents page or its labels differ from the fixtures | `readToc` in `src/sites/upcodes/adapter.ts`, `chapterDesignation` in `src/shared/harvest.ts` |
 
 After any change to the reader, bump `ADAPTER_VERSION` in `src/sites/upcodes/urls.ts`, add the
 structure to the synthetic site in `test/fixtures/site.cjs` with invented text, and run

@@ -601,6 +601,30 @@ async function exercise() {
     }
     assert.equal(fs.readdirSync(docxDir).filter((f) => f.endsWith('.docx')).length, 3);
 
+    // 5. A reissue pass: every delivered document is rendered again from its saved capture, with
+    // no page load, into a new bundle beside the delivered one. Nothing changed, so nothing is
+    // rebuilt: each document is the delivered file, and the index says so.
+    const loadsBeforeReissue = site.state.requests.length;
+    const reissued = await ws.reissue(draft.id);
+    assert.equal(site.state.requests.length, loadsBeforeReissue, 'a reissue loads no page');
+    assert.notEqual(reissued, bundle);
+    assert.equal(path.dirname(reissued), path.dirname(bundle), 'written beside the delivered bundle');
+    const reissue = manifest0(reissued).reissue;
+    assert.equal(reissue.fromBundle, path.basename(bundle));
+    assert.deepEqual([reissue.reissued, reissue.unchanged], [0, 3]);
+    for (const file of pdfs)
+      assert.equal(
+        createHash('sha256')
+          .update(fs.readFileSync(path.join(reissued, 'pdf', file)))
+          .digest('hex'),
+        createHash('sha256')
+          .update(fs.readFileSync(path.join(pdfDir, file)))
+          .digest('hex'),
+        file + ' is the delivered file',
+      );
+    assert.match(fs.readFileSync(path.join(reissued, 'INDEX.csv'), 'utf8'), /"Reissued"/);
+    assert.ok(fs.existsSync(path.join(bundle, 'INDEX.md')), 'the delivered bundle stays');
+
     // A tool argument can never become part of an address, and a search never reveals which
     // pulls contain a word unless the user allowed excerpts.
     const quietSite = site.state.requests.length;

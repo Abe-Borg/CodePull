@@ -1,15 +1,18 @@
 import { createHash, randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { Store, now, type Artifact } from '../db/store';
 import {
+  flaggedBlocks,
   flattenBlock,
   findCrossReferences,
   validateTree,
   treeToHtml,
   writeVerifiedArtifacts,
   printPage,
+  contentDigest,
   type SectionTree,
   type VerifyReport,
 } from '../document';
@@ -53,12 +56,33 @@ const blocksForRefs = (tree: SectionTree) =>
         .map((r) => r.canonical!),
     ),
   ].slice(0, 100);
+/** A bundle made again after a reissue pass: which bundle it replaces and what each pull showed. */
+export interface BundleReissue {
+  /** The folder name of the bundle that was delivered. */
+  from: string;
+  at: string;
+  outcomes: Map<string, ReissueOutcome>;
+}
+/** What a reissue found for one pull. Checksums only; nothing here is printed in a document. */
+export interface ReissueOutcome {
+  pullId: string;
+  /** The rendering made now differs from the copy handed out. */
+  reissued: boolean;
+  /** The documents the library replaced; their earlier files are kept. */
+  replaced: ('pdf' | 'docx')[];
+  pdf: { delivered: string; current: string; changed: boolean };
+  docx: { delivered: string; current: string; changed: boolean };
+}
 export interface Capture {
   tree: SectionTree;
   rawLines: string[];
   boundaryConfirmed?: boolean;
   note?: string;
   adoptionTable?: unknown;
+  /** The pictures of the tree's image blocks, by sha256. */
+  images?: Record<string, Buffer>;
+  /** Pictures of the flagged blocks' source regions, for review in the app only. */
+  review?: { flagged: number; crops: Record<string, Buffer> };
 }
 /** A verified capture whose documents are written but which is not yet in the library. */
 export interface Staged {
@@ -87,6 +111,40 @@ export class Library {
     return path.join(this.root, this.store.artifact(id, kind));
   }
   /**
+   * The pictures of a pull's image blocks, read from beside its tree. A picture that is missing or
+   * whose checksum differs is left out, so rendering it again fails rather than drops it.
+   */
+  images(id: string, tree: SectionTree): Record<string, Buffer> {
+    const folder = path.join(path.dirname(this.file(id, 'tree_json')), 'images');
+    const out: Record<string, Buffer> = {};
+    for (const b of tree.blocks) {
+      if (b.type !== 'image' || out[b.sha256]) continue;
+      try {
+        const bytes = readFileSync(path.join(folder, b.sha256 + '.png'));
+        if (sha(bytes) === b.sha256) out[b.sha256] = bytes;
+      } catch {
+        // Missing: the block stays without its picture.
+      }
+    }
+    return out;
+  }
+  /**
+   * The pictures of a pull's flagged source regions, kept for review, by block ID. Local only: they
+   * are shown in the viewer and are never exported, bundled or sent anywhere.
+   */
+  crops(id: string, tree: SectionTree): Record<string, Buffer> {
+    const folder = path.join(path.dirname(this.file(id, 'tree_json')), 'review');
+    const out: Record<string, Buffer> = {};
+    for (const b of tree.blocks) {
+      try {
+        out[b.id] = readFileSync(path.join(folder, b.id + '.png'));
+      } catch {
+        // No picture for this block.
+      }
+    }
+    return out;
+  }
+  /**
    * Verify the capture against its source lines, render the PDF and Word documents, and verify
    * those too. Throws VerificationError when any check fails; nothing is kept in that case.
    */
@@ -111,6 +169,10 @@ export class Library {
         appVersion: this.version,
         outputDir: folder,
         includeAdoptionTable,
+        review: c.review && {
+          flagged: c.review.flagged,
+          kept: Object.keys(c.review.crops).length,
+        },
       });
     } catch (e) {
       this.staging.delete(id);
@@ -119,6 +181,13 @@ export class Library {
     try {
       const rawFile = path.join(folder, 'raw.txt');
       await fs.writeFile(rawFile, c.rawLines.join('\n'), 'utf8');
+      // Pictures of the source for review stay here, beside the tree. No export reads this folder.
+      const crops = Object.entries(c.review?.crops ?? {}).filter(([blockId]) =>
+        /^[\w-]{1,40}$/.test(blockId),
+      );
+      if (crops.length) await fs.mkdir(path.join(folder, 'review'));
+      for (const [blockId, png] of crops)
+        await fs.writeFile(path.join(folder, 'review', blockId + '.png'), png, { mode: 0o600 });
       const files: Record<string, string> = {
         pdf: result.pdfPath,
         docx: result.docxPath,
@@ -199,9 +268,10 @@ export class Library {
   }
   /** Remove document folders that no library row refers to, left by an interrupted capture. */
   async sweepOrphans() {
+    // Earlier versions kept by a reissue are known too.
     const known = new Set(
       this.store
-        .all('SELECT DISTINCT path FROM artifacts')
+        .all('SELECT DISTINCT path FROM artifacts UNION SELECT DISTINCT old_path FROM reissues')
         .map((r) => String(r.path).split(/[\\/]/).slice(0, 2).join('/')),
     );
     for (const year of await fs.readdir(this.root).catch(() => [] as string[])) {
@@ -241,7 +311,8 @@ export class Library {
   /** Delete the documents of removed pulls. Their rows stay so plans and history remain readable. */
   async emptyTrash() {
     const rows = this.store.all(
-      "SELECT a.id,a.path FROM artifacts a JOIN pulls p ON p.id=a.pull_id WHERE p.status='deleted'",
+      "SELECT a.path FROM artifacts a JOIN pulls p ON p.id=a.pull_id WHERE p.status='deleted' " +
+        "UNION SELECT r.old_path FROM reissues r JOIN pulls p ON p.id=r.pull_id WHERE p.status='deleted'",
     );
     const folders = new Set<string>();
     for (const r of rows) folders.add(path.dirname(path.join(this.root, String(r.path))));
@@ -250,6 +321,9 @@ export class Library {
         await fs.rm(folder, { recursive: true, force: true }).catch(() => {});
     this.store.run(
       "DELETE FROM artifacts WHERE pull_id IN (SELECT id FROM pulls WHERE status='deleted')",
+    );
+    this.store.run(
+      "DELETE FROM reissues WHERE pull_id IN (SELECT id FROM pulls WHERE status='deleted')",
     );
     return folders.size;
   }
@@ -285,7 +359,11 @@ export class Library {
       ...p,
       blocks,
       derivedFrom: r.derived_from ? String(r.derived_from) : undefined,
-      html: treeToHtml(tree, { viewer: true }),
+      html: treeToHtml(tree, {
+        viewer: true,
+        images: this.images(id, tree),
+        crops: this.crops(id, tree),
+      }),
       checks,
       banner: tree.meta.adoptionBannerRaw ?? '',
       versions: history,
@@ -298,7 +376,33 @@ export class Library {
       ),
     };
   }
+  /** Render a pull's documents again from its saved tree. Only a document that changed is replaced. */
   async rerender(id: string, options: { includeAdoptionTable?: boolean } = {}) {
+    await this.reissue(id, options);
+  }
+  /** An earlier file of a pull's document, by its checksum, as long as it is still on disk unchanged. */
+  private async earlierVersion(id: string, kind: 'pdf' | 'docx', sha256: string) {
+    const row = this.store.one(
+      'SELECT old_path FROM reissues WHERE pull_id=? AND kind=? AND old_sha256=? ORDER BY reissued_at DESC',
+      id,
+      kind,
+      sha256,
+    );
+    if (!row) return;
+    const bytes = await fs.readFile(path.join(this.root, String(row.old_path))).catch(() => undefined);
+    return bytes && sha(bytes) === sha256 ? bytes : undefined;
+  }
+  /**
+   * Render a pull again from its saved tree, source lines and pictures, with no page load, and
+   * verify both documents. A document whose content differs from the library's copy replaces it;
+   * the earlier file stays on disk as an earlier version and both checksums are recorded.
+   * `delivered` holds the checksums of the copies handed out, such as in a bundle: the outcome says
+   * whether the new rendering differs from those, which is what "reissued" means.
+   */
+  async reissue(
+    id: string,
+    options: { includeAdoptionTable?: boolean; delivered?: { pdf?: string; docx?: string } } = {},
+  ): Promise<ReissueOutcome> {
     const r = this.store.pullRow(id),
       tree = validateTree(JSON.parse(String(r.tree_json))),
       p = this.store.summary(r);
@@ -308,36 +412,103 @@ export class Library {
       String(new Date().getFullYear()),
       id + '-render-' + randomUUID(),
     );
+    const rawLines = JSON.parse(
+      await fs.readFile(
+        path.join(path.dirname(this.file(id, 'tree_json')), 'source-lines.json'),
+        'utf8',
+      ),
+    ) as string[];
+    const boundaryConfirmed = !report.warnings.some((w) => w.code === 'boundary_unconfirmed');
     const result = await writeVerifiedArtifacts({
       tree,
-      rawLines: JSON.parse(
-        await fs.readFile(
-          path.join(path.dirname(this.file(id, 'tree_json')), 'source-lines.json'),
-          'utf8',
-        ),
-      ) as string[],
+      images: this.images(id, tree),
+      review: {
+        flagged: flaggedBlocks(tree, rawLines, boundaryConfirmed).length,
+        kept: Object.keys(this.crops(id, tree)).length,
+      },
+      rawLines,
       outputDir: folder,
       accountLabel: p.accountLabel,
       appVersion: this.version,
       identity: p.target,
-      boundaryConfirmed: !report.warnings.some((w) => w.code === 'boundary_unconfirmed'),
+      boundaryConfirmed,
       includeAdoptionTable: options.includeAdoptionTable,
     });
     try {
-      const files = { pdf: result.pdfPath, docx: result.docxPath, verify_report: result.reportPath };
-      const replacements = await Promise.all(
-        Object.entries(files).map(async ([kind, f]) => ({ kind, f, b: await fs.readFile(f) })),
-      );
+      const fresh = {
+        pdf: { file: result.pdfPath, bytes: await fs.readFile(result.pdfPath) },
+        docx: { file: result.docxPath, bytes: await fs.readFile(result.docxPath) },
+      };
+      const outcome = {
+        pullId: id,
+        reissued: false,
+        replaced: [] as ('pdf' | 'docx')[],
+      } as ReissueOutcome;
+      for (const kind of ['pdf', 'docx'] as const) {
+        const recorded = String(
+          this.store.one('SELECT sha256 FROM artifacts WHERE pull_id=? AND kind=?', id, kind)?.sha256 ??
+            '',
+        );
+        const current = await fs.readFile(this.file(id, kind)).catch(() => undefined);
+        const digest = await contentDigest(kind, fresh[kind].bytes);
+        // Content, not bytes: a copy made before renders were reproducible still carries its time.
+        const differs = async (bytes: Buffer | undefined, sha256: string) =>
+          bytes ? (await contentDigest(kind, bytes)) !== digest : sha(fresh[kind].bytes) !== sha256;
+        const replace = await differs(
+          current && sha(current) === recorded ? current : undefined,
+          recorded,
+        );
+        const delivered = options.delivered?.[kind] ?? recorded;
+        const handedOut =
+          delivered === recorded && current && sha(current) === recorded
+            ? current
+            : await this.earlierVersion(id, kind, delivered);
+        const changed = await differs(handedOut, delivered);
+        if (replace) outcome.replaced.push(kind);
+        outcome[kind] = { delivered, current: replace ? sha(fresh[kind].bytes) : recorded, changed };
+        if (changed) outcome.reissued = true;
+      }
+      if (!outcome.replaced.length) {
+        await fs.rm(folder, { recursive: true, force: true });
+        return outcome;
+      }
+      const report2 = await fs.readFile(result.reportPath);
+      const at = now();
       this.store.tx(() => {
-        for (const { kind, f, b } of replacements)
+        for (const kind of outcome.replaced) {
+          const old = this.store.one(
+            'SELECT path,sha256 FROM artifacts WHERE pull_id=? AND kind=?',
+            id,
+            kind,
+          )!;
+          this.store.run(
+            'INSERT INTO reissues(id,pull_id,kind,reissued_at,old_path,old_sha256,new_sha256,app_version) VALUES(?,?,?,?,?,?,?,?)',
+            randomUUID(),
+            id,
+            kind,
+            at,
+            String(old.path),
+            String(old.sha256),
+            outcome[kind].current,
+            this.version,
+          );
           this.store.run(
             'UPDATE artifacts SET path=?,sha256=?,bytes=? WHERE pull_id=? AND kind=?',
-            path.relative(this.root, f),
-            sha(b),
-            b.length,
+            path.relative(this.root, fresh[kind].file),
+            sha(fresh[kind].bytes),
+            fresh[kind].bytes.length,
             id,
             kind,
           );
+        }
+        this.store.run(
+          'UPDATE artifacts SET path=?,sha256=?,bytes=? WHERE pull_id=? AND kind=?',
+          path.relative(this.root, result.reportPath),
+          sha(report2),
+          report2.length,
+          id,
+          'verify_report',
+        );
         const warningsChanged =
           JSON.stringify(result.report.warnings) !== JSON.stringify(report.warnings);
         this.store.run(
@@ -352,10 +523,28 @@ export class Library {
           id,
         );
       });
+      // A document that did not change keeps its earlier file; the new copy is not needed.
+      for (const kind of ['pdf', 'docx'] as const)
+        if (!outcome.replaced.includes(kind)) await fs.rm(fresh[kind].file, { force: true });
+      return outcome;
     } catch (err) {
       await fs.rm(folder, { recursive: true, force: true });
       throw err;
     }
+  }
+  /** Earlier versions of a pull's documents, newest first. */
+  reissues(id: string) {
+    return this.store
+      .all(
+        'SELECT kind,reissued_at,old_sha256,new_sha256 FROM reissues WHERE pull_id=? ORDER BY reissued_at DESC',
+        id,
+      )
+      .map((r) => ({
+        kind: String(r.kind) as 'pdf' | 'docx',
+        at: String(r.reissued_at),
+        oldSha256: String(r.old_sha256),
+        newSha256: String(r.new_sha256),
+      }));
   }
   filename(id: string) {
     const p = this.store.summary(this.store.pullRow(id));
@@ -387,13 +576,39 @@ export class Library {
       extractorVersion: row.extractor_version,
       verify: JSON.parse(String(row.verify_report_json)),
       needsReview: p.needsReview,
+      pages: (JSON.parse(String(row.verify_report_json)) as VerifyReport).stats.pdfPages,
       gaps: tree.blocks.filter((b) => b.type === 'gap'),
+      // Figures and equations kept as pictures, each with the checksum of its picture.
+      images: tree.blocks.flatMap((b) =>
+        b.type === 'image'
+          ? [{ blockId: b.id, kind: b.kind, sha256: b.sha256, width: b.width, height: b.height }]
+          : [],
+      ),
       sha256: Object.fromEntries(
         this.store
           .all('SELECT kind,sha256 FROM artifacts WHERE pull_id=?', id)
           .map((a) => [a.kind, a.sha256]),
       ),
     };
+  }
+  /**
+   * The checksums of a pull's documents as a bundle delivered them, from the inventory recorded
+   * when the bundle was written. The bundle folder itself may since have been moved.
+   */
+  delivered(archive: BundleIndex, pullId: string): { pdf?: string; docx?: string } {
+    const name = this.filename(pullId) + '_' + pullId.slice(0, 6);
+    const find = (file: string) => archive.files.find((f) => f.name === file)?.sha256;
+    return { pdf: find('pdf/' + name + '.pdf'), docx: find('docx/' + name + '.docx') };
+  }
+  /** The page count of a pull's verified PDF. */
+  private pages(id: string): number {
+    const report = JSON.parse(String(this.store.pullRow(id).verify_report_json)) as VerifyReport;
+    return report.stats.pdfPages;
+  }
+  private checksum(id: string, kind: 'pdf' | 'docx'): string {
+    return String(
+      this.store.one('SELECT sha256 FROM artifacts WHERE pull_id=? AND kind=?', id, kind)?.sha256 ?? '',
+    );
   }
   /** How a pull is named on the combined PDF's contents page: words its document already prints. */
   private contentsEntry(id: string): { heading: string; code: string } {
@@ -459,7 +674,7 @@ export class Library {
         ]),
     ]);
   }
-  async bundle(plan: Plan, dest: string) {
+  async bundle(plan: Plan, dest: string, reissue?: BundleReissue) {
     if (plan.status === 'draft') throw Error('Approve the plan before exporting a bundle.');
     const exportedAt = new Date();
     const id = randomUUID(),
@@ -503,6 +718,9 @@ export class Library {
             'Source',
             'PDF',
             'Flags',
+            'Pages',
+            'PDF sha256',
+            ...(reissue ? ['Delivered PDF sha256', 'Reissued'] : []),
           ],
         ];
       // Everything a reader must know about what is missing or uncertain, grouped by what to do about it.
@@ -515,8 +733,12 @@ export class Library {
         notes: [] as string[],
         reused: [] as string[],
         unfollowed: [] as string[],
+        reserved: [] as string[],
       };
       const entries: unknown[] = [];
+      // A chapter the page printed as reserved: the job is done and there is no document.
+      const reservedJob = (job: (typeof jobs)[number] | undefined) =>
+        job?.status === 'complete' && !job.pullId && this.store.jobCheckpoint(job.id).reserved === true;
       const copied = new Set<string>();
       const included = plan.items.filter((i) => i.included);
       const depths = new Map(
@@ -562,12 +784,22 @@ export class Library {
           item.section,
           item.reason,
           origins[item.origin ?? 'user'],
-          deleted ? 'removed from library' : (job?.status ?? 'pending'),
+          deleted ? 'removed from library' : reservedJob(job) ? 'reserved' : (job?.status ?? 'pending'),
           p?.pulledAt ?? '',
           p?.accountLabel ?? (job ? (accounts.get(job.accountId) ?? '') : ''),
           p?.sourceUrl ?? '',
           p ? 'pdf/' + filename + '.pdf' : '',
           flags.join('; '),
+          p ? String(this.pages(p.id)) : '',
+          p ? this.checksum(p.id, 'pdf') : '',
+          ...(reissue
+            ? p && reissue.outcomes.get(p.id)
+              ? [
+                  reissue.outcomes.get(p.id)!.pdf.delivered,
+                  reissue.outcomes.get(p.id)!.reissued ? 'yes' : 'no',
+                ]
+              : ['', '']
+            : []),
         ]);
         entries.push({
           n,
@@ -578,10 +810,12 @@ export class Library {
           note: job?.note,
           fromCache: job?.fromCache,
           pull: p ? this.sidecar(p.id) : null,
+          ...(reissue && p && reissue.outcomes.get(p.id) && { reissue: reissue.outcomes.get(p.id) }),
         });
         const line = (text: string) => '- #' + n + ' ' + md(name) + ' — ' + md(text);
         if (!p) {
-          if (deleted) report.pending.push(line('The pull was removed from the library.'));
+          if (reservedJob(job)) report.reserved.push(line('Printed as reserved on its page.'));
+          else if (deleted) report.pending.push(line('The pull was removed from the library.'));
           else if (job?.status === 'blocked')
             report.blocked.push(line((job.blockedReason ?? 'blocked') + ': ' + job.detail));
           else if (job?.status === 'failed') report.failed.push(line(job.detail));
@@ -662,12 +896,69 @@ export class Library {
       }
       const table = rows.map((r) => '| ' + r.map(md).join(' | ') + ' |');
       table.splice(1, 0, '|' + rows[0]!.map(() => '---').join('|') + '|');
+      // A whole code: every chapter and appendix its contents list, in order, with what became of it.
+      const chapters = plan.harvest?.chapters.map((chapter, i) => {
+        const job = chapter.itemId ? jobs.find((j) => j.itemId === chapter.itemId) : undefined;
+        const pull = job?.pullId
+          ? this.store.one("SELECT id FROM pulls WHERE id=? AND status!='deleted'", job.pullId)
+          : undefined;
+        const pullId = pull ? String(pull.id) : undefined;
+        const status =
+          chapter.contents === 'reserved' || reservedJob(job) ? 'RESERVED' : pullId ? 'TEXT' : 'GAP';
+        return {
+          n: i + 1,
+          title: chapter.title,
+          designation: chapter.designation,
+          status,
+          why:
+            status === 'RESERVED'
+              ? chapter.contents === 'reserved'
+                ? 'Reserved in the contents. Not loaded.'
+                : 'Printed as reserved on its page.'
+              : status === 'GAP'
+                ? chapter.contents === 'gap'
+                  ? 'The contents give this chapter no number CodePull can pull by.'
+                  : (job?.detail ?? 'Not pulled yet.')
+                : '',
+          pages: pullId ? this.pages(pullId) : undefined,
+          sha256: pullId ? this.checksum(pullId, 'pdf') : undefined,
+          pdf: pullId ? 'pdf/' + this.filename(pullId) + '_' + pullId.slice(0, 6) + '.pdf' : undefined,
+          sourceUrl: pullId ? this.store.summary(this.store.pullRow(pullId)).sourceUrl : chapter.url,
+          pulledAt: pullId ? this.store.summary(this.store.pullRow(pullId)).pulledAt : undefined,
+          pullId,
+        };
+      });
+      const chapterTable = chapters
+        ? [
+            '| # | Chapter | Status | Pages | PDF sha256 | Note |',
+            '|---|---|---|---|---|---|',
+            ...chapters.map(
+              (c) =>
+                '| ' +
+                [c.n, c.title, c.status, c.pages ?? '', c.sha256 ?? '', c.why].map(md).join(' | ') +
+                ' |',
+            ),
+          ].join('\n')
+        : '';
       await write(
         'INDEX.md',
         '# ' +
           md(plan.title) +
           '\n\nThe documents in this bundle hold code text only. Reasons, dates and sources are recorded here.\n\n' +
+          (reissue
+            ? 'This bundle reissues ' +
+              md(reissue.from) +
+              '. Every document was rendered again from its saved capture, with no page loads. Those marked “yes” under Reissued changed; the rest are the files delivered before, unchanged. The earlier files stay in ' +
+              md(reissue.from) +
+              ' and in the library.\n\n'
+            : '') +
           table.join('\n') +
+          (chapterTable
+            ? '\n\n## Chapters\n\nEvery chapter and appendix the contents of ' +
+              md(plan.harvest!.codeId) +
+              ' list, in order. TEXT has a PDF. RESERVED is printed as reserved and has none. GAP could not be pulled; the note says why.\n\n' +
+              chapterTable
+            : '') +
           '\n' +
           (combined
             ? '\n' +
@@ -692,6 +983,11 @@ export class Library {
           'These ended after a technical fault. Retry them from the queue.',
         ) +
         part('Not pulled', report.pending) +
+        part(
+          'Reserved chapters',
+          report.reserved,
+          'These chapters are printed as reserved, with no text. There is nothing to pull and no document.',
+        ) +
         part(
           'Needs human review',
           report.review,
@@ -761,6 +1057,15 @@ export class Library {
           crossReferencesPerSection: caps.perSection,
           crossReferencesTotal: caps.total,
         },
+        ...(chapters && {
+          harvest: {
+            jurisdiction: plan.harvest!.jurisdiction,
+            codeId: plan.harvest!.codeId,
+            edition: plan.harvest!.edition,
+            contentsReadAt: plan.harvest!.readAt,
+            chapters,
+          },
+        }),
         counts: {
           items: entries.length,
           documents: copied.size,
@@ -769,6 +1074,15 @@ export class Library {
           notPulled: report.pending.length,
           needsReview: report.review.length,
         },
+        ...(reissue && {
+          reissue: {
+            fromBundle: reissue.from,
+            reissuedAt: reissue.at,
+            reissued: [...reissue.outcomes.values()].filter((o) => o.reissued).length,
+            unchanged: [...reissue.outcomes.values()].filter((o) => !o.reissued).length,
+            items: [...reissue.outcomes.values()],
+          },
+        }),
         combined: combined
           ? {
               file: COMBINED,

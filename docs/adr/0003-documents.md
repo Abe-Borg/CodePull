@@ -35,9 +35,72 @@ beside every export, never inside the document.
 | V6 | Source address, date, account and versions are recorded |
 | V7 | Assumptions the reader made and anything it left out are recorded |
 | V8 | No site control text is in the capture |
-| V9 | Source screenshot. Not recorded in this version; always reported as skipped |
+| V9 | Source pictures for review: how many flagged blocks have a picture of their source region kept in the library. Skipped when nothing was flagged or nothing could be drawn |
 
 A failed check blocks the save. A warning marks the pull "needs review".
+
+V2 and V3 skip pictures in the text comparison and count them instead: the PDF must paint each image
+block once and the Word file must place each once. An image block whose picture is missing, or whose
+bytes do not match its checksum, fails V7 before anything is rendered, so a picture is never dropped
+without trace.
+
+## Pagination
+
+Added 19 November 2026. Some lines must not end a page alone.
+
+- A lead-in, that is an exception or other note, a list item or a paragraph whose text ends with a
+  colon ("Exceptions:", "Where any of the following apply:"), has `break-after: avoid` on its block
+  wrapper, and Word's keep-with-next.
+- Header rows are a real `<thead>` with `break-after: avoid`, and the first body row has
+  `break-before: avoid`, so a caption and header row move with the first data row.
+- Chromium repeats a `<thead>` on every page a table spans; Word repeats rows marked as header rows.
+  The PDF check sets aside a repeated header row only at the top of a continuation page, and only
+  where the expected text does not itself continue with it. Anywhere else, every glyph still counts.
+- List markers already stay with their text in the grid layout.
+
+Chromium honours all of these (checked page by page with pdf.js in `test/fidelity.electron.cjs`), so
+no extra wrapper was needed. The page number's font is loaded before printing: it is used only in the
+page margin, which is laid out at print time, and the first document of a session could otherwise
+print without page numbers.
+
+## Wide tables
+
+A table wider than its column used to be clipped at the page edge. Now, in CodePull's own print page,
+each table is measured as laid out; if its columns need more width than the column has, its text is set
+smaller until it fits. Below 70 % it is not shrunk further but moved to a landscape page (a named
+`@page`, which Chromium lays out at the full landscape width) and fitted there. Word follows: the same
+scale for the cells and a landscape section for that table. Each fitted table's scale and orientation
+are recorded in the verification report.
+
+## Pictures
+
+An image block prints at the size the page showed it, in CSS pixels (96 to the inch), narrowed only to
+fit between the margins, in both documents. Its bytes live beside the tree as
+`images/<sha256>.png`; `.pull.json` lists each image block with its checksum.
+
+## Reproducible documents and reissue
+
+Added 19 November 2026. The same tree renders to the same bytes, so a checksum says whether a document
+changed. The two things that carried the time a file was made are removed: Chromium's CreationDate and
+ModDate are blanked in the PDF (same length, so every byte offset holds), and the Word file loses its
+own creation and modification times and gives every ZIP entry one fixed date. A document holds no dates
+in any case.
+
+A reissue renders a pull again from its saved tree, source lines and pictures, with no page load, and
+verifies both documents. Its content is compared with the library's copy and with the copy that was
+delivered in a bundle, using the bundle's recorded inventory; content, not bytes, decides, so a copy
+made before renders were reproducible is judged fairly. Only a document that changed replaces the
+library's copy; the earlier file stays on disk as an earlier version and both checksums are recorded
+(`reissues` table). A reissue pass writes a new bundle beside the delivered one; its `INDEX.md`,
+`INDEX.csv` and `manifest.json` record the delivered and current checksums and "Reissued yes/no" for
+each document. No document says it.
+
+## Review pictures
+
+For a pull marked "needs review", each block a check flags has a picture of its source region, taken
+at capture time (decision 2), kept in the pull's library folder as `review/<block id>.png`, and shown
+beside the block in the viewer. These pictures never go into a document, a bundle, an export,
+`.pull.json` or anything sent to Claude. Only their count enters the verification report (V9).
 
 ## The combined bundle PDF
 
@@ -61,4 +124,4 @@ page and unchanged, in plan order, bookmarked by section (`src/document/combine.
 Body text under a depth-2 heading is indented 36 px, following the plan's formula (18 px per level).
 One of the two documents the owner approved uses 18 px there. The two approved documents disagree with
 each other, so this is the owner's call. The rule is the `indent` expression in the block renderer in
-`src/document/html.ts`.
+`src/document/html.ts`. The changes above leave it as it was.
