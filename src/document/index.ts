@@ -57,6 +57,10 @@ export async function loadReference(
   return { tree, rawLines };
 }
 
+/** Print a page CodePull made itself, such as a bundle's contents page, to PDF. */
+export function printPage(html: string, directory: string): Promise<Buffer> {
+  return printHtml(html, directory);
+}
 async function printHtml(html: string, directory: string): Promise<Buffer> {
   const { BrowserWindow, session } = require('electron') as typeof import('electron');
   const temp = path.join(directory, 'print.html');

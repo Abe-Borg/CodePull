@@ -10,6 +10,7 @@ const { createHash } = require('node:crypto');
 const { Store } = require('../dist/db/store');
 const { Workspace } = require('../dist/main/workspace');
 const { verifyPdf } = require('../dist/document');
+const { pageTexts } = require('../dist/document/combine');
 const fixture = require('./fixtures/site.cjs');
 
 const workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'codepull-workflow-'));
@@ -529,8 +530,26 @@ async function exercise() {
     } finally {
       dialog.showOpenDialog = chooseFolder;
     }
-    for (const filename of ['INDEX.md', 'INDEX.csv', 'GAPS.md', 'FACTS.md', 'manifest.json'])
+    for (const filename of [
+      'INDEX.md',
+      'INDEX.csv',
+      'GAPS.md',
+      'FACTS.md',
+      'manifest.json',
+      'COMBINED-with-contents.pdf',
+    ])
       assert.ok(fs.statSync(path.join(bundle, filename)).isFile(), filename);
+    // The combined PDF: a contents page CodePull made, then each section exactly as verified.
+    const combinedTexts = await pageTexts(
+      fs.readFileSync(path.join(bundle, 'COMBINED-with-contents.pdf')),
+    );
+    assert.match(combinedTexts[0], /^Contents/);
+    assert.match(combinedTexts[0], /§ 695\.4 Continuity of Sample Power/);
+    assert.match(combinedTexts[0], /§ 700\.12 Standby Samples/);
+    assert.ok(
+      !/Continuity of power|Work subscription|https?:/.test(combinedTexts[0]),
+      'a reason or source on the contents page',
+    );
     const index = fs.readFileSync(path.join(bundle, 'INDEX.md'), 'utf8');
     assert.match(index, /Continuity of power for the electric fire pump/);
     assert.match(index, /\| 3 \| example-electrical-code-2022 \| 2022 \| california \| 700\.12 \|/);

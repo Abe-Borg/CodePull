@@ -6,7 +6,14 @@ import { pipeline } from 'node:stream/promises';
 import JSZip from 'jszip';
 import { z } from 'zod';
 
-const rootFiles = new Set(['INDEX.md', 'INDEX.csv', 'GAPS.md', 'FACTS.md', 'manifest.json']);
+const rootFiles = new Set([
+  'INDEX.md',
+  'INDEX.csv',
+  'GAPS.md',
+  'FACTS.md',
+  'manifest.json',
+  'COMBINED-with-contents.pdf',
+]);
 const fileName = z
   .string()
   .refine(
