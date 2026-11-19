@@ -1,30 +1,26 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ArrowRight, RefreshCw, X } from 'lucide-react';
-import type { DraftRequest, Plan, PullDetail, State } from '../shared/bridge';
+import { ArrowRight, LogIn, Play, RefreshCw, X } from 'lucide-react';
+import type { Plan, PullDetail, RunRequest, State } from '../shared/bridge';
 import { Busy, Notice, Toast, Workspace, type Page } from './components';
 import { AppContext } from './context';
+import { accountStatus, isOpen, plural, readable } from './format';
 import { RequestPage } from './request';
 import { PlanReview, PlansPage } from './plans';
-import { AccountsPage, QueuePage } from './workflow';
+import { QueuePage } from './queue';
+import { AccountsPage } from './accounts';
 import { LibraryPage, Viewer } from './library';
 import { SettingsPage } from './settings';
 
-function readableError(error: unknown) {
-  return (error instanceof Error ? error.message : String(error)).replace(
-    /^Error invoking remote method '[^']+':\s*(?:Error:\s*)?/,
-    '',
-  );
-}
 export function App() {
   const [state, setState] = useState<State | null>(null);
   const [page, setPage] = useState<Page>('New request');
   const [plan, setPlan] = useState<Plan | null>(null);
   const [pull, setPull] = useState<PullDetail | null>(null);
   const [busy, setBusy] = useState('');
-  const [draftId, setDraftId] = useState('');
   const inFlight = useRef(false);
   const [error, setError] = useState('');
   const [toast, notify] = useState('');
+  const [shownRun, showRun] = useState('');
   const sequence = useRef(0);
   const refresh = useCallback(async () => {
     const revision = ++sequence.current;
@@ -37,7 +33,7 @@ export function App() {
       return;
     }
     const update = () => {
-      void refresh().catch((e) => setError(readableError(e)));
+      void refresh().catch((e) => setError(readable(e)));
     };
     update();
     const unsubscribe = window.codepull.subscribe(update);
@@ -61,15 +57,6 @@ export function App() {
     setError('');
     window.scrollTo(0, 0);
   }, []);
-  const draft = useCallback(async (request: DraftRequest) => {
-    const id = crypto.randomUUID();
-    setDraftId(id);
-    try {
-      return await window.codepull.draft(request, id);
-    } finally {
-      setDraftId('');
-    }
-  }, []);
   const run = useCallback(
     async (label: string, work: () => Promise<void>) => {
       if (inFlight.current) return;
@@ -79,20 +66,30 @@ export function App() {
       try {
         await work();
       } catch (e) {
-        const message = readableError(e);
-        if (message === 'Planning stopped.') notify(message);
-        else setError(message);
+        setError(readable(e));
       } finally {
         try {
           await refresh();
         } catch (e) {
-          setError(readableError(e));
+          setError(readable(e));
         }
         inFlight.current = false;
         setBusy('');
       }
     },
     [refresh],
+  );
+  const startRun = useCallback(
+    async (input: RunRequest) => {
+      let id = '';
+      await run('Starting…', async () => {
+        id = await window.codepull.startRun(input);
+      });
+      // By now the refreshed state holds the run, so its panel appears without a gap.
+      if (id) showRun(id);
+      return id;
+    },
+    [run],
   );
   const displayPull = useCallback(async (id: string) => {
     const detail = await window.codepull.pull(id);
@@ -107,7 +104,7 @@ export function App() {
       try {
         await displayPull(id);
       } catch (e) {
-        setError(readableError(e));
+        setError(readable(e));
       }
     },
     [displayPull],
@@ -127,13 +124,13 @@ export function App() {
         <h1>CodePull</h1>
         {error ? (
           <>
-            <Notice error>{error}</Notice>
+            <Notice tone="error">{error}</Notice>
             {!!window.codepull && (
               <button
                 className="button"
                 onClick={() => {
                   setError('');
-                  void refresh().catch((e) => setError(readableError(e)));
+                  void refresh().catch((e) => setError(readable(e)));
                 }}
               >
                 <RefreshCw size={14} />
@@ -146,44 +143,135 @@ export function App() {
         )}
       </div>
     );
-  const defaultAccount =
-    state.accounts.find((a) => a.isDefault && a.status === 'ok') ||
-    state.accounts.find((a) => a.status === 'ok');
-  const requiresLogin = state.accounts.find(
-    (a) => a.status === 'expired' || a.status === 'session_expired',
-  );
+  const mainAccount = state.accounts.find((a) => a.isDefault) ?? state.accounts[0];
+  // An account that cannot pull is only worth a banner while work is waiting for it.
+  const needSignIn = state.accounts
+    .filter((a) => a.status === 'expired' || a.status === 'needs_login')
+    .map((account) => ({
+      account,
+      waiting: state.jobs.filter(
+        (j) => j.accountId === account.id && (j.status === 'queued' || j.status === 'blocked'),
+      ).length,
+    }))
+    .filter((entry) => entry.waiting > 0);
+  const resume = () => void run('Resuming…', () => window.codepull.pause(false));
   return (
     <AppContext.Provider
-      value={{ state, busy, error, run, draft, notify, navigate, openPlan, openPull, openSample }}
+      value={{
+        state,
+        busy,
+        error,
+        run,
+        notify,
+        navigate,
+        openPlan,
+        openPull,
+        openSample,
+        shownRun,
+        showRun,
+        startRun,
+      }}
     >
       <Workspace
         page={page}
         navigate={navigate}
-        queued={
-          state.jobs.filter((j) => ['queued', 'extracting', 'checking', 'blocked'].includes(j.status))
-            .length
+        queued={state.jobs.filter((j) => isOpen(j.status)).length}
+        waiting={state.runs.filter((r) => r.status === 'awaiting_user').length}
+        account={
+          mainAccount && {
+            label: mainAccount.label,
+            ready: mainAccount.status === 'ok' || mainAccount.status === 'unconfirmed',
+            remark:
+              mainAccount.status === 'ok' ? '' : accountStatus(mainAccount.status).label.toLowerCase(),
+          }
         }
-        account={defaultAccount?.label}
-        tokens={state.usage.input + state.usage.output}
+        usage={{ tokens: state.usage.input + state.usage.output, cost: state.usage.estCostUsd }}
       >
         {error && (
           <div className="global-message">
-            <Notice error>{error}</Notice>
+            <Notice tone="error">{error}</Notice>
             <button className="icon-button" aria-label="Dismiss error" onClick={() => setError('')}>
               <X size={14} />
             </button>
           </div>
         )}
-        {requiresLogin && page !== 'Accounts' && (
-          <div className="banner">
-            <Notice>
-              Sign in again to continue using {requiresLogin.label}.{' '}
-              <button className="plain-link" onClick={() => navigate('Accounts')}>
-                Open accounts <ArrowRight size={12} />
-              </button>
+        {state.automation.sitePaused && (
+          <div className="banner banner-site">
+            <Notice tone="warn">
+              <div className="banner-row">
+                <span>
+                  <strong>Pulling is paused for every account.</strong> UpCodes asked for a human check
+                  or asked CodePull to slow down. If a check is showing, complete it yourself in the
+                  account window. Give it some time, then resume.
+                </span>
+                <button className="button" disabled={!!busy} onClick={resume}>
+                  <Play size={14} />
+                  Resume
+                </button>
+              </div>
             </Notice>
           </div>
         )}
+        {state.paused && (
+          <div className="banner banner-paused">
+            <Notice>
+              <div className="banner-row">
+                <span>
+                  <strong>The pull queue is paused.</strong> No page is opened and nothing is pulled
+                  until you resume.
+                </span>
+                <button className="button" disabled={!!busy} onClick={resume}>
+                  <Play size={14} />
+                  Resume queue
+                </button>
+              </div>
+            </Notice>
+          </div>
+        )}
+        {needSignIn.map(({ account, waiting }) => (
+          <div className="banner banner-signin" key={account.id}>
+            <Notice tone="warn">
+              <div className="banner-row">
+                <span>
+                  <strong>Sign in to {account.label} to continue.</strong> {plural(waiting, 'pull')}{' '}
+                  {waiting === 1 ? 'is' : 'are'} waiting for this account. CodePull never moves them to
+                  another account by itself.
+                </span>
+                <span className="actions">
+                  {account.windowOpen ? (
+                    <button
+                      className="button"
+                      disabled={!!busy}
+                      onClick={() =>
+                        void run('Checking sign-in…', () => window.codepull.account('done', account.id))
+                      }
+                    >
+                      I have signed in
+                    </button>
+                  ) : (
+                    <button
+                      className="button"
+                      disabled={!!busy}
+                      onClick={() =>
+                        void run('Opening sign-in window…', () =>
+                          window.codepull.account('open', account.id),
+                        )
+                      }
+                    >
+                      <LogIn size={14} />
+                      Sign in
+                    </button>
+                  )}
+                  {page !== 'Accounts' && (
+                    <button className="plain-link" onClick={() => navigate('Accounts')}>
+                      Open accounts <ArrowRight size={12} />
+                    </button>
+                  )}
+                </span>
+              </div>
+            </Notice>
+          </div>
+        ))}
         <div hidden={page !== 'New request'}>
           <RequestPage />
         </div>
@@ -206,16 +294,6 @@ export function App() {
       {busy && (
         <div className="working-indicator">
           <Busy label={busy} />
-          {draftId && (
-            <button
-              className="button"
-              onClick={() =>
-                void window.codepull.stopDraft(draftId).catch((e) => setError(readableError(e)))
-              }
-            >
-              Stop planning
-            </button>
-          )}
         </div>
       )}
       {!!toast && <Toast message={toast} dismiss={dismiss} />}

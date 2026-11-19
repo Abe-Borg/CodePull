@@ -487,7 +487,7 @@ async function exercise() {
       'inferred',
       'a quote the user never wrote cannot be "stated"',
     );
-    assert.equal(facts.sprinklers.quote, '', 'and is not kept as a quote');
+    assert.equal(facts.sprinklers.quote, 'fully sprinklered', 'what Claude gave is kept for review');
     assert.equal(facts.stories.value, '2');
     assert.equal(
       (await ws.state()).jobs.filter((j) => j.planId === draft.id).length,
@@ -541,7 +541,11 @@ async function exercise() {
         console.log('----- ' + f + '\n' + fs.readFileSync(path.join(bundle, f), 'utf8'));
     const factsFile = fs.readFileSync(path.join(bundle, 'FACTS.md'), 'utf8');
     assert.match(factsFile, /Your words: “One electric fire pump”/);
-    assert.ok(!factsFile.includes('fully sprinklered'), 'words the user never wrote are not quoted');
+    assert.match(factsFile, /Claude gave “fully sprinklered”, which is not in your notes/);
+    assert.ok(
+      !factsFile.includes('Your words: “fully sprinklered”'),
+      'words the user never wrote are not shown as theirs',
+    );
     assert.equal(manifest0(bundle).limits.crossReferencesTotal, 3);
     const manifest = manifest0(bundle);
     assert.equal(manifest.status, 'complete');

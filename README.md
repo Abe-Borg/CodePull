@@ -130,9 +130,10 @@ On **New request**, choose **Quick pull**. There are three ways to say what you 
 |---|---|---|
 | The section number and the code | Choose **Enter exact section** and fill in jurisdiction, code, edition and section | No |
 | The page address | Paste the UpCodes viewer address, with or without `#695.3` on the end, into the request box | No |
+| A short exact request for a code the app already knows | Type it, for example `CEC 2022 695.3` | No |
 | A description | Type it: "fire pump power sources in the California Electrical Code 2022" | Yes |
 
-Then pick the **Source account**, choose **PDF** or **PDF and Word**, and choose **Start**.
+Then pick the **Source account**, choose **PDF** or **PDF and Word document**, and choose **Start**.
 
 The request shows its progress in plain lines: checking the library, opening the page, reading the
 section, checking the documents. Page loads are paced, so a pull that needs a new page can take half a
@@ -145,9 +146,10 @@ When it finishes, choose **Open pull** to see the section, its checks and its ex
 
 - **Scope.** A whole section with all its subsections is the default. You can ask for one subsection,
   such as `695.4(B)`, a whole article or a whole chapter.
-- **Text basis.** *As adopted* is the jurisdiction's own text, amendments included. *Model text* is
-  the unamended model code. The app accepts a page as model text only when the page's own banner says
-  the code is adopted **without** amendments, and it records that banner as printed.
+- **Text basis.** *As adopted by the jurisdiction* is the jurisdiction's own text, amendments
+  included. *Model code text* is the unamended model code. The app accepts a page as model text only
+  when the page's own banner says the code is adopted **without** amendments, and it records that
+  banner as printed.
 - **Pull again even if the section is already in the library.** Otherwise a saved copy is reused and
   its pull date is shown.
 
@@ -168,8 +170,9 @@ Claude reads the notes and drafts a plan. Nothing is pulled yet. Open it from **
 - **Open questions.** Anything Claude could not settle. Add detail and choose **Re-plan** if you want
   another draft.
 
-Choose **Save draft** to keep it, or approve it to send its sections to the queue. When the pulls are
-done, choose **Export bundle** and pick a folder. You get:
+Choose **Save draft** to keep it, or **Approve & run** to send its sections to the queue. The plan
+tells you first how many page loads that is and about how long it will take at your pacing. When the
+pulls are done, choose **Export bundle** and pick a folder. You get:
 
 | File | What it holds |
 |---|---|
@@ -196,7 +199,7 @@ Approved pulls run from **Pull queue**. Each account works through its own pulls
 
 The **Pacing** panel shows each account's page loads this hour and today against its limits.
 **Pause all** stops everything at once, including a pull that is in the middle of running. It goes
-back to waiting and loses nothing.
+back to waiting and loses nothing. **Resume** carries on.
 
 ### When a pull needs attention
 
@@ -224,8 +227,11 @@ Open a pull to see:
 - **Source details**: address, date, account, the adoption banner as printed, versions of the app and
   of the page reader.
 - The checks, each passed, flagged or skipped, and any gaps.
-- Cross-references to other sections of the same code. **Queue pull** fetches one.
-- Earlier versions of the same section. A refresh that finds different text is marked.
+- Cross-references to other sections of the same code, each marked as part of this pull, already in
+  your library, or not pulled. **Queue pull** fetches one. Pointers into other standards are listed
+  and never followed.
+- Earlier versions of the same section. A refresh that finds different text is marked **Text
+  changed**.
 
 From there you can **Export PDF**, **Export Word document**, **Pull again**, **Make documents again**
 from the saved copy without visiting the site, **Mark as reviewed**, save a partial pull that keeps

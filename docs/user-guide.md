@@ -80,8 +80,9 @@ Open **New request** and choose **Quick pull**.
 2. Pick the **Jurisdiction** and the **Code** from the lists, or type their names as they appear in
    the page address, for example `california` and `ca-electric-code-2022`.
 3. Enter the **Edition (year)** and the **Section**, for example `2022` and `695.3`.
-4. Leave **Scope** at *Whole section* unless you want less. `695.4(B)` asks for one subsection.
-5. Leave **Text basis** at *As adopted* unless you want the unamended model code.
+4. Leave **Scope** at *Whole section with its subsections* unless you want less. `695.4(B)` with
+   *One subsection* asks for that subsection alone.
+5. Leave **Text basis** at *As adopted by the jurisdiction* unless you want the unamended model code.
 6. Pick the **Source account** and the documents you want, then choose **Start**.
 
 The first time you pick a jurisdiction, the app reads the site's list of codes for it. That is one
@@ -141,8 +142,10 @@ A pull marked **Needs review** passed its checks but has something for you to lo
 figure was, a control inside a sentence, a marker that had to be worked out. Open the reason, compare
 with the page, and choose **Mark as reviewed** when you are satisfied.
 
-**Cross-references** lists other sections of the same code that this one points to. **Queue pull**
-fetches one. References to other documents are listed too. They are never pulled automatically.
+**Cross-references** lists other sections of the same code that this one points to, and says for
+each whether it is part of this pull, already in your library, or not pulled. **Queue pull** fetches
+one. **Source-standard pointers**, such as `[20:9.2.2]`, point into another standard. They are listed
+and never followed.
 
 **Model text.** A pull is marked as model text only when the page's banner said the code is adopted
 without amendments at the moment it was pulled. The banner is shown as printed.
@@ -157,8 +160,8 @@ The document itself holds only the code text, one header line and page numbers.
 
 ### Keep only some parts
 
-If you need a section without some of its subsections, open the pull, choose to keep only some parts,
-untick what to leave out, and give your reason. The partial pull is saved as its own entry, marked as
+If you need a section without some of its subsections, open the pull, choose **Keep only some
+parts…**, untick what to leave out, and give your reason. The partial pull is saved as its own entry, marked as
 selected parts, with your reason recorded. The complete pull stays in the library.
 
 ### Refresh
@@ -215,7 +218,10 @@ others:
 
 ### Approve and pull
 
-Approving sends the ticked sections to the queue. Nothing is pulled before that.
+The bar at the bottom says how many sections are selected, how many are already in your library,
+how many page loads the rest will take and about how long that is at your pacing. Choose **Approve &
+run** to send the ticked sections to the queue. Nothing is pulled before that. **Save draft** keeps
+the plan for later.
 
 Sections already in the library are reused, unless you tick **Pull again even if it is already in the
 library**. The plan shows its progress, and **Open queue** takes you to its pulls.
@@ -248,7 +254,7 @@ account reaches a limit, its pulls wait until the limit allows another page. A s
 page that is already open is still pulled, because it needs no page load.
 
 **Pause all** stops everything at once. A pull that was running goes back to waiting. Choose
-**Resume queue** to carry on.
+**Resume** to carry on.
 
 ### Pulls that need attention
 

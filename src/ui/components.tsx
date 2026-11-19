@@ -15,12 +15,15 @@ import {
   Plus,
   Settings2,
   ShieldCheck,
+  TriangleAlert,
   UsersRound,
   X,
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { captureDateTime } from '../shared/pull-status';
+import { compact, money, readable, type Tone } from './format';
+
+export { dateTime } from './format';
 
 export type Page = 'New request' | 'Project plans' | 'Pull queue' | 'Library' | 'Accounts' | 'Settings';
 const tabs: [Page, LucideIcon][] = [
@@ -37,15 +40,20 @@ export function Workspace({
   navigate,
   children,
   queued,
+  waiting,
   account,
-  tokens,
+  usage,
 }: {
   page: Page;
   navigate: (page: Page) => void;
   children: ReactNode;
+  /** Pulls the queue still owes. */
   queued: number;
-  account?: string;
-  tokens: number;
+  /** Requests waiting for an answer from the user. */
+  waiting: number;
+  /** The default account, with a short remark when it cannot pull as it is. */
+  account?: { label: string; ready: boolean; remark: string };
+  usage: { tokens: number; cost: number };
 }) {
   const [mobileMenu, setMobileMenu] = useState(false);
   const nav = (name: Page) => {
@@ -83,7 +91,14 @@ export function Workspace({
               >
                 <Icon size={17} />
                 <span>{name}</span>
-                {name === 'Pull queue' && queued > 0 && <small>{queued}</small>}
+                {name === 'Pull queue' && queued > 0 && (
+                  <small aria-label={queued + ' open'}>{queued}</small>
+                )}
+                {name === 'New request' && waiting > 0 && (
+                  <small className="nav-alert" aria-label={waiting + ' waiting for your answer'}>
+                    {waiting}
+                  </small>
+                )}
               </button>
             </div>
           ))}
@@ -110,16 +125,21 @@ export function Workspace({
           </div>
           <div className="topbar-end">
             <button
-              className="plain-link token-meter"
-              title="View Claude settings"
+              className="chip token-meter"
+              title="Claude usage this month. The cost is an estimate. Open settings."
               onClick={() => nav('Settings')}
             >
-              Claude · {Intl.NumberFormat(undefined, { notation: 'compact' }).format(tokens)} tokens
+              Claude · {compact(usage.tokens)} tokens · est. {money(usage.cost)} this month
             </button>
-            <span className="topbar-divider" />
-            <button className="plain-link account-indicator" onClick={() => nav('Accounts')}>
-              <span className={`status-dot ${account ? '' : 'muted-dot'}`} />
-              {account || 'No active account'}
+            <button
+              className="chip account-indicator"
+              title="Open accounts"
+              onClick={() => nav('Accounts')}
+            >
+              <span className={`status-dot ${account?.ready ? '' : 'muted-dot'}`} />
+              {account
+                ? account.label + (account.remark ? ' · ' + account.remark : '')
+                : 'No account yet'}
             </button>
           </div>
         </header>
@@ -169,15 +189,17 @@ export function Empty({
     </div>
   );
 }
-export function Badge({ value }: { value: string }) {
-  const positive = /^(ok|verified|complete|reviewed|active|approved|ready|connected|passed|pass)$/.test(
-    value,
-  );
-  const warn = /block|fail|review|warning|expired|question|await|needs/.test(value);
+export function Badge({ value, tone }: { value: string; tone?: Tone }) {
+  const text = value.replaceAll('_', ' ');
+  const resolved: Tone =
+    tone ??
+    (/^(ok|verified|complete|reviewed|active|approved|ready|connected|passed|pass|done)$/i.test(value)
+      ? 'good'
+      : /block|fail|review|warning|expired|question|await|needs/i.test(value)
+        ? 'warn'
+        : 'plain');
   return (
-    <span className={`badge ${positive ? 'badge-good' : warn ? 'badge-warn' : ''}`}>
-      {value.replaceAll('_', ' ')}
-    </span>
+    <span className={`badge badge-${resolved}`}>{text.charAt(0).toUpperCase() + text.slice(1)}</span>
   );
 }
 export function Busy({ label = 'Working…' }: { label?: string }) {
@@ -188,17 +210,33 @@ export function Busy({ label = 'Working…' }: { label?: string }) {
     </span>
   );
 }
-export function Notice({ children, error = false }: { children: ReactNode; error?: boolean }) {
+/**
+ * An inline message. Errors interrupt a screen reader, other live notices are announced politely,
+ * and a notice that is part of the page from the start (`live={false}`) is not announced.
+ */
+export function Notice({
+  children,
+  tone = 'info',
+  live = true,
+}: {
+  children: ReactNode;
+  tone?: 'info' | 'warn' | 'error';
+  live?: boolean;
+}) {
+  const Icon = tone === 'error' ? CircleAlert : tone === 'warn' ? TriangleAlert : ShieldCheck;
   return (
-    <div className={`notice ${error ? 'notice-error' : ''}`} role={error ? 'alert' : 'status'}>
-      {error ? <CircleAlert size={16} /> : <ShieldCheck size={16} />}
+    <div
+      className={`notice ${tone === 'error' ? 'notice-error' : tone === 'warn' ? 'notice-warn' : ''}`}
+      role={tone === 'error' ? 'alert' : live ? 'status' : 'note'}
+    >
+      <Icon size={16} />
       <div>{children}</div>
     </div>
   );
 }
 export function SampleCard({ open, busy }: { open: () => void; busy: boolean }) {
   return (
-    <section className="sample-card" aria-label="Reference pull">
+    <section className="sample-card" aria-label="Sample pull">
       <div className="sample-art" aria-hidden="true">
         <div className="sample-blueprint" />
         <div className="sample-page page-back" />
@@ -217,7 +255,7 @@ export function SampleCard({ open, busy }: { open: () => void; busy: boolean }) 
       </div>
       <div className="sample-content">
         <div className="sample-caption">
-          <BookOpen size={14} /> Reference pull
+          <BookOpen size={14} /> Sample pull
         </div>
         <h3>Field Recording Handbook</h3>
         <p>Fictional sample · § 210.7 Specimen envelopes</p>
@@ -267,6 +305,54 @@ export function Modal({
     </dialog>
   );
 }
+/** A yes/no dialog for one action. It stays open, with the reason, when the action fails. */
+export function Confirm({
+  title,
+  children,
+  label,
+  keep = 'Cancel',
+  danger = true,
+  action,
+  close,
+}: {
+  title: string;
+  children: ReactNode;
+  label: string;
+  keep?: string;
+  danger?: boolean;
+  action: () => Promise<void>;
+  close: () => void;
+}) {
+  const [working, setWorking] = useState(false);
+  const [problem, setProblem] = useState('');
+  return (
+    <Modal title={title} close={close}>
+      <div className="stack">
+        <div className="hint">{children}</div>
+        {problem && <Notice tone="error">{problem}</Notice>}
+        <div className="actions">
+          <button className="button" onClick={close}>
+            {keep}
+          </button>
+          <button
+            className={`button ${danger ? 'danger' : 'primary'}`}
+            disabled={working}
+            onClick={() => {
+              setWorking(true);
+              setProblem('');
+              action().then(close, (e: unknown) => {
+                setProblem(readable(e));
+                setWorking(false);
+              });
+            }}
+          >
+            {label}
+          </button>
+        </div>
+      </div>
+    </Modal>
+  );
+}
 export function Toast({ message, dismiss }: { message: string; dismiss: () => void }) {
   useEffect(() => {
     const timer = setTimeout(dismiss, 6500);
@@ -282,7 +368,64 @@ export function Toast({ message, dismiss }: { message: string; dismiss: () => vo
     </div>
   );
 }
-export function dateTime(iso?: string) {
-  if (!iso || !Number.isFinite(Date.parse(iso))) return '—';
-  return captureDateTime(iso);
+/** The current time, refreshed while `active`, for countdowns. */
+export function useNow(active = true, intervalMs = 1000) {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (!active) return;
+    setNow(Date.now());
+    const timer = setInterval(() => setNow(Date.now()), intervalMs);
+    return () => clearInterval(timer);
+  }, [active, intervalMs]);
+  return now;
+}
+/** Whole seconds until `until`. Not a live region: a ticking number would be read out every second. */
+export function Countdown({ until }: { until: string }) {
+  const now = useNow();
+  const seconds = Math.max(0, Math.ceil((Date.parse(until) - now) / 1000));
+  return (
+    <span className="countdown" aria-live="off">
+      {seconds} s
+    </span>
+  );
+}
+export function Meter({ value, max, label }: { value: number; max: number; label: string }) {
+  return (
+    <div className="meter">
+      <div className="meter-label">
+        <span>{label}</span>
+        <span>
+          {value} of {max}
+        </span>
+      </div>
+      <progress value={Math.min(value, max)} max={max} aria-label={label} />
+    </div>
+  );
+}
+export function ProgressBar({
+  done,
+  stopped,
+  total,
+  label,
+}: {
+  done: number;
+  stopped: number;
+  total: number;
+  label: string;
+}) {
+  const share = (count: number) => (total ? (count / total) * 100 : 0) + '%';
+  return (
+    <div
+      className="progress"
+      role="progressbar"
+      aria-label={label}
+      aria-valuemin={0}
+      aria-valuemax={total}
+      aria-valuenow={done}
+      aria-valuetext={`${done} of ${total} done` + (stopped ? `, ${stopped} need attention` : '')}
+    >
+      <span className="progress-done" style={{ width: share(done) }} />
+      <span className="progress-stopped" style={{ width: share(stopped) }} />
+    </div>
+  );
 }

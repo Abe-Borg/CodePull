@@ -15,6 +15,7 @@ import type { Plan, PlanItem, PullDetail, Target } from '../shared/bridge';
 import type { BundleIndex } from './zip-bundle';
 import { describeVerification } from '../document/review';
 import { localDateStamp, reviewLabel } from '../shared/pull-status';
+import { quotedIn } from '../shared/quotes';
 const sha = (b: Buffer) => createHash('sha256').update(b).digest('hex');
 const listed = (tree: SectionTree, kind: 'extract' | 'external') =>
   [
@@ -691,7 +692,11 @@ export class Library {
                 ' (' +
                 f.confidence +
                 ')' +
-                (f.quote ? '. Your words: “' + md(f.quote) + '”' : '') +
+                (!f.quote
+                  ? ''
+                  : quotedIn(plan.request, f.quote)
+                    ? '. Your words: “' + md(f.quote) + '”'
+                    : '. Claude gave “' + md(f.quote) + '”, which is not in your notes') +
                 ' [' +
                 md(f.id) +
                 ']',

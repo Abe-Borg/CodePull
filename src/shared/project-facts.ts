@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import type { Fact as FactRow } from './bridge';
+import { quotedIn } from './quotes';
 
 /** Code-driving facts extracted from a project description. Every fact quotes the user's words. */
 const fact = <T extends z.ZodType>(value: T) =>
@@ -138,30 +139,30 @@ interface AnyFact {
 const isFact = (v: unknown): v is AnyFact =>
   !!v && typeof v === 'object' && 'id' in v && 'confidence' in v && 'value' in v;
 
-const spaces = (text: string) => text.replace(/\s+/g, ' ').trim().toLowerCase();
-
 /**
- * Flatten the structured facts into the rows shown for review. A quote counts only when it
- * occurs in the user's own text: one that does not is dropped, never shown as their words, and a
- * fact that claimed to be `stated` on the strength of it is downgraded to `inferred`.
+ * Flatten the structured facts into the rows shown for review. A fact that claims to be `stated`
+ * on the strength of a quote the user never wrote is downgraded to `inferred`. The quote is kept
+ * so the reviewer can see what Claude gave; `quotedIn` decides how it may be presented.
  */
 export function flattenFacts(facts: ProjectFacts, sourceText: string): FactRow[] {
   const rows: FactRow[] = [];
   const seen = new Set<string>();
-  const source = spaces(sourceText);
   const add = (group: string, key: string, f: AnyFact) => {
     let id = f.id;
     for (let n = 2; seen.has(id); n++) id = f.id + '-' + n;
     seen.add(id);
-    const claimed = f.source_quote?.trim() ?? '';
-    const quote = claimed && source.includes(spaces(claimed)) ? claimed : '';
+    const quote = f.source_quote?.trim() ?? '';
     const unknown = f.unknown || f.value === null || f.confidence === 'unknown';
     rows.push({
       id,
       label: [labels[group] ?? words(group), key && words(key)].filter(Boolean).join(' · '),
       value: unknown ? '' : display(f.value),
       quote,
-      confidence: unknown ? 'unknown' : f.confidence === 'stated' && !quote ? 'inferred' : f.confidence,
+      confidence: unknown
+        ? 'unknown'
+        : f.confidence === 'stated' && !quotedIn(sourceText, quote)
+          ? 'inferred'
+          : f.confidence,
     });
   };
   for (const [group, value] of Object.entries(facts)) {
