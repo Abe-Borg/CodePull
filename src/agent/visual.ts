@@ -14,8 +14,17 @@ interface Message {
   content: Block[];
 }
 
-/** Hard limits for one look at a page. No setting raises them. */
-export const VISUAL_LIMITS = Object.freeze({ actions: 15, marks: 80, maxTokens: 1024, pageLoads: 4 });
+/**
+ * Hard limits for one look at a page. No setting raises them. `inputTokens` caps what the look sends
+ * in all (each call carries one screenshot), so what it can cost has a ceiling the queue can show.
+ */
+export const VISUAL_LIMITS = Object.freeze({
+  actions: 15,
+  marks: 80,
+  maxTokens: 1024,
+  pageLoads: 4,
+  inputTokens: 100_000,
+});
 
 /** What the navigator may do on the page. Every action is carried out and checked by app code. */
 export interface VisualPage {
@@ -188,6 +197,8 @@ export async function lookForSection(deps: VisualDeps): Promise<SourceCapture> {
     deps.signal?.throwIfAborted();
     if (step > VISUAL_LIMITS.actions)
       throw new VisualGiveUp(`Claude did not find the section within ${VISUAL_LIMITS.actions} steps.`);
+    if (usage.input + usage.cacheRead + usage.cacheWrite >= VISUAL_LIMITS.inputTokens)
+      throw new VisualGiveUp('Claude did not find the section within the token limit for one look.');
     // Only the latest screenshot is sent. Earlier ones are replaced by a line.
     const latest = transcript.findLastIndex((m) => m.content.some((b) => b.type === 'image'));
     const messages: Message[] = transcript.map((m, i) =>

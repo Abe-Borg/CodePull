@@ -42,6 +42,7 @@ import {
   scopeLabel,
   sectionLabel,
 } from './format';
+import { ClaudeCostPanel, JobClaude, planClaudeNote } from './claude-cost';
 import { PullReviewDetails } from './pull-review';
 
 const filters: [id: string, label: string, match: (job: Job) => boolean][] = [
@@ -180,6 +181,12 @@ export function QueuePage() {
     .filter((entry) => entry.jobs.length > 0);
   const stillOpen = (entry: { jobs: Job[] }) => entry.jobs.some((j) => isOpen(j.status));
   const bars = [...projects.filter(stillOpen), ...projects.filter((p) => !stillOpen(p)).slice(0, 3)];
+  // Claude cost follows the plan filter; without one, every plan and request with work still open.
+  const working = new Set(state.jobs.filter((j) => isOpen(j.status)).map((j) => j.planId));
+  const costJobs = state.jobs.filter((j) => (plan ? j.planId === plan : working.has(j.planId)));
+  const costScope = plan
+    ? 'For ' + (state.plans.find((p) => p.id === plan)?.title ?? 'the plan you chose') + '.'
+    : 'For every plan and request that still has pulls open.';
 
   const sign = (a: Account) =>
     void run(a.windowOpen ? 'Checking sign-in…' : 'Opening sign-in window…', () =>
@@ -225,6 +232,7 @@ export function QueuePage() {
             </div>
           </section>
         )}
+        <ClaudeCostPanel jobs={costJobs} scope={costScope} />
         {bars.length > 0 && (
           <section aria-label="Plan progress">
             <div className="section-heading">
@@ -242,6 +250,7 @@ export function QueuePage() {
                       <span className="hint" role="status">
                         {done.done} of {done.total} done
                         {done.stopped ? ` · ${done.stopped} need attention` : ''}
+                        {planClaudeNote(planJobs)}
                       </span>
                     </div>
                     <ProgressBar {...done} label={'Progress of ' + p.title} />
@@ -368,6 +377,7 @@ export function QueuePage() {
                   <p className="hint job-detail">
                     {j.detail || (j.status === 'queued' ? 'Waiting in the queue.' : '')}
                   </p>
+                  <JobClaude job={j} />
                   {j.reason && j.reason !== 'Requested section' && (
                     <p className="hint">Why: {plainReason(j.reason)}</p>
                   )}

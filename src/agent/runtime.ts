@@ -46,6 +46,8 @@ export interface RunSpec {
   options: RunRecord['options'];
   /** Default: `settings().model`, or `settings().plannerModel` for a project plan. */
   model?: string;
+  /** The queue job the run works for, so what it costs shows on that job. */
+  jobId?: string;
 }
 export interface AgentRuntime {
   start(spec: RunSpec): { runId: string; done: Promise<RunRecord> };
@@ -575,6 +577,7 @@ export function createRuntime(deps: RuntimeDeps): AgentRuntime {
       result: { pullIds: [], jobIds: [] },
       options: { ...spec.options },
       usage: emptyUsage(),
+      ...(spec.jobId ? { jobId: spec.jobId } : {}),
       promptHash: promptHash(system, toolDefinitions, notes),
       createdAt: at,
       updatedAt: at,

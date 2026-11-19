@@ -29,6 +29,22 @@ const apiError = (status: number, type: string) =>
     new Headers(),
   );
 
+test('a run started for a queued pull records the pull, so its cost shows on it', async () => {
+  const h = harness();
+  const client = scriptedClient(['The section is not on the site.']);
+  const { runId, done } = createRuntime(h.deps(client)).start(
+    request('Find § 695.3', { kind: 'fallback_nav', jobId: 'job-1' }),
+  );
+  const run = await done;
+  assert.equal(run.jobId, 'job-1');
+  assert.equal(h.runs.get(runId)!.jobId, 'job-1');
+  const { runId: other, done: plain } = createRuntime(h.deps(scriptedClient(['Done.']))).start(
+    request('CEC 2022 695.3'),
+  );
+  await plain;
+  assert.ok(!('jobId' in h.runs.get(other)!), 'a request is not tied to a pull');
+});
+
 test('a request loop sends a frozen, cached prefix and an append-only transcript', async () => {
   const h = harness();
   const client = scriptedClient([

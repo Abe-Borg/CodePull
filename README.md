@@ -391,12 +391,13 @@ starts and the block where it ends, or ask to scroll. The app checks each choice
   load is paced. Purchase and sign-up links are never offered.
 - The text between the two points is read from the page by the same reader as a capture by hand,
   with the same checks. A start that is not the requested section is refused, and Claude is told why.
-- At most 15 steps and 4 page loads for one pull. One screenshot goes with each request; none is
-  saved.
+- At most 15 steps, 4 page loads and 100,000 input tokens for one pull. One screenshot goes with
+  each request; none is saved.
 - While it looks, the account window is shown without taking the focus, because a hidden window draws
   nothing. It is hidden again afterwards.
 
-A section found this way is saved marked **Needs review**, with a note on the pull. Claude's cost is
+A section found this way is saved marked **Needs review**, with a note on the pull. Claude's cost
+shows on the pull and on the queue's [Claude cost](#what-the-queue-costs-in-claude) panel, and is
 counted with your other usage.
 
 ## What Claude sees, and what it costs
@@ -420,8 +421,49 @@ Claude cannot open an address, type or sign in. It names pages by references the
 a screenshot it can only point at the numbers the app drew.
 
 Each piece of work has limits on steps and tokens. At a limit it stops and asks whether to continue.
-The top bar shows tokens and an estimated cost for the month. The estimate comes from a price list in
+The top bar shows tokens and an estimated cost for the month, with a spinning mark while Claude is
+working; the figures grow as each of Claude's replies comes in. The estimate comes from a price list in
 `assets/pricing.json`. Your Anthropic account shows what you are actually charged.
+
+### What the queue costs in Claude
+
+Most pulls cost nothing in Claude: the app finds the page and reads the section by itself. Claude is
+asked about one pull only when the app cannot place it, and then only twice at most:
+
+1. **A search of the code's contents for the page.** It runs at the request limits in **Settings →
+   Claude** (input and output tokens for one request). Nobody is watching it, so at a limit it stops
+   instead of asking.
+2. **A look at the page**, if **Let Claude look at the page** is on. It has fixed limits: 15 steps,
+   1,024 output tokens a step and 100,000 input tokens in all.
+
+So what Claude can cost on one pull has a ceiling, and a large queue's ceiling is that times the pulls
+still to run. While pulls are waiting or running, **Pull queue** shows a **Claude cost** panel:
+
+| Figure | What it is |
+|---|---|
+| **Spent so far** | What Claude has cost on these pulls, with the tokens. It grows as each reply is recorded, while the queue runs |
+| **Likely for the rest** | The pulls still to run times what Claude cost per pull over your last 200 finished pulls. Shown once at least 10 have finished |
+| **At most for the rest** | The pulls still to run times the ceiling for one pull: the search, plus the look at the page when it is on |
+
+The panel covers every plan and request that still has pulls open, or only one plan when you filter
+the queue by plan. A line under the figures shows each pull Claude is working on now and what it has
+cost so far. Each pull that Claude was asked about shows its own cost, and each plan's progress line
+adds its total.
+
+The ceiling prices every input token at the model's dearest input rate (a cache write), although most
+of a search's input is read from the cache at a small fraction of that. The margin also covers the
+one reply a run may send past its limit before the limit is checked again. It uses the prices of the
+model for requests. When the price list has no price for that model, amounts show as unknown and
+tokens are still counted. When there is no API key, the model is not available to the key, or the
+source-access notice is not accepted, the queue makes no Claude calls and the ceiling is $0.00: a pull
+it cannot find stops and waits for you.
+
+Before you approve a plan, its bottom bar adds the same figures for the pulls it will make: at most,
+if every one needed Claude's help (cross-references included), and likely, at the rate of your recent
+pulls. A plan Claude drafted also says what drafting it cost. After approval the bar shows what Claude
+has cost on its pulls so far and the most it can still cost.
+
+**Settings → Claude** shows the ceiling for one pull under the limits, as you type them.
 
 ## Settings
 
@@ -433,7 +475,9 @@ The top bar shows tokens and an estimated cost for the month. The estimate comes
 - **Text sharing**: *Nothing from pages*, *Outlines* (default) or *Outlines and short excerpts*.
 - **Let Claude look at the page when CodePull cannot find a section on it.** Off by default. See
   [When the reader cannot place a section](#when-the-reader-cannot-place-a-section-claude-looks-at-the-page).
-- **Limits for one piece of work**:
+- **Limits for one piece of work**. The request limits also bound Claude's search for a page the
+  queue cannot find, and the line under them shows the most that can cost on one pull with the
+  selected model, as you type (see [What the queue costs](#what-the-queue-costs-in-claude)):
 
 | Limit | Default | Range |
 |---|---|---|

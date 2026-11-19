@@ -4,6 +4,8 @@ import { copyFileSync, existsSync, readFileSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import type {
   Account,
+  ClaudeOutlook,
+  ClaudeSpend,
   Job,
   Model,
   Plan,
@@ -13,6 +15,7 @@ import type {
   Settings,
   Target,
 } from '../shared/bridge';
+import { HISTORY_PULLS } from '../shared/claude-cost';
 import { completedPullDetail } from '../shared/pull-status';
 import { defaultSettings, readSettings } from '../shared/validation';
 import { knownReferences } from './xrefs';
@@ -25,6 +28,19 @@ type Row = Record<string, unknown>;
 const str = (r: Row, k: string) => String(r[k] ?? '');
 const obj = <T>(r: Row, k: string, defaultValue: T): T =>
   r[k] == null ? defaultValue : (JSON.parse(String(r[k])) as T);
+/** Tokens as the screens count them: input, cached or not, and output. */
+const RUN_TOKENS = 'input_tokens+cache_read_tokens+cache_write_tokens+output_tokens';
+/** Claude spend from the `claude_*` columns of an aggregate over `agent_runs`. Nothing when no run was made. */
+function readSpend(r: Row): ClaudeSpend | undefined {
+  if (!Number(r.claude_runs ?? 0)) return undefined;
+  return {
+    estCostUsd: Number(r.claude_cost ?? 0),
+    tokens: Number(r.claude_tokens ?? 0),
+    running: Number(r.claude_active ?? 0) > 0,
+  };
+}
+const spendColumns = `COUNT(*) claude_runs,SUM(est_cost_usd) claude_cost,SUM(${RUN_TOKENS}) claude_tokens,
+  SUM(status='running') claude_active`;
 export const scopeOf = (t: Target) =>
   t.scope === 'custom'
     ? { kind: 'custom', ...t.selection }
@@ -343,6 +359,9 @@ export class Store {
       facts: obj(r, 'facts_json', []),
       questions: obj(r, 'questions_json', []),
       bundlePath: bundle ? str(bundle, 'dir_path') : undefined,
+      claude: readSpend(
+        this.one(`SELECT ${spendColumns} FROM agent_runs WHERE plan_id=? AND job_id IS NULL`, id) ?? {},
+      ),
     };
   }
   plans() {
@@ -500,13 +519,16 @@ export class Store {
       `SELECT i.*,j.id AS job_id,j.account_id,j.status,j.blocked_detail,j.blocked_reason,j.attempt,
               j.max_attempts,j.not_before,j.note AS job_note,j.updated_at,
               p.id AS available_pull_id,p.pulled_at,p.reviewed_at,p.needs_review,
-              json_extract(p.verify_report_json,'$.stats.gaps') AS gap_count
+              json_extract(p.verify_report_json,'$.stats.gaps') AS gap_count,
+              c.claude_runs,c.claude_cost,c.claude_tokens,c.claude_active
        FROM queue_jobs j JOIN job_items l ON l.job_id=j.id JOIN pull_items i ON i.id=l.item_id
        LEFT JOIN pulls p ON p.id=i.resolved_pull_id AND p.status!='deleted'
+       LEFT JOIN (SELECT job_id,${spendColumns} FROM agent_runs WHERE job_id IS NOT NULL GROUP BY job_id) c
+         ON c.job_id=j.id
        ORDER BY j.created_at DESC,i.ordinal`,
     ).map((r) => {
       const pull = r.available_pull_id ? readPullReview(r, str(r, 'available_pull_id')) : undefined;
-      return {
+      const job: Job = {
         id: str(r, 'job_id'),
         planId: str(r, 'plan_id'),
         itemId: str(r, 'id'),
@@ -534,7 +556,28 @@ export class Store {
         attempt: Number(r.attempt),
         updatedAt: str(r, 'updated_at'),
       };
+      const claude = readSpend(r);
+      return claude ? { ...job, claude } : job;
     });
+  }
+  /**
+   * The last finished pulls, newest first: how many there were, how many Claude was asked to help
+   * with, and what it cost on them. The queue projects what is still to run from this.
+   */
+  claudeHistory(limit = HISTORY_PULLS): ClaudeOutlook['history'] {
+    const r = this.one(
+      `SELECT COUNT(*) pulls,COALESCE(SUM(runs>0),0) helped,COALESCE(SUM(cost),0) cost FROM (
+         SELECT (SELECT COUNT(*) FROM agent_runs r WHERE r.job_id=j.id) runs,
+                (SELECT COALESCE(SUM(est_cost_usd),0) FROM agent_runs r WHERE r.job_id=j.id) cost
+         FROM queue_jobs j WHERE j.status IN ('complete','blocked','failed')
+         ORDER BY j.updated_at DESC LIMIT ?)`,
+      limit,
+    );
+    return {
+      pulls: Number(r?.pulls ?? 0),
+      helped: Number(r?.helped ?? 0),
+      estCostUsd: Number(r?.cost ?? 0),
+    };
   }
   job(id: string) {
     const j = this.jobs().find((j) => j.id === id);
@@ -907,7 +950,7 @@ export class Store {
       this.run(
         `UPDATE agent_runs SET status=?,request_text=?,plan_id=?,messages_json=?,pending_question_json=?,model=?,
          iterations=?,input_tokens=?,output_tokens=?,cache_read_tokens=?,cache_write_tokens=?,est_cost_usd=?,
-         log_json=?,summary=?,result_json=?,options_json=?,prompt_hash=?,updated_at=? WHERE id=?`,
+         log_json=?,summary=?,result_json=?,options_json=?,prompt_hash=?,job_id=?,updated_at=? WHERE id=?`,
         r.status,
         r.request,
         plan ? r.result.planId! : null,
@@ -925,6 +968,7 @@ export class Store {
         JSON.stringify(r.result),
         JSON.stringify(r.options),
         r.promptHash,
+        r.jobId ?? null,
         r.updatedAt,
         r.id,
       );
@@ -996,6 +1040,7 @@ function readRun(r: Row): RunRecord {
       cacheWrite: Number(r.cache_write_tokens ?? 0),
       estCostUsd: Number(r.est_cost_usd ?? 0),
     },
+    ...(r.job_id ? { jobId: str(r, 'job_id') } : {}),
     promptHash: str(r, 'prompt_hash'),
     createdAt: str(r, 'created_at'),
     updatedAt: str(r, 'updated_at'),

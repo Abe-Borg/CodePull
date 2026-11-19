@@ -5,7 +5,7 @@
  * method returns metadata only. None accepts or returns document text, a URL chosen by the model,
  * a credential, or page HTML. Site-derived strings are in fields named `untrusted_*`.
  */
-import type { AgentRun, Fact, RunQuestion, Settings } from '../shared/bridge';
+import type { AgentRun, Fact, ModelPrice, RunQuestion, Settings } from '../shared/bridge';
 import type { ProjectFacts } from '../shared/project-facts';
 
 export type ServiceErrorCode =
@@ -357,6 +357,8 @@ export interface RunRecord {
   result: { planId?: string; pullIds: string[]; jobIds: string[] };
   options: CallCtx['options'] & { sourceUrl?: string; previousPlanId?: string };
   usage: AgentRun['usage'];
+  /** The queue job this run worked for (a search for its page, a look at the page), so its cost shows on the job. */
+  jobId?: string;
   /** Hash of the system prompt, tool definitions and site notes this run was started with. */
   promptHash: string;
   createdAt: string;
@@ -369,12 +371,7 @@ export interface RunStore {
   list(limit: number): RunRecord[];
 }
 
-export interface ModelPrice {
-  input: number;
-  output: number;
-  cacheRead: number;
-  cacheWrite: number;
-}
+export type { ModelPrice };
 /** US dollars per million tokens, keyed by model ID. An editable estimate, never a bill. */
 export type Pricing = Record<string, ModelPrice>;
 

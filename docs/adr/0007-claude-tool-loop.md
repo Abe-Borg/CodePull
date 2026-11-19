@@ -22,7 +22,9 @@ refs. It never receives an address, a cookie or, by default, a line of code text
 - **A plan is a draft.** `plan_pulls` validates every item against the catalog and returns the ones it
   rejects. `enqueue` refuses a plan the user has not approved.
 - **Budgets.** Turns, input tokens, output tokens and working time are capped per run. At a cap the run
-  pauses and asks. A run nobody is watching is stopped instead.
+  pauses and asks. A run nobody is watching is stopped instead. Because the queue's own search for a
+  page is such a run, what it can cost has a ceiling the queue shows
+  ([decision 9](0009-claude-cost-in-the-queue.md)).
 - **Transcripts are append-only.** Reasoning blocks are sent back unchanged, as the API requires. When
   the prompt or tools change under a stored run, its earlier reasoning is dropped once.
 - **Refusals.** For model families that support it, the request opts into Anthropic's server-side

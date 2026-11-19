@@ -107,6 +107,9 @@ usual numbering, for example a section in an appendix or a continued chapter.
 | The account window appears without taking the focus while Claude looks | Yes, and it hides again afterwards |
 | The pull completes, marked **Needs review** with a note that Claude found it on a screenshot | Compare its start and end with the page |
 | Nothing but code, chapter and code-list pages was opened | Check the window's address while it works |
+| While Claude looks, **Pull queue → Claude cost** names the pull and its cost grows with each step | Note the pull's final cost and tokens |
+| That cost is close to what the Anthropic Console shows for the same minutes | Usage there can lag by a few minutes. The app's figure is an estimate from its price list |
+| The pull's cost is below the panel's ceiling for one pull (search plus look, shown in Settings) | Yes |
 
 If Claude gives up, the pull says why in one line. Capture it by hand instead.
 
@@ -180,6 +183,7 @@ Pick a short code (a few dozen chapters at most). On **New request**, choose **W
 | Chapters marked "[Reserved]" in the contents show as Reserved | Yes, and they are never opened |
 | Appendices are named by letter and pulled | Note the appendix address form the site uses |
 | The estimate before approval is about right for your pacing | Note how long the whole code took |
+| The plan's Claude line before approval, and the queue's **Claude cost** panel while it runs | Note how many chapters Claude was asked about, and the final **Spent so far** |
 | Each chapter's PDF holds the whole chapter, start to end, in order | Spot-check two chapters against the site |
 | A chapter whose page prints only "[Reserved]" finishes with no document | Yes, marked reserved in the bundle |
 | A very long chapter reads without "The page did not answer" | Note the longest chapter that worked |

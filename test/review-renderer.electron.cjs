@@ -608,6 +608,17 @@ async function exercise() {
         'up to 800 characters at a time',
         'The cost is an estimate',
       ]);
+      // The most Claude can cost on one queued pull follows the limits as they are typed.
+      const ceiling = () => t.text(t.find('[data-ceiling]'));
+      const before = ceiling();
+      if (!/at most \$\d+\.\d\d a pull with claude-sonnet-5-5/.test(before))
+        throw Error('Unexpected ceiling line: ' + before);
+      const input = document.querySelector('input[name="budgets.requestInputTokens"]');
+      const typed = input.value;
+      t.type(input, String(Number(typed) * 2));
+      await t.waitFor('a higher ceiling', () => ceiling() !== before);
+      t.type(input, typed);
+      await t.waitFor('the ceiling as it was', () => ceiling() === before);
 
       // A value below the hard limit is refused in place, and nothing is saved.
       const delay = document.querySelector('input[name="pacing.minDelaySec"]');
@@ -1213,6 +1224,9 @@ async function exercise() {
         '3 sections will be read from UpCodes: about 48 seconds at your pacing, one page load about every 16 seconds.',
         'Cross-references can add up to 3 more, about 48 seconds more at most.',
         'References to other standards are listed in each pull and never followed.',
+        // What Claude may cost on the pulls, cross-references included, and what drafting cost.
+        /Claude: nothing for a section CodePull finds by itself\. At most \$\d+\.\d\d if every one needed its help/,
+        /Drafting this plan cost est\. (under )?\$[\d.]+\./,
       ]);
       await t.click('Save draft');
       await t.waitFor('the saved draft', () => t.has('Draft saved.'));

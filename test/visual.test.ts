@@ -2,7 +2,7 @@
 // may adjust, and which end the look at once.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { lookForSection, type VisualPage } from '../src/agent/visual';
+import { lookForSection, VISUAL_LIMITS, VisualGiveUp, type VisualPage } from '../src/agent/visual';
 import { BlockedError, Halted, type SourceCapture } from '../src/sites/adapter';
 import type { PageMark } from '../src/extract/marks';
 
@@ -13,7 +13,11 @@ const marks: PageMark[] = [
 ];
 const captured = { tree: { meta: { heuristicsUsed: [] } } } as unknown as SourceCapture;
 
-function setup(steps: { name: string; input: object }[], capture: () => Promise<SourceCapture>) {
+function setup(
+  steps: { name: string; input: object }[],
+  capture: () => Promise<SourceCapture>,
+  usage = { input_tokens: 10, output_tokens: 2 },
+) {
   const calls: { messages: { content: { type: string; content?: string }[] }[] }[] = [];
   const opened: string[] = [];
   const page: VisualPage = {
@@ -38,7 +42,7 @@ function setup(steps: { name: string; input: object }[], capture: () => Promise<
               return {
                 content: [{ type: 'tool_use', id: 'tu_' + calls.length, ...step }],
                 stop_reason: 'tool_use',
-                usage: { input_tokens: 10, output_tokens: 2 },
+                usage,
               };
             },
           };
@@ -110,4 +114,18 @@ test('a link the app may not open is refused without opening anything', async ()
   await assert.rejects(run(), /Claude could not find it: Not here\./);
   assert.deepEqual(opened, []);
   assert.match(lastResult(), /not an openable link/);
+});
+
+test('a look stops at its input limit, so what it can cost has a ceiling', async () => {
+  const scroll = { name: 'scroll', input: { direction: 'down' } };
+  const each = Math.ceil(VISUAL_LIMITS.inputTokens / 2);
+  const { run, calls } = setup([scroll, scroll, scroll, scroll], async () => captured, {
+    input_tokens: each,
+    output_tokens: 2,
+  });
+  await assert.rejects(
+    run(),
+    (error) => error instanceof VisualGiveUp && /token limit/.test(error.message),
+  );
+  assert.equal(calls.length, 2, 'Claude was asked again after the limit was reached');
 });

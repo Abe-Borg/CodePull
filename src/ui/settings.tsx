@@ -14,6 +14,7 @@ import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } fr
 import type { Budgets, Pacing, Settings, TextSharing } from '../shared/bridge';
 import { Badge, Busy, Confirm, Modal, Notice, PageTitle } from './components';
 import { useWorkspace } from './context';
+import { pullCeiling } from '../shared/claude-cost';
 import { money } from './format';
 import { budgetLimits, fasterThanDefault, libraryLimits, pacingLimits, type Limit } from './limits';
 
@@ -111,6 +112,47 @@ const budgetFields: { key: keyof Budgets; label: string; unit: string }[] = [
   { key: 'planOutputTokens', label: 'Output tokens for one project plan', unit: 'tokens' },
   { key: 'maxPlanItems', label: 'Largest plan Claude may draft', unit: 'sections' },
 ];
+/**
+ * What Claude can cost on one queued pull at the limits as typed: the request limits bound a search
+ * for a page, and a look at the page has fixed limits of its own.
+ */
+function QueueCeiling({
+  model,
+  lookOn,
+  inputTokens,
+  outputTokens,
+}: {
+  model: string;
+  lookOn: boolean;
+  inputTokens?: number;
+  outputTokens?: number;
+}) {
+  const { state } = useWorkspace();
+  if (!model || inputTokens === undefined || outputTokens === undefined) return null;
+  const ceiling = pullCeiling(
+    state.claude,
+    { requestInputTokens: inputTokens, requestOutputTokens: outputTokens },
+    lookOn,
+    model,
+  );
+  return (
+    <p className="hint" data-ceiling>
+      {ceiling ? (
+        <>
+          In the pull queue, the request limits also bound Claude&rsquo;s search for a page CodePull
+          cannot find by itself: at most {money(ceiling.search)} a pull with {model}
+          {lookOn && <>, and a look at the page adds at most {money(ceiling.look)}</>}. Most pulls do not
+          need Claude at all.
+        </>
+      ) : (
+        <>
+          The price list in the app has no price for {model}, so what Claude can cost on a pull cannot be
+          estimated.
+        </>
+      )}
+    </p>
+  );
+}
 const sharing: { value: TextSharing; title: string; sent: string }[] = [
   {
     value: 'none',
@@ -482,6 +524,12 @@ export function SettingsPage() {
                 />
               ))}
             </div>
+            <QueueCeiling
+              model={form.model}
+              lookOn={form.visualFallback}
+              inputTokens={whole(form.budgets.requestInputTokens, budgetLimits.requestInputTokens)}
+              outputTokens={whole(form.budgets.requestOutputTokens, budgetLimits.requestOutputTokens)}
+            />
             <div className="rule" />
             <div className="usage" role="status">
               <strong>This month</strong>
