@@ -322,6 +322,58 @@ check(
 );
 
 check(
+  "formatting: a line with a fraction or a unit keeps the paragraph's even line spacing",
+  async () => {
+    const words =
+      'Placeholder words fill this sample line so that it wraps across the column width here. ';
+    const text =
+      words + words + 'A gap of 11/2 units beside 2 m2 of sample area. ' + words + words + words;
+    const f = text.indexOf('11/2'),
+      m = text.indexOf(' m2') + 2;
+    const tree = {
+      schemaVersion: 1,
+      meta: longMeta(),
+      blocks: [
+        heading401(),
+        {
+          id: id('p'),
+          depth: 0,
+          type: 'paragraph',
+          variant: 'body',
+          text,
+          spans: [
+            { start: f + 1, end: f + 2, marks: ['sup'] },
+            { start: f + 3, end: f + 4, marks: ['sub'] },
+            { start: m, end: m + 1, marks: ['sup'] },
+          ],
+        },
+      ],
+    };
+    const [page] = await readPdf(
+      await printPage(treeToHtml(tree), fs.mkdtempSync(path.join(work, 'lines-'))),
+    );
+    // Baselines of the paragraph's lines: items at full size, from its first line down.
+    const top = body(page).find((i) => i.s.startsWith('Placeholder')).y - 1;
+    const baselines = [
+      ...new Set(
+        body(page)
+          .filter((i) => i.size > 9 && i.y >= top)
+          .map((i) => i.y.toFixed(1)),
+      ),
+    ]
+      .map(Number)
+      .sort((a, b) => a - b);
+    const gaps = baselines.slice(1).map((y, i) => y - baselines[i]);
+    assert.ok(gaps.length >= 4, 'the paragraph wraps: ' + gaps.length);
+    // Chromium snaps lines to whole pixels (0.75 pt); anything more is a line pushed apart.
+    assert.ok(
+      Math.max(...gaps) - Math.min(...gaps) <= 1,
+      'line gaps ' + gaps.map((g) => g.toFixed(2)).join(', '),
+    );
+  },
+);
+
+check(
   'formatting: ® and ™ print as the page shows them, small and raised, upright inside italics',
   async () => {
     const { tree, pdf, docx } = await pull(site.mech2, '201.3');

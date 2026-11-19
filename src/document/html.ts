@@ -202,6 +202,7 @@ body{font:10pt/1.6 "Open Sans","DejaVu Sans",sans-serif;color:#2b2f36;hyphens:ma
 h2,h3,h4{break-after:avoid} h2{font-size:12.5pt;font-weight:700;margin:26px 0 8px;color:#1b1f24}
 h3{font-size:10.8pt;font-weight:700;margin:18px 0 6px} h4{font-size:10.3pt;font-weight:700;margin:16px 0 6px}
 p{margin:0 0 9px;orphans:2;widows:2}.lp{text-indent:14px}
+sup,sub{line-height:0}
 .note{font-size:9pt;color:#5b6470;background:#f5f7f9;padding:6px 10px;border-radius:4px}
 .exc{margin:4px 0 10px}.ol{display:grid;grid-template-columns:30px 1fr;margin:2px 0 6px 6px}.ol>div{padding-bottom:7px}
 .level-2,.level-3{grid-template-columns:20px 1fr;margin:0 0 4px 44px}.level-3{margin-left:64px}
