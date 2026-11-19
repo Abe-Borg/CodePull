@@ -35,7 +35,10 @@ function styled(text: string, spans: Span[]): string {
     .join('');
 }
 
-function blockHtml(b: Block): string {
+/** The pictures of a tree's image blocks, by sha256. */
+export type TreeImages = Readonly<Record<string, Buffer>>;
+
+function blockHtml(b: Block, images?: TreeImages): string {
   switch (b.type) {
     case 'heading': {
       const tag = 'h' + Math.min(4, b.depth + 2);
@@ -95,6 +98,19 @@ function blockHtml(b: Block): string {
       return '<div class="gap">· · ·</div>';
     case 'figure':
       return b.caption ? '<p>' + escapeHtml(b.caption) + '</p>' : '';
+    case 'image': {
+      const bytes = images?.[b.sha256];
+      // Without its picture the block prints as a gap, which the PDF check then refuses. A
+      // picture is never dropped without trace.
+      if (!bytes) return '<div class="gap">· · ·</div>';
+      return (
+        '<div class="img"><img alt="" src="data:image/png;base64,' +
+        bytes.toString('base64') +
+        '" style="width:' +
+        b.width +
+        'px"></div>'
+      );
+    }
     case 'table': {
       const rows = (r: typeof b.rows, tag: string) =>
         r
@@ -194,23 +210,38 @@ table{width:100%;border-collapse:collapse;margin:6px 0 12px}caption{text-align:l
 th,td{border:1px solid #bbc2c9;padding:3px 5px;vertical-align:top;text-align:left}th{background:#eff1f4}tr{break-inside:avoid}
 thead{break-after:avoid}tbody>tr:first-child{break-before:avoid}.kn{break-after:avoid}
 caption{font-size:10pt}@page wide{size:Letter landscape}.wide{page:wide}
+.img{margin:6px 0 12px;break-inside:avoid}.img img{display:block;max-width:100%;height:auto}
 @media screen{body{max-width:6.5in;margin:32px auto;padding:0 24px}}
 `;
 
 export function treeToHtml(
   tree: SectionTree,
-  opts: { viewer?: boolean; includeAdoptionTable?: boolean; embedFonts?: boolean } = {},
+  opts: {
+    viewer?: boolean;
+    includeAdoptionTable?: boolean;
+    embedFonts?: boolean;
+    images?: TreeImages;
+  } = {},
 ): string {
   const blocks = exportBlocks(tree, opts.includeAdoptionTable);
   const body = blocks.map((b, i) => {
     const indent = (b.type === 'heading' ? Math.max(0, b.depth - 1) : b.depth) * 18;
     const attr = opts.viewer ? ' data-block-id="' + escapeHtml(b.id) + '"' : '';
     const keep = i < blocks.length - 1 && keepsWithNext(b) ? ' class="kn"' : '';
-    return '<div' + attr + keep + ' style="margin-left:' + indent + 'px">' + blockHtml(b) + '</div>';
+    return (
+      '<div' +
+      attr +
+      keep +
+      ' style="margin-left:' +
+      indent +
+      'px">' +
+      blockHtml(b, opts.images) +
+      '</div>'
+    );
   });
   const css = (opts.embedFonts === false ? '' : fonts()) + printStyle;
   return (
-    '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'; font-src data:"><title>' +
+    '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'; font-src data:; img-src data:"><title>' +
     escapeHtml(tree.meta.headerLine) +
     '</title><style>' +
     css +

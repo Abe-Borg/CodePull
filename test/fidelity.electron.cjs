@@ -7,12 +7,15 @@ const assert = require('node:assert/strict');
 const path = require('node:path');
 const fs = require('node:fs');
 const os = require('node:os');
+const crypto = require('node:crypto');
 const JSZip = require('jszip');
 const { DOMParser } = require('@xmldom/xmldom');
 const { ElectronViewDriver, pacedDriver } = require('../dist/browser/driver.js');
 const { Pacing } = require('../dist/browser/pacing.js');
 const { getSiteAdapter } = require('../dist/sites/registry.js');
 const { writeVerifiedArtifacts, treeToHtml, printPage } = require('../dist/document');
+const { Store } = require('../dist/db/store');
+const { Library } = require('../dist/main/library');
 const site = require('./fixtures/site.cjs');
 
 const work = fs.mkdtempSync(path.join(os.tmpdir(), 'codepull-fidelity-'));
@@ -65,10 +68,37 @@ async function readPdf(source) {
             bold: /Bold/.test(font),
           };
         });
-      const images = ops.fnArray.filter(
-        (fn) => fn === pdfjs.OPS.paintImageXObject || fn === pdfjs.OPS.paintInlineImageXObject,
-      ).length;
-      pages.push({ width: viewport.width, height: viewport.height, items, images });
+      // Each picture's printed size: the transform in force when it is painted, in points.
+      const pictures = [];
+      let matrix = [1, 0, 0, 1, 0, 0];
+      const saved = [];
+      ops.fnArray.forEach((fn, i) => {
+        if (fn === pdfjs.OPS.save) saved.push(matrix);
+        else if (fn === pdfjs.OPS.restore) matrix = saved.pop() ?? [1, 0, 0, 1, 0, 0];
+        else if (fn === pdfjs.OPS.transform) {
+          const [a, b, c, d, e, f] = ops.argsArray[i];
+          const [A, B, C, D, E, F] = matrix;
+          matrix = [
+            a * A + b * C,
+            a * B + b * D,
+            c * A + d * C,
+            c * B + d * D,
+            e * A + f * C + E,
+            e * B + f * D + F,
+          ];
+        } else if (fn === pdfjs.OPS.paintImageXObject || fn === pdfjs.OPS.paintInlineImageXObject)
+          pictures.push({
+            width: Math.hypot(matrix[0], matrix[1]),
+            height: Math.hypot(matrix[2], matrix[3]),
+          });
+      });
+      pages.push({
+        width: viewport.width,
+        height: viewport.height,
+        items,
+        images: pictures.length,
+        pictures,
+      });
     }
   } finally {
     await task.destroy();
@@ -149,10 +179,10 @@ async function readDocx(file) {
 // ───────── Pulling a fixture section ─────────
 
 let ctx;
-async function pull(chapter, section, extra = {}) {
+async function pull(chapter, section, extra = {}, context = ctx) {
   const chapterUrl = site.origin + chapter;
   const opened = await adapter.openSection(
-    ctx,
+    context,
     { url: chapterUrl + '#' + section, chapterUrl, confidence: 'exact_pattern' },
     { reuseLoadedChapter: true },
   );
@@ -163,7 +193,7 @@ async function pull(chapter, section, extra = {}) {
     textBasis: 'jurisdiction_adopted',
     ...extra,
   };
-  const capture = await adapter.extractSection(ctx, opened, target);
+  const capture = await adapter.extractSection(context, opened, target);
   const result = await writeVerifiedArtifacts({
     ...capture,
     identity: target,
@@ -698,6 +728,127 @@ check(
       'the table closes a landscape section in Word',
     );
     assert.ok(docx.xml.lastIndexOf('<w:sectPr') > landscapeAt, 'and a portrait section follows');
+  },
+);
+
+// ───────── 3. Figures, equations and diagrams as images ─────────
+
+const sha256 = (bytes) => crypto.createHash('sha256').update(bytes).digest('hex');
+
+check(
+  'figures: a diagram, a drawing and an equation are kept as the pictures the page drew, at their printed size',
+  async () => {
+    const { capture, tree, pdf, docx, result } = await pull(site.mech2, '201.10');
+    const images = tree.blocks.filter((b) => b.type === 'image');
+    assert.deepEqual(
+      images.map((b) => [b.kind, Math.round(b.width), Math.round(b.height)]),
+      [
+        ['figure', 320, 140],
+        ['equation', images[1].width && Math.round(images[1].width), Math.round(images[1].height)],
+        ['figure', 240, 90],
+      ],
+    );
+    assert.ok(images[1].width > 40 && images[1].height > 30, 'the equation is drawn, not an icon');
+    for (const b of images) {
+      const png = capture.images[b.sha256];
+      assert.ok(png, 'the picture is kept beside the tree');
+      assert.equal(sha256(png), b.sha256, 'and named by its checksum');
+      assert.equal(png.readUInt32BE(16), b.pixelWidth, 'the PNG is the size recorded');
+      const file = path.join(path.dirname(result.pdfPath), 'images', b.sha256 + '.png');
+      assert.equal(sha256(fs.readFileSync(file)), b.sha256, 'written next to the documents');
+    }
+    // Nothing in a picture becomes text: no label is retyped, read or recognised.
+    for (const words of ['Sample supply duct', 'Airflow'])
+      assert.ok(
+        !capture.rawLines.some((l) => l.includes(words)) && !allText(pdf).includes(words),
+        words,
+      );
+    assert.deepEqual(
+      tree.blocks.filter((b) => b.type === 'gap').map((b) => b.reason),
+      ['figure_not_captured'],
+      'the blank picture holds nothing to keep and stays a recorded gap',
+    );
+    assert.match(tree.blocks.find((b) => b.type === 'gap').detail, /could not be kept as an image/);
+    assert.equal(result.report.checks.V2.ok && result.report.checks.V3.ok, true);
+    assert.equal(result.report.stats.images, 3);
+    const printed = pdf.flatMap((p) => p.pictures);
+    assert.equal(printed.length, 3, 'the PDF paints each picture once');
+    for (const [i, b] of images.entries()) {
+      assert.ok(Math.abs(printed[i].width - b.width * 0.75) < 1.5, 'printed at the page size (width) ');
+      assert.ok(
+        Math.abs(printed[i].height - b.height * 0.75) < 1.5,
+        'printed at the page size (height)',
+      );
+    }
+    assert.equal((docx.xml.match(/<w:drawing>/g) ?? []).length, 3, 'Word places each picture once');
+    assert.ok(docx.xml.includes('cx="' + 320 * 9525 + '"'), 'Word sets the figure at its page width');
+    assert.equal(Object.keys(docx.zip.files).filter((n) => n.startsWith('word/media/')).length, 3);
+  },
+);
+
+check(
+  'figures: when the account window draws nothing, every figure stays a recorded gap, as before',
+  async () => {
+    const hidden = { ...ctx, driver: { ...ctx.driver, captureElements: async () => new Map() } };
+    const { capture, tree, result } = await pull(site.mech2, '201.10', {}, hidden);
+    assert.equal(tree.blocks.filter((b) => b.type === 'image').length, 0);
+    assert.equal(capture.images, undefined);
+    assert.deepEqual(
+      tree.blocks.filter((b) => b.type === 'gap').map((b) => b.reason),
+      ['figure_not_captured', 'figure_not_captured', 'figure_not_captured', 'figure_not_captured'],
+    );
+    assert.equal(result.report.checks.V2.ok && result.report.checks.V3.ok, true);
+  },
+);
+
+check(
+  'figures: an image block without its picture fails verification instead of being dropped',
+  async () => {
+    const { capture, tree } = await pull(site.mech2, '201.10');
+    const first = tree.blocks.find((b) => b.type === 'image');
+    const images = { ...capture.images };
+    delete images[first.sha256];
+    await assert.rejects(
+      writeVerifiedArtifacts({
+        ...capture,
+        images,
+        identity: { ...M, section: '201.10' },
+        accountLabel: 'Fixture account',
+        appVersion: 'test',
+        outputDir: path.join(work, 'out', 'missing-' + Date.now()),
+      }),
+      (error) =>
+        error.report?.checks.V7.ok === false &&
+        error.report.checks.V7.details.missingImages[0] === first.id,
+    );
+  },
+);
+
+check(
+  'figures: the library keeps the pictures, lists their checksums in .pull.json and renders them again',
+  async () => {
+    const { capture, tree } = await pull(site.mech2, '201.10');
+    const store = new Store(
+      path.join(work, 'figures.db'),
+      path.join(__dirname, '..', 'src', 'db', 'migrations'),
+    );
+    const library = new Library(store, path.join(work, 'library'), 'test');
+    const target = { ...M, section: '201.10', scope: 'section', textBasis: 'jurisdiction_adopted' };
+    const id = library.commit(await library.stage(capture, target, null, 'Fixture account', false));
+    const shas = tree.blocks.filter((b) => b.type === 'image').map((b) => b.sha256);
+    assert.deepEqual(
+      library.sidecar(id).images.map((i) => i.sha256),
+      shas,
+    );
+    assert.equal(
+      (library.detail(id).html.match(/<img alt="" src="data:image\/png;base64,/g) ?? []).length,
+      3,
+      'the viewer shows them',
+    );
+    await library.rerender(id);
+    assert.equal(library.sidecar(id).images.length, 3, 'rendered again from the saved pictures');
+    assert.match(library.sidecar(id).sha256.pdf, /^[0-9a-f]{64}$/);
+    store.close?.();
   },
 );
 

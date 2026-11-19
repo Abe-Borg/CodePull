@@ -1262,7 +1262,11 @@ export class Workspace implements Omit<Bridge, 'subscribe'> {
     const scope = partial.tree.meta.scope;
     if (scope.kind !== 'custom') throw Error('Custom scope missing.');
     const result = await this.libraryService.publish(
-      { ...partial, boundaryConfirmed: false },
+      {
+        ...partial,
+        boundaryConfirmed: false,
+        images: this.libraryService.images(pullId, partial.tree),
+      },
       {
         ...source.target,
         scope: 'custom',

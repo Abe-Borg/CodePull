@@ -109,6 +109,22 @@ const block = z.discriminatedUnion('type', [
   }),
   z.object({
     ...base,
+    /**
+     * A figure, diagram or equation, kept as the picture the page drew. Never retyped, never read
+     * by a model or by character recognition. The bytes live beside the tree, named by `sha256`.
+     */
+    type: z.literal('image'),
+    kind: z.enum(['figure', 'equation']),
+    sha256: z.string().regex(/^[0-9a-f]{64}$/),
+    mime: z.literal('image/png'),
+    /** The size printed on the page, in CSS pixels. Documents print it at this size. */
+    width: z.number().positive().max(10_000),
+    height: z.number().positive().max(10_000),
+    pixelWidth: natural.min(1).max(40_000),
+    pixelHeight: natural.min(1).max(40_000),
+  }),
+  z.object({
+    ...base,
     type: z.literal('figure'),
     caption: z.string().optional(),
     imageArtifactId: label.optional(),
@@ -242,6 +258,7 @@ export function flattenBlock(b: Block): string[] {
       ];
     case 'figure':
       return b.caption ? [b.caption] : [];
+    case 'image':
     case 'gap':
       return [];
   }

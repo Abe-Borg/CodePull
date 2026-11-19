@@ -275,9 +275,29 @@ const tableSection = `
   <h2 id="201.9">201.9 Sample Damper Matrix</h2>
   <table><caption>Table 201.9 Sample Damper Matrix</caption>${grid(16, 3, 'SampleValue')}</table>
   <p>Sample dampers not listed shall be approved.</p>`;
+// Figures and an equation, kept as pictures. Shapes and invented labels only. The last picture is
+// plain white, so it holds nothing and must stay a recorded gap.
+const white =
+  'data:image/svg+xml;base64,' +
+  Buffer.from(
+    '<svg xmlns="http://www.w3.org/2000/svg" width="200" height="80"><rect width="200" height="80" fill="#fff"/></svg>',
+  ).toString('base64');
+const figureSection = `
+  <h2 id="201.10">201.10 Sample Figures</h2>
+  <p>Sample ducts shall be laid out as shown.</p>
+  <figure><svg width="320" height="140" viewBox="0 0 320 140"><rect x="10" y="40" width="300" height="50" fill="#d9e6f2" stroke="#245" stroke-width="2"/>
+    <path d="M60 65h200" stroke="#245" stroke-width="3"/><text x="20" y="30" font-size="14">Sample supply duct</text><text x="200" y="120" font-size="12">Airflow</text></svg>
+    <figcaption>Figure 201.10(1) Sample Duct Layout</figcaption></figure>
+  <p>The sample relation is:</p>
+  <math display="block" style="font-size:28px"><mi>S</mi><mo>=</mo><mfrac><mi>A</mi><mi>B</mi></mfrac></math>
+  <canvas id="sample-canvas" width="240" height="90"></canvas>
+  <script>(() => { const c = document.getElementById('sample-canvas').getContext('2d'); c.fillStyle = '#fff'; c.fillRect(0, 0, 240, 90);
+    c.strokeStyle = '#245'; c.lineWidth = 3; c.strokeRect(10, 10, 220, 70); c.beginPath(); c.moveTo(20, 70); c.lineTo(120, 20); c.lineTo(220, 70); c.stroke(); })();</script>
+  <img width="200" height="80" src="${white}" alt="">
+  <p>Sample figures not shown shall be approved.</p>`;
 const mechanicalTwo = mechanicalPage(
   'Chapter 2 Formatting Samples',
-  `<h1>Chapter 2 Formatting Samples</h1>${formattingSections}${chromeSection}${tableSection}
+  `<h1>Chapter 2 Formatting Samples</h1>${formattingSections}${chromeSection}${tableSection}${figureSection}
    <h2 id="201.99">201.99 Sample Closing</h2><p>This placeholder section closes the samples.</p>`,
   formattingStyles,
 );

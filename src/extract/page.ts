@@ -37,6 +37,16 @@ export interface VisibleGap {
   detail: string;
   figure: boolean;
   table?: boolean;
+  /** A picture the main process may capture: where it is, its tag and its printed size. */
+  capture?: { path: string; tag: string; width: number; height: number; equation: boolean };
+  /** Filled in by the main process when the picture was captured. The gap becomes an image. */
+  image?: {
+    sha256: string;
+    width: number;
+    height: number;
+    pixelWidth: number;
+    pixelHeight: number;
+  };
 }
 export interface OutlineEntry {
   marker: string;
@@ -90,7 +100,9 @@ export function domKit() {
     '[role=marquee],[role=alertdialog],[role=feed],[aria-roledescription=carousel i],' +
     '[aria-roledescription=slide i]';
   const INTERACTIVE = 'button,[role=button],[role=tab],[role=menuitem]';
-  const MEDIA = 'canvas,img,svg,video,audio,iframe,object,embed,math,picture';
+  const MEDIA = 'canvas,img,svg,video,audio,iframe,object,embed,math,picture,[role=math]';
+  /** Pictures that can be kept as images: figures, diagrams and equations. */
+  const PICTURE = 'canvas,img,svg,math,picture,[role=math]';
   const BLOCK_DISPLAY =
     /^(?:block|list-item|flex|grid|flow-root|table|table-cell|table-row|table-caption)$/;
   // Control labels observed on viewer pages. Matched only against a whole standalone label.
@@ -153,6 +165,7 @@ export function domKit() {
     detail: string;
     figure: boolean;
     table?: boolean;
+    capture?: VisibleGap['capture'];
     cov: number;
   }
   type Block = TextBlock | TableBlock | GapBlock;
@@ -409,6 +422,32 @@ export function domKit() {
     }
     spans.push({ start, end, marks });
   }
+  /**
+   * Where an element draws. For an equation that is the extent of its parts, plus a small margin
+   * for overhanging glyphs: a block equation's own box spans the whole column.
+   */
+  function drawnBox(el: Element): { left: number; top: number; width: number; height: number } {
+    const r = el.getBoundingClientRect();
+    if (!el.matches('math,[role=math]') || !el.children.length) return r;
+    let left = Infinity,
+      top = Infinity,
+      right = -Infinity,
+      bottom = -Infinity;
+    for (const child of el.children) {
+      const b = child.getBoundingClientRect();
+      if (!b.width && !b.height) continue;
+      left = Math.min(left, b.left);
+      top = Math.min(top, b.top);
+      right = Math.max(right, b.right);
+      bottom = Math.max(bottom, b.bottom);
+    }
+    if (!(left < right && top < bottom)) return r;
+    left = Math.max(r.left, left - 3);
+    top = Math.max(r.top, top - 3);
+    right = Math.min(r.right, right + 3);
+    bottom = Math.min(r.bottom, bottom + 3);
+    return { left, top, width: right - left, height: bottom - top };
+  }
   function elementPath(element: Element) {
     const parts: string[] = [];
     for (let el: Element | null = element; el; el = el.parentElement) {
@@ -621,7 +660,7 @@ export function domKit() {
     }
 
     function media(el: Element) {
-      const r = el.getBoundingClientRect();
+      const r = drawnBox(el);
       const svgText =
         el.localName === 'svg'
           ? Array.from(el.querySelectorAll('text'), (t) => t.textContent ?? '').join(' ')
@@ -632,23 +671,36 @@ export function domKit() {
         el.getAttribute('aria-hidden') === 'true' ||
         el.getAttribute('role') === 'presentation' ||
         (r.width <= 40 && r.height <= 40);
+      // An equation's characters are selectable text: Chromium reports them, so the reader does too.
+      const equation = el.matches('math,[role=math]');
+      const own = equation ? (el.textContent ?? '') : svgText;
       if (icon) {
-        if (svgText.trim()) {
+        if (own.trim()) {
           flush();
-          coverage.push(svgText);
+          coverage.push(own);
         }
         return;
       }
       flush();
-      const label = el.localName;
+      const label = equation ? 'equation' : el.localName;
+      const picture = el.matches(PICTURE);
       blocks.push({
         kind: 'gap',
         el,
-        figure: ['svg', 'img', 'canvas', 'video', 'picture'].includes(label),
+        figure: picture,
         detail: 'A visible ' + label + ' element requires comparison with the source.',
+        ...(picture && {
+          capture: {
+            path: elementPath(el),
+            tag: el.localName,
+            width: Math.round(r.width * 100) / 100,
+            height: Math.round(r.height * 100) / 100,
+            equation,
+          },
+        }),
         cov: coverage.length,
       });
-      coverage.push(svgText);
+      coverage.push(own);
     }
 
     /** A cell's text with its formatting runs: superscripts, subscripts, italic and bold. */
@@ -1135,6 +1187,7 @@ export function domKit() {
               detail: b.detail,
               figure: b.figure,
               table: b.table,
+              capture: b.capture,
             },
     );
   }
@@ -1170,6 +1223,7 @@ export function domKit() {
     norm,
     inner,
     hard,
+    drawnBox,
     collect,
     locate,
     headingOf,
@@ -1465,6 +1519,26 @@ export function renderProbe(kit: DomKit, quietMs: number) {
     stable: Date.now() - state.since >= quietMs,
     headings,
     complete: document.readyState === 'complete',
+  };
+}
+
+/**
+ * Bring one element into view and report where it is drawn, for a capture of exactly that
+ * rectangle. Scrolling is the only thing it does to the page. Null when the element is gone.
+ */
+export function elementBox(kit: DomKit, path: string) {
+  const el = document.querySelector(path);
+  if (!el) return null;
+  el.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' });
+  const r = kit.drawnBox(el);
+  return {
+    tag: el.localName,
+    x: r.left,
+    y: r.top,
+    width: r.width,
+    height: r.height,
+    viewWidth: document.documentElement.clientWidth,
+    viewHeight: document.documentElement.clientHeight,
   };
 }
 

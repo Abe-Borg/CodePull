@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { blockedByStatus } from '../../browser/policy';
 import { findCrossReferences } from '../../document/references';
 import { buildCapture } from '../../extract/build-tree';
@@ -65,6 +66,45 @@ const titled = (slug: string) =>
     )
     .join(' ');
 type Probe = ReturnType<typeof renderProbe>;
+
+/**
+ * Keep the figures, diagrams and equations the reader found as the pictures the page drew. Each
+ * captured gap line gains its image; one that could not be captured stays a gap and says why.
+ * Returns the pictures by sha256.
+ */
+async function captureFigures(ctx: PageCtx, data: DomCapture): Promise<Record<string, Buffer>> {
+  const targets = data.lines.flatMap((line, index) =>
+    line.kind === 'gap' && line.capture ? [{ key: String(index), ...line.capture }] : [],
+  );
+  if (!targets.length) return {};
+  const shots = await ctx.driver.captureElements(ctx.accountId, targets, ctx.signal);
+  const images: Record<string, Buffer> = {};
+  for (const target of targets) {
+    const line = data.lines[Number(target.key)]!;
+    if (line.kind !== 'gap') continue;
+    const shot = shots.get(target.key);
+    if (!shot) {
+      line.detail +=
+        ' It could not be kept as an image: the account window did not draw it, it was blank, or it did not fit in the window.';
+      continue;
+    }
+    const sha256 = createHash('sha256').update(shot.png).digest('hex');
+    line.image = {
+      sha256,
+      width: Math.round(shot.width * 100) / 100,
+      height: Math.round(shot.height * 100) / 100,
+      pixelWidth: shot.pixelWidth,
+      pixelHeight: shot.pixelHeight,
+    };
+    images[sha256] = shot.png;
+  }
+  return images;
+}
+const withImages = <T extends { tree: { blocks: { type: string }[] } }>(
+  capture: T,
+  images: Record<string, Buffer>,
+): T & { images?: Record<string, Buffer> } =>
+  Object.keys(images).length ? { ...capture, images } : capture;
 type Link = { path: string; label: string };
 
 function locateSpec(target: CaptureTarget): LocateSpec {
@@ -440,6 +480,7 @@ export const upcodes: SiteAdapter = Object.freeze({
     ]);
     if ('error' in data) pageFailure(data);
     await driver.renderedMarkers(accountId, data);
+    const images = await captureFigures(ctx, data);
     if (driver.currentUrl(accountId) !== url || driver.isLoading(accountId))
       throw new BlockedError('layout_changed', 'The page changed during capture. The pull was stopped.');
     if (Buffer.byteLength(JSON.stringify(data)) > 5_000_000)
@@ -456,7 +497,7 @@ export const upcodes: SiteAdapter = Object.freeze({
       signals: data.signals,
       reused: opened.reused,
     });
-    return buildCapture(source, target, data, ADAPTER_VERSION);
+    return withImages(buildCapture(source, target, data, ADAPTER_VERSION), images);
   },
 
   async captureSelection(ctx: PageCtx, target: CaptureTarget, confirmedBanner?: string) {
@@ -492,6 +533,7 @@ export const upcodes: SiteAdapter = Object.freeze({
       throw new BlockedError('user_action_required', data.message);
     }
     await driver.renderedMarkers(accountId, data);
+    const images = await captureFigures(ctx, data);
     if (driver.currentUrl(accountId) !== url || driver.isLoading(accountId))
       throw new BlockedError(
         'layout_changed',
@@ -499,6 +541,6 @@ export const upcodes: SiteAdapter = Object.freeze({
       );
     if (Buffer.byteLength(JSON.stringify(data)) > 5_000_000)
       throw new BlockedError('layout_changed', 'The selected section exceeds the capture size limit.');
-    return buildCapture(parseViewerURL(url), target, data, ADAPTER_VERSION);
+    return withImages(buildCapture(parseViewerURL(url), target, data, ADAPTER_VERSION), images);
   },
 } satisfies SiteAdapter & { isViewer(url: string): boolean; adoptionLabel(text: string): boolean });

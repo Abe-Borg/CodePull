@@ -3,6 +3,7 @@ import {
   BorderStyle,
   Document,
   Footer,
+  ImageRun,
   Packer,
   PageNumber,
   PageOrientation,
@@ -15,7 +16,7 @@ import {
   type IRunOptions,
 } from 'docx';
 import { type Block, type Mark, type SectionTree, type Span, exportBlocks } from './tree';
-import { keepsWithNext, printedRuns } from './html';
+import { keepsWithNext, printedRuns, type TreeImages } from './html';
 import type { DocumentLayout } from './verify';
 
 const color = '2B2F36';
@@ -35,7 +36,7 @@ function marked(marks: readonly Mark[] = [], style: IRunOptions = {}): IRunOptio
 function rich(text: string, spans: Span[], style: IRunOptions = {}): TextRun[] {
   return printedRuns(text, spans).map((r) => run(r.text, marked(r.marks, style)));
 }
-function wordBlock(b: Block, layout?: DocumentLayout): (Paragraph | Table)[] {
+function wordBlock(b: Block, layout?: DocumentLayout, images?: TreeImages): (Paragraph | Table)[] {
   const left = b.depth * 270;
   const indent = { left };
   // A lead-in such as "Exceptions:" stays on the page of what follows it.
@@ -128,6 +129,32 @@ function wordBlock(b: Block, layout?: DocumentLayout): (Paragraph | Table)[] {
       ];
     case 'figure':
       return b.caption ? [new Paragraph({ indent, children: [run(b.caption)] })] : [];
+    case 'image': {
+      const bytes = images?.[b.sha256];
+      // As in the PDF: without its picture the block prints as a gap and the Word check refuses it.
+      if (!bytes)
+        return wordBlock({ id: b.id, depth: b.depth, type: 'gap', reason: 'figure_not_captured' });
+      // Printed at the size the page shows it, narrowed only to fit between the margins.
+      const room = 624 - left / 15;
+      const scale = Math.min(1, room / b.width);
+      return [
+        new Paragraph({
+          indent,
+          keepLines: true,
+          spacing: { before: 90, after: 180 },
+          children: [
+            new ImageRun({
+              type: 'png',
+              data: bytes,
+              transformation: {
+                width: Math.round(b.width * scale),
+                height: Math.round(b.height * scale),
+              },
+            }),
+          ],
+        }),
+      ];
+    }
     case 'table': {
       // A table the PDF had to set smaller is set at the same scale here (sizes in half-points).
       const fit = layout?.tables[b.id];
@@ -179,6 +206,7 @@ export async function renderDocx(
   tree: SectionTree,
   includeAdoptionTable = false,
   layout?: DocumentLayout,
+  images?: TreeImages,
 ): Promise<Buffer> {
   const header = new Paragraph({
     children: [run(tree.meta.headerLine, { size: 17, color: '7A838D' })],
@@ -192,8 +220,8 @@ export async function renderDocx(
   for (const b of exportBlocks(tree, includeAdoptionTable)) {
     const landscape = b.type === 'table' && !!layout?.tables[b.id]?.landscape;
     const last = groups[groups.length - 1]!;
-    if (last.landscape === landscape) last.children.push(...wordBlock(b, layout));
-    else groups.push({ landscape, children: wordBlock(b, layout) });
+    if (last.landscape === landscape) last.children.push(...wordBlock(b, layout, images));
+    else groups.push({ landscape, children: wordBlock(b, layout, images) });
   }
   const doc = new Document({
     title: tree.meta.headerLine,

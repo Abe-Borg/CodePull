@@ -225,6 +225,21 @@ export function buildCapture(
     domRef: { index: rawLines.length },
   });
   for (const line of data.lines) {
+    if (line.kind === 'gap' && line.image && line.capture) {
+      // A picture the page drew, kept as it is. It adds no source line: it holds no text.
+      blocks.push({
+        ...nextBase(),
+        type: 'image',
+        kind: line.capture.equation ? 'equation' : 'figure',
+        sha256: line.image.sha256,
+        mime: 'image/png',
+        width: line.image.width,
+        height: line.image.height,
+        pixelWidth: line.image.pixelWidth,
+        pixelHeight: line.image.pixelHeight,
+      });
+      continue;
+    }
     if (line.kind === 'gap') {
       blocks.push({
         ...nextBase(),

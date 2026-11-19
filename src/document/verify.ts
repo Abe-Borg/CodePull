@@ -21,7 +21,15 @@ export interface VerifyReport {
   status: 'verified' | 'verified_with_warnings' | 'failed';
   checks: Record<CheckId, { ok: boolean; skipped?: boolean; details?: unknown }>;
   warnings: { code: string; message: string; blockId?: string }[];
-  stats: { rawLines: number; blocks: number; gaps: number; pdfPages: number; docxParagraphs?: number };
+  stats: {
+    rawLines: number;
+    blocks: number;
+    gaps: number;
+    pdfPages: number;
+    docxParagraphs?: number;
+    /** Figures and equations kept as pictures. The text checks skip them; the documents count them. */
+    images?: number;
+  };
   /** How the documents were laid out: wide tables scaled to fit, or set on a landscape page. */
   layout?: DocumentLayout;
   at: string;
@@ -191,7 +199,13 @@ export function verifySource({
       : 'failed',
     checks,
     warnings,
-    stats: { rawLines: raw.length, blocks: tree.blocks.length, gaps, pdfPages: 0 },
+    stats: {
+      rawLines: raw.length,
+      blocks: tree.blocks.length,
+      gaps,
+      pdfPages: 0,
+      images: tree.blocks.filter((b) => b.type === 'image').length,
+    },
     at: new Date().toISOString(),
     verifierVersion: '1.1.0',
   };
@@ -207,6 +221,8 @@ function expectedDocument(tree: SectionTree, includeAdoptionTable: boolean): str
     ].join(' '),
   );
 }
+const pictures = (tree: SectionTree, includeAdoptionTable: boolean) =>
+  exportBlocks(tree, includeAdoptionTable).filter((b) => b.type === 'image').length;
 function checkText(actual: string, expected: string) {
   const normalized = normalizeForCompare(actual);
   if (normalized === expected) return { ok: true };
@@ -247,11 +263,17 @@ export async function verifyPdf(bytes: Buffer, tree: SectionTree, includeAdoptio
   const task = pdfjs.getDocument({ data: new Uint8Array(bytes), useSystemFonts: false, verbosity: 0 });
   const pdf = await task.promise;
   const pages: string[][] = [];
-  let footerOk = true;
+  let footerOk = true,
+    painted = 0;
   try {
     for (let number = 1; number <= pdf.numPages; number++) {
       const page = await pdf.getPage(number);
       const viewport = page.getViewport({ scale: 1 });
+      // Every image block is printed once: count the pictures the page paints.
+      const ops = await page.getOperatorList();
+      painted += ops.fnArray.filter(
+        (fn) => fn === pdfjs.OPS.paintImageXObject || fn === pdfjs.OPS.paintInlineImageXObject,
+      ).length;
       const text = await page.getTextContent();
       const lines: string[] = [];
       let line = '',
@@ -292,9 +314,15 @@ export async function verifyPdf(bytes: Buffer, tree: SectionTree, includeAdoptio
       }
     }
     const result = checkText(actual, expected);
+    const images = pictures(tree, includeAdoptionTable);
+    const imagesOk = painted === images;
     return {
-      ok: footerOk && result.ok,
-      details: { ...result.details, footerOk },
+      ok: footerOk && result.ok && imagesOk,
+      details: {
+        ...result.details,
+        footerOk,
+        ...((images || !imagesOk) && { images, imagesPrinted: painted }),
+      },
       pageCount: pdf.numPages,
     };
   } finally {
@@ -315,8 +343,14 @@ export async function verifyDocx(bytes: Buffer, tree: SectionTree, includeAdopti
       )
       .join(''),
   );
+  const text = checkText(paragraphs.join(' '), expectedDocument(tree, includeAdoptionTable));
+  const images = pictures(tree, includeAdoptionTable);
+  const drawn = doc.getElementsByTagNameNS(ns, 'drawing').length;
   return {
-    ...checkText(paragraphs.join(' '), expectedDocument(tree, includeAdoptionTable)),
+    ok: text.ok && drawn === images,
+    ...((!text.ok || drawn !== images) && {
+      details: { ...text.details, ...((images || drawn) && { images, imagesPlaced: drawn }) },
+    }),
     paragraphCount: paragraphs.length,
   };
 }

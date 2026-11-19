@@ -1,7 +1,8 @@
+import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
-import { treeToHtml } from './html';
+import { treeToHtml, type TreeImages } from './html';
 import { renderDocx } from './word';
 import { type SectionTree, validateTree } from './tree';
 import {
@@ -153,18 +154,38 @@ async function printHtml(
 }
 
 /** Publish the directory in one rename, only after both final byte streams and the source agree. */
-export async function writeVerifiedArtifacts(input: VerifyInput & { outputDir: string }) {
+/** The image blocks whose picture is missing or does not match its checksum. */
+function missingPictures(tree: SectionTree, images: TreeImages = {}): string[] {
+  return tree.blocks
+    .filter(
+      (b) =>
+        b.type === 'image' &&
+        (!images[b.sha256] || createHash('sha256').update(images[b.sha256]!).digest('hex') !== b.sha256),
+    )
+    .map((b) => b.id);
+}
+
+export async function writeVerifiedArtifacts(
+  input: VerifyInput & { outputDir: string; images?: TreeImages },
+) {
   const tree = validateTree(input.tree);
   const report = verifySource({ ...input, tree });
+  // A figure kept as a picture must have its picture: it is never dropped without trace.
+  const missing = missingPictures(tree, input.images);
+  if (missing.length) {
+    report.checks.V7 = { ok: false, details: { missingImages: missing } };
+    report.status = 'failed';
+  }
   if (report.status === 'failed') throw new VerificationError(report);
+  const images = input.images ?? {};
   const destination = path.resolve(input.outputDir);
   await mkdir(path.dirname(destination), { recursive: true });
   const staging = await mkdtemp(path.join(path.dirname(destination), '.codepull-'));
   try {
-    const html = treeToHtml(tree, { includeAdoptionTable: input.includeAdoptionTable });
+    const html = treeToHtml(tree, { includeAdoptionTable: input.includeAdoptionTable, images });
     // Word follows the PDF's layout: the same scale for a wide table, the same landscape page.
     const { pdf, layout } = await printHtml(html, staging);
-    const docx = await renderDocx(tree, input.includeAdoptionTable, layout);
+    const docx = await renderDocx(tree, input.includeAdoptionTable, layout, images);
     if (Object.keys(layout.tables).length) report.layout = layout;
     const [pdfCheck, wordCheck] = await Promise.all([
       verifyPdf(pdf, tree, input.includeAdoptionTable),
@@ -192,6 +213,11 @@ export async function writeVerifiedArtifacts(input: VerifyInput & { outputDir: s
       [files.rawPath, JSON.stringify(input.rawLines, null, 2)],
       [files.reportPath, JSON.stringify(report, null, 2)],
     ];
+    // The pictures live beside the tree, named by their checksum.
+    const pictures = [...new Set(tree.blocks.flatMap((b) => (b.type === 'image' ? [b.sha256] : [])))];
+    if (pictures.length) await mkdir(path.join(staging, 'images'));
+    for (const sha256 of pictures)
+      artifacts.push([path.join('images', sha256 + '.png'), images[sha256]!]);
     // Sequential writes ensure all handles close before deleting staging after a filesystem failure.
     for (const [name, data] of artifacts)
       await writeFile(path.join(staging, name), data, { mode: 0o600 });

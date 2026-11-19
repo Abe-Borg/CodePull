@@ -22,6 +22,25 @@ export interface SourceCapture {
   /** Markers and short titles printed on the page, for the local catalog. */
   outline?: OutlineEntry[];
   adoptionTable?: Extract<Block, { type: 'table' }>;
+  /** The pictures of the tree's image blocks, by sha256. Kept beside the tree, never in it. */
+  images?: Record<string, Buffer>;
+}
+/** One element of the page to keep as a picture: where it is and how big the reader saw it. */
+export interface CaptureRequest {
+  key: string;
+  /** The element's position in the document, as the reader recorded it. */
+  path: string;
+  tag: string;
+  width: number;
+  height: number;
+}
+export interface CapturedImage {
+  png: Buffer;
+  /** The size it is drawn at on the page, in CSS pixels. */
+  width: number;
+  height: number;
+  pixelWidth: number;
+  pixelHeight: number;
 }
 export interface ViewerIdentity {
   jurisdiction: string;
@@ -177,6 +196,16 @@ export interface SiteDriver {
   ): Promise<T | undefined>;
   /** Resolve list markers that only exist once the page is laid out. */
   renderedMarkers(accountId: string, capture: import('../extract/page').DomCapture): Promise<void>;
+  /**
+   * Keep elements of the loaded page as pictures. Each is scrolled into view and the rectangle it
+   * is drawn in is captured; nothing is loaded. An element that moved or changed size, a window
+   * that paints nothing and a blank picture give no image for that key.
+   */
+  captureElements(
+    accountId: string,
+    targets: CaptureRequest[],
+    signal?: AbortSignal,
+  ): Promise<Map<string, CapturedImage>>;
   /** A short settle between two extractions from the same loaded page. */
   settle(accountId: string, signal?: AbortSignal): Promise<void>;
   /** What is showing is not a readable page. The next read of it must load it afresh. */

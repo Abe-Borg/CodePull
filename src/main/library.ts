@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -59,6 +60,8 @@ export interface Capture {
   boundaryConfirmed?: boolean;
   note?: string;
   adoptionTable?: unknown;
+  /** The pictures of the tree's image blocks, by sha256. */
+  images?: Record<string, Buffer>;
 }
 /** A verified capture whose documents are written but which is not yet in the library. */
 export interface Staged {
@@ -85,6 +88,24 @@ export class Library {
   ) {}
   file(id: string, kind: string) {
     return path.join(this.root, this.store.artifact(id, kind));
+  }
+  /**
+   * The pictures of a pull's image blocks, read from beside its tree. A picture that is missing or
+   * whose checksum differs is left out, so rendering it again fails rather than drops it.
+   */
+  images(id: string, tree: SectionTree): Record<string, Buffer> {
+    const folder = path.join(path.dirname(this.file(id, 'tree_json')), 'images');
+    const out: Record<string, Buffer> = {};
+    for (const b of tree.blocks) {
+      if (b.type !== 'image' || out[b.sha256]) continue;
+      try {
+        const bytes = readFileSync(path.join(folder, b.sha256 + '.png'));
+        if (sha(bytes) === b.sha256) out[b.sha256] = bytes;
+      } catch {
+        // Missing: the block stays without its picture.
+      }
+    }
+    return out;
   }
   /**
    * Verify the capture against its source lines, render the PDF and Word documents, and verify
@@ -285,7 +306,7 @@ export class Library {
       ...p,
       blocks,
       derivedFrom: r.derived_from ? String(r.derived_from) : undefined,
-      html: treeToHtml(tree, { viewer: true }),
+      html: treeToHtml(tree, { viewer: true, images: this.images(id, tree) }),
       checks,
       banner: tree.meta.adoptionBannerRaw ?? '',
       versions: history,
@@ -310,6 +331,7 @@ export class Library {
     );
     const result = await writeVerifiedArtifacts({
       tree,
+      images: this.images(id, tree),
       rawLines: JSON.parse(
         await fs.readFile(
           path.join(path.dirname(this.file(id, 'tree_json')), 'source-lines.json'),
@@ -388,6 +410,12 @@ export class Library {
       verify: JSON.parse(String(row.verify_report_json)),
       needsReview: p.needsReview,
       gaps: tree.blocks.filter((b) => b.type === 'gap'),
+      // Figures and equations kept as pictures, each with the checksum of its picture.
+      images: tree.blocks.flatMap((b) =>
+        b.type === 'image'
+          ? [{ blockId: b.id, kind: b.kind, sha256: b.sha256, width: b.width, height: b.height }]
+          : [],
+      ),
       sha256: Object.fromEntries(
         this.store
           .all('SELECT kind,sha256 FROM artifacts WHERE pull_id=?', id)

@@ -35,6 +35,10 @@ function excerpt(block?: Block) {
 
 /** Project current and historical reports into the human-readable viewer and bundle. */
 export function describeVerification(tree: SectionTree, report: VerifyReport) {
+  const pictures = report.stats.images ?? 0;
+  const kept = pictures
+    ? ` ${pictures} ${pictures === 1 ? 'figure or equation' : 'figures and equations'} printed as captured pictures.`
+    : '';
   const checks: Check[] = Object.entries(report.checks).map(([id, check]) => {
     let detail = '';
     if (check.skipped)
@@ -43,9 +47,10 @@ export function describeVerification(tree: SectionTree, report: VerifyReport) {
       detail = 'The recorded check failed. Compare the capture with the source before use.';
     else if (id === 'V1') detail = `${report.stats.rawLines} source lines compared.`;
     else if (id === 'V2')
-      detail = `${report.stats.pdfPages} PDF ${report.stats.pdfPages === 1 ? 'page' : 'pages'} checked.`;
+      detail =
+        `${report.stats.pdfPages} PDF ${report.stats.pdfPages === 1 ? 'page' : 'pages'} checked.` + kept;
     else if (id === 'V3' && report.stats.docxParagraphs !== undefined)
-      detail = `${report.stats.docxParagraphs} paragraphs checked.`;
+      detail = `${report.stats.docxParagraphs} paragraphs checked.` + kept;
     return {
       id,
       label: names[id] ?? id,
