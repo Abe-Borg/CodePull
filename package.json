@@ -1,7 +1,7 @@
 {
   "name": "codepull",
   "productName": "CodePull",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "A private desktop app that pulls building-code sections verbatim from your own code-site subscription into PDF and Word.",
   "repository": {
     "type": "git",
