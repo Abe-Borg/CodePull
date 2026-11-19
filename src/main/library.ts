@@ -11,7 +11,7 @@ import {
   type SectionTree,
   type VerifyReport,
 } from '../document';
-import type { Plan, PullDetail, Target } from '../shared/bridge';
+import type { Plan, PlanItem, PullDetail, Target } from '../shared/bridge';
 import type { BundleIndex } from './zip-bundle';
 import { describeVerification } from '../document/review';
 import { localDateStamp, reviewLabel } from '../shared/pull-status';
@@ -460,101 +460,211 @@ export class Library {
       const jobs = this.store.jobs().filter((j) => j.planId === plan.id),
         rows: string[][] = [
           [
+            '#',
             'Code',
             'Edition',
             'Jurisdiction',
             'Section',
             'Reason',
+            'Origin',
             'Status',
             'Pull date (UTC)',
+            'Account',
             'Source',
             'PDF',
             'Flags',
           ],
         ];
-      const issues: string[] = [],
-        entries: unknown[] = [];
+      // Everything a reader must know about what is missing or uncertain, grouped by what to do about it.
+      const report = {
+        blocked: [] as string[],
+        failed: [] as string[],
+        pending: [] as string[],
+        review: [] as string[],
+        gaps: [] as string[],
+        notes: [] as string[],
+        reused: [] as string[],
+        unfollowed: [] as string[],
+      };
+      const entries: unknown[] = [];
       const copied = new Set<string>();
-      for (const item of plan.items.filter((i) => i.included)) {
+      const included = plan.items.filter((i) => i.included);
+      const depths = new Map(
+        this.store
+          .all('SELECT id,xref_depth FROM pull_items WHERE plan_id=?', plan.id)
+          .map((r) => [String(r.id), Number(r.xref_depth)]),
+      );
+      const caps = {
+        depth: plan.mode === 'project' ? (plan.maxXrefDepth ?? 1) : 0,
+        perSection: plan.maxXrefPerParent ?? 5,
+        total: plan.maxXrefTotal ?? 15,
+      };
+      const origins: Record<NonNullable<PlanItem['origin']>, string> = {
+        user: 'Requested',
+        project_fact: 'Project fact',
+        xref: 'Cross-reference',
+        agent_suggestion: 'Suggested',
+      };
+      const accounts = new Map(this.store.accounts().map((a) => [a.id, a.label]));
+      included.forEach((item, position) => {
+        const n = position + 1;
         const job = jobs.find((j) => j.itemId === item.id);
         const row = job?.pullId
           ? this.store.one("SELECT * FROM pulls WHERE id=? AND status!='deleted'", job.pullId)
           : undefined;
         const p = row ? this.store.summary(row) : undefined;
         const deleted = !!job?.pullId && !p;
-        const filename = p ? this.filename(p.id) + '_' + p.id.slice(0, 6) : '',
-          flags = p && (p.needsReview || p.gapCount) ? reviewLabel(p) : '';
+        const filename = p ? this.filename(p.id) + '_' + p.id.slice(0, 6) : '';
+        const flags = p
+          ? [
+              p.needsReview || p.gapCount ? reviewLabel(p) : '',
+              p.isModelText ? 'Model text (page adopts without amendments)' : '',
+              p.changed ? 'Text changed since the previous pull' : '',
+              job?.fromCache ? 'From the library' : '',
+            ].filter(Boolean)
+          : [];
+        const name = item.codeId + ' § ' + item.section;
         rows.push([
+          String(n),
           item.codeId,
           item.edition,
           item.jurisdiction,
           item.section,
           item.reason,
+          origins[item.origin ?? 'user'],
           deleted ? 'removed from library' : (job?.status ?? 'pending'),
           p?.pulledAt ?? '',
+          p?.accountLabel ?? (job ? (accounts.get(job.accountId) ?? '') : ''),
           p?.sourceUrl ?? '',
           p ? 'pdf/' + filename + '.pdf' : '',
-          flags,
+          flags.join('; '),
         ]);
-        if (p && !copied.has(p.id)) {
-          await write('pdf/' + filename + '.pdf', await this.verifiedBytes(p.id, 'pdf'));
-          await write('pdf/' + filename + '.pull.json', JSON.stringify(this.sidecar(p.id), null, 2));
-          if (plan.includeDocx)
-            await write('docx/' + filename + '.docx', await this.verifiedBytes(p.id, 'docx'));
-          copied.add(p.id);
-        }
-        if (!p || flags)
-          issues.push(
-            '- ' +
-              md(item.codeId + ' § ' + item.section) +
-              ' — ' +
-              md(deleted ? 'Pull removed from library' : flags || job?.detail || 'Pending capture'),
-          );
-        if (p) {
-          const detail = this.detail(p.id);
-          for (const group of detail.checks.filter((c) => c.gap)) {
-            issues.push(
-              '- ' +
-                md(item.section) +
-                ' — ' +
-                md(group.label) +
-                ' (' +
-                group.count +
-                '). ' +
-                md(group.detail),
-            );
-            for (const location of group.locations ?? []) issues.push('  - ' + md(location));
-          }
-          for (const ref of detail.references.filter(
-            (ref) =>
-              !plan.items.some(
-                (i) =>
-                  i.included &&
-                  i.codeId === item.codeId &&
-                  i.jurisdiction === item.jurisdiction &&
-                  i.edition === item.edition &&
-                  i.section === ref,
-              ),
-          ))
-            issues.push(
-              '- ' + md(item.section) + ' — Cross-reference recorded for manual review: ' + md(ref),
-            );
-        }
         entries.push({
+          n,
           item,
           status: job?.status,
+          blockedReason: job?.blockedReason,
           detail: job?.detail,
+          note: job?.note,
           fromCache: job?.fromCache,
           pull: p ? this.sidecar(p.id) : null,
         });
+        const line = (text: string) => '- #' + n + ' ' + md(name) + ' — ' + md(text);
+        if (!p) {
+          if (deleted) report.pending.push(line('The pull was removed from the library.'));
+          else if (job?.status === 'blocked')
+            report.blocked.push(line((job.blockedReason ?? 'blocked') + ': ' + job.detail));
+          else if (job?.status === 'failed') report.failed.push(line(job.detail));
+          else if (job?.status === 'cancelled') report.pending.push(line('Cancelled.'));
+          else report.pending.push(line(job?.detail || 'Not pulled yet.'));
+          return;
+        }
+        if (job?.fromCache) report.reused.push(line('Saved pull from ' + p.pulledAt + '.'));
+        if (job?.note) report.notes.push(line(job.note));
+        if (p.needsReview) report.review.push(line(reviewLabel(p)));
+        const detail = this.detail(p.id);
+        for (const group of detail.checks.filter((c) => c.gap)) {
+          report.gaps.push(line(group.label + ' (' + group.count + '). ' + group.detail));
+          for (const location of group.locations ?? []) report.gaps.push('  - ' + md(location));
+        }
+        const depth = depths.get(item.id) ?? 0;
+        for (const ref of detail.references) {
+          const same = plan.items.find(
+            (i) =>
+              i.codeId === item.codeId &&
+              i.jurisdiction === item.jurisdiction &&
+              i.edition === item.edition &&
+              i.section === ref,
+          );
+          // A reference to part of the unit that was pulled is already in the document.
+          if (same?.included || ref === item.section || ref.startsWith(item.section + '(')) continue;
+          report.unfollowed.push(
+            line(
+              '§ ' +
+                ref +
+                ': ' +
+                (same
+                  ? 'removed from this plan.'
+                  : plan.mode !== 'project'
+                    ? 'references are followed only in project plans.'
+                    : depth >= caps.depth
+                      ? 'beyond the depth this plan follows (' + caps.depth + ').'
+                      : 'over this plan’s limits (' +
+                        caps.perSection +
+                        ' per section, ' +
+                        caps.total +
+                        ' in total).'),
+            ),
+          );
+        }
+        for (const ref of detail.externalReferences ?? [])
+          report.unfollowed.push(line(ref + ': another document. Not pulled automatically.'));
+      });
+      for (const item of included) {
+        const job = jobs.find((j) => j.itemId === item.id);
+        const p = job?.pullId
+          ? this.store.one("SELECT id FROM pulls WHERE id=? AND status!='deleted'", job.pullId)
+          : undefined;
+        if (!p || copied.has(String(p.id))) continue;
+        const pullId = String(p.id);
+        const filename = this.filename(pullId) + '_' + pullId.slice(0, 6);
+        await write('pdf/' + filename + '.pdf', await this.verifiedBytes(pullId, 'pdf'));
+        await write('pdf/' + filename + '.pull.json', JSON.stringify(this.sidecar(pullId), null, 2));
+        if (plan.includeDocx)
+          await write('docx/' + filename + '.docx', await this.verifiedBytes(pullId, 'docx'));
+        copied.add(pullId);
       }
       const table = rows.map((r) => '| ' + r.map(md).join(' | ') + ' |');
       table.splice(1, 0, '|' + rows[0]!.map(() => '---').join('|') + '|');
-      await write('INDEX.md', '# ' + md(plan.title) + '\n\n' + table.join('\n') + '\n');
+      await write(
+        'INDEX.md',
+        '# ' +
+          md(plan.title) +
+          '\n\nThe documents in this bundle hold code text only. Reasons, dates and sources are recorded here.\n\n' +
+          table.join('\n') +
+          '\n',
+      );
       await write('INDEX.csv', csv(rows));
+      const part = (title: string, lines: string[], todo?: string) =>
+        lines.length
+          ? '## ' + title + '\n\n' + (todo ? todo + '\n\n' : '') + lines.join('\n') + '\n\n'
+          : '';
+      const gapsBody =
+        part(
+          'Blocked',
+          report.blocked,
+          'These stopped and need you. Each line says why and what to do. CodePull never retries a stop on its own and never switches account.',
+        ) +
+        part(
+          'Failed',
+          report.failed,
+          'These ended after a technical fault. Retry them from the queue.',
+        ) +
+        part('Not pulled', report.pending) +
+        part(
+          'Needs human review',
+          report.review,
+          'Compare these with the source page before relying on them.',
+        ) +
+        part(
+          'Gaps inside pulls',
+          report.gaps,
+          'Content the page shows that could not be reproduced as text. Each gap is marked in its document.',
+        ) +
+        part('Notes', report.notes) +
+        part(
+          'Reused from the library',
+          report.reused,
+          'These were not pulled again. Refresh any whose date is too old for your purpose.',
+        ) +
+        part(
+          'Cross-references listed but not followed',
+          report.unfollowed,
+          'Sections and documents the pulled text refers to that are not in this bundle.',
+        );
       await write(
         'GAPS.md',
-        '# Gaps and review\n\n' + (issues.join('\n') || 'No outstanding gaps.') + '\n',
+        '# Gaps and review\n\n' + (gapsBody || 'No outstanding gaps.\n\n').replace(/\n\n$/, '\n'),
       );
       await write(
         'FACTS.md',
@@ -562,18 +672,48 @@ export class Library {
           (plan.facts
             .map(
               (f) =>
-                '- ' + md(f.label) + ' — ' + md(f.value) + ' (' + f.confidence + '). ' + md(f.quote),
+                '- ' +
+                md(f.label) +
+                ' — ' +
+                md(f.value) +
+                ' (' +
+                f.confidence +
+                ')' +
+                (f.quote ? '. Your words: “' + md(f.quote) + '”' : '') +
+                ' [' +
+                md(f.id) +
+                ']',
             )
             .join('\n') || 'No project facts recorded.') +
-          '\n',
+          '\n' +
+          (plan.questions.length
+            ? '\n## Open questions and assumptions\n\n' +
+              plan.questions.map((q) => '- ' + md(q)).join('\n') +
+              '\n'
+            : '') +
+          (plan.request.trim() ? '\n## Request as entered\n\n' + md(plan.request.trim()) + '\n' : ''),
       );
       const manifest = {
         planId: plan.id,
         createdAt: now(),
         appVersion: this.version,
         title: plan.title,
+        mode: plan.mode,
         status: plan.status,
         includeDocx: plan.includeDocx,
+        limits: {
+          crossReferenceDepth: caps.depth,
+          crossReferencesPerSection: caps.perSection,
+          crossReferencesTotal: caps.total,
+        },
+        counts: {
+          items: entries.length,
+          documents: copied.size,
+          blocked: report.blocked.length,
+          failed: report.failed.length,
+          notPulled: report.pending.length,
+          needsReview: report.review.length,
+        },
         items: entries,
       };
       await write('manifest.json', JSON.stringify(manifest, null, 2));

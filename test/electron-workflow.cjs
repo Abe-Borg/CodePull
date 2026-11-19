@@ -115,6 +115,7 @@ function recordedClaude() {
   return { state, factory };
 }
 const call = (name, input) => ({ name, input });
+const manifest0 = (bundle) => JSON.parse(fs.readFileSync(path.join(bundle, 'manifest.json'), 'utf8'));
 
 async function exercise() {
   await app.whenReady();
@@ -485,6 +486,7 @@ async function exercise() {
       'inferred',
       'a quote the user never wrote cannot be "stated"',
     );
+    assert.equal(facts.sprinklers.quote, '', 'and is not kept as a quote');
     assert.equal(facts.stories.value, '2');
     assert.equal(
       (await ws.state()).jobs.filter((j) => j.planId === draft.id).length,
@@ -528,9 +530,28 @@ async function exercise() {
       assert.ok(fs.statSync(path.join(bundle, filename)).isFile(), filename);
     const index = fs.readFileSync(path.join(bundle, 'INDEX.md'), 'utf8');
     assert.match(index, /Continuity of power for the electric fire pump/);
-    assert.match(fs.readFileSync(path.join(bundle, 'FACTS.md'), 'utf8'), /One electric fire pump/);
-    const manifest = JSON.parse(fs.readFileSync(path.join(bundle, 'manifest.json'), 'utf8'));
+    assert.match(index, /\| 3 \| example-electrical-code-2022 \| 2022 \| california \| 700\.12 \|/);
+    assert.match(index, /Cross-reference \| complete/);
+    assert.match(index, /Work subscription/);
+    const gapReport = fs.readFileSync(path.join(bundle, 'GAPS.md'), 'utf8');
+    assert.ok(!/695\.4\(A\)/.test(gapReport), 'a reference into the pulled section is not a gap');
+    if (process.env.CODEPULL_SHOW_BUNDLE)
+      for (const f of ['INDEX.md', 'GAPS.md', 'FACTS.md'])
+        console.log('----- ' + f + '\n' + fs.readFileSync(path.join(bundle, f), 'utf8'));
+    const factsFile = fs.readFileSync(path.join(bundle, 'FACTS.md'), 'utf8');
+    assert.match(factsFile, /Your words: “One electric fire pump”/);
+    assert.ok(!factsFile.includes('fully sprinklered'), 'words the user never wrote are not quoted');
+    assert.equal(manifest0(bundle).limits.crossReferencesTotal, 3);
+    const manifest = manifest0(bundle);
     assert.equal(manifest.status, 'complete');
+    assert.deepEqual(manifest.counts, {
+      items: 3,
+      documents: 3,
+      blocked: 0,
+      failed: 0,
+      notPulled: 0,
+      needsReview: 0,
+    });
     assert.equal(manifest.items.length, 3);
     const pdfDir = path.join(bundle, 'pdf'),
       docxDir = path.join(bundle, 'docx');
