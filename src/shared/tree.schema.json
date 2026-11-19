@@ -252,6 +252,23 @@
                 "type": "string",
                 "minLength": 1
               },
+              "markerMarks": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "enum": [
+                    "i",
+                    "b",
+                    "amend",
+                    "amend_tag",
+                    "xref_extract",
+                    "xref_section",
+                    "term",
+                    "sup",
+                    "sub"
+                  ]
+                }
+              },
               "prefixTags": {
                 "type": "array",
                 "items": {
@@ -359,11 +376,31 @@
                 "type": "string",
                 "minLength": 1
               },
+              "markerMarks": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "enum": [
+                    "i",
+                    "b",
+                    "amend",
+                    "amend_tag",
+                    "xref_extract",
+                    "xref_section",
+                    "term",
+                    "sup",
+                    "sub"
+                  ]
+                }
+              },
               "title": {
                 "type": "string"
               },
               "titleTerminator": {
                 "type": "string"
+              },
+              "titleTerminatorItalic": {
+                "type": "boolean"
               }
             },
             "required": ["id", "depth", "text", "spans", "type", "variant"],
@@ -476,6 +513,23 @@
               "marker": {
                 "type": "string",
                 "minLength": 1
+              },
+              "markerMarks": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "enum": [
+                    "i",
+                    "b",
+                    "amend",
+                    "amend_tag",
+                    "xref_extract",
+                    "xref_section",
+                    "term",
+                    "sup",
+                    "sub"
+                  ]
+                }
               }
             },
             "required": ["id", "depth", "text", "spans", "type", "level", "marker"],

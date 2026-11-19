@@ -13,22 +13,25 @@ import {
   WidthType,
   type IRunOptions,
 } from 'docx';
-import { type Block, type SectionTree, type Span, segments, exportBlocks } from './tree';
+import { type Block, type Mark, type SectionTree, type Span, exportBlocks } from './tree';
+import { printedRuns } from './html';
 
 const color = '2B2F36';
 function run(text: string, style: IRunOptions = {}): TextRun {
   return new TextRun({ text, ...style });
 }
+/** Run options for formatting marks, on top of the block's own style. */
+function marked(marks: readonly Mark[] = [], style: IRunOptions = {}): IRunOptions {
+  return {
+    ...style,
+    bold: style.bold || marks.includes('b'),
+    italics: style.italics || marks.includes('i'),
+    superScript: marks.includes('sup'),
+    subScript: marks.includes('sub'),
+  };
+}
 function rich(text: string, spans: Span[], style: IRunOptions = {}): TextRun[] {
-  return segments(text, spans).map((s) =>
-    run(s.text, {
-      ...style,
-      bold: style.bold || s.marks.includes('b'),
-      italics: style.italics || s.marks.includes('i'),
-      superScript: s.marks.includes('sup'),
-      subScript: s.marks.includes('sub'),
-    }),
-  );
+  return printedRuns(text, spans).map((r) => run(r.text, marked(r.marks, style)));
 }
 function wordBlock(b: Block): (Paragraph | Table)[] {
   const left = b.depth * 270;
@@ -39,7 +42,9 @@ function wordBlock(b: Block): (Paragraph | Table)[] {
       return [
         new Paragraph({
           children: [
-            run([...(b.prefixTags ?? []), b.marker].join(' ') + ' ', style),
+            ...(b.prefixTags?.length ? [run(b.prefixTags.join(' ') + ' ', style)] : []),
+            run(b.marker, marked(b.markerMarks, style)),
+            run(' ', style),
             ...rich(b.text, b.spans, style),
           ],
           indent: { left: Math.max(0, left - 270) },
@@ -56,7 +61,13 @@ function wordBlock(b: Block): (Paragraph | Table)[] {
     case 'paragraph': {
       const children =
         b.variant === 'titled'
-          ? [run(b.marker! + ' '), run(b.title!, { italics: true }), run(b.titleTerminator! + ' ')]
+          ? [
+              run(b.marker!, marked(b.markerMarks)),
+              run(' '),
+              ...(b.titleTerminatorItalic
+                ? [run(b.title! + b.titleTerminator!, { italics: true }), run(' ')]
+                : [run(b.title!, { italics: true }), run(b.titleTerminator! + ' ')]),
+            ]
           : [];
       return [
         new Paragraph({
@@ -91,7 +102,11 @@ function wordBlock(b: Block): (Paragraph | Table)[] {
           indent: { left: start, hanging },
           tabStops: [{ type: 'left', position: start }],
           spacing: { before: 30, after: 105 },
-          children: [run(b.marker), new TextRun({ children: ['\t'] }), ...rich(b.text, b.spans)],
+          children: [
+            run(b.marker, marked(b.markerMarks)),
+            new TextRun({ children: ['\t'] }),
+            ...rich(b.text, b.spans),
+          ],
         }),
       ];
     }

@@ -1,0 +1,422 @@
+// What the page prints is what the documents print. Each check reads an invented fixture page
+// through the real driver and site module, writes the verified PDF and Word documents, and reads
+// both back: the PDF with pdf.js (fonts, sizes and positions), the Word file as its XML.
+// Run after compiling: node test/run-electron.cjs test/fidelity.electron.cjs
+const { app, session } = require('electron');
+const assert = require('node:assert/strict');
+const path = require('node:path');
+const fs = require('node:fs');
+const os = require('node:os');
+const JSZip = require('jszip');
+const { DOMParser } = require('@xmldom/xmldom');
+const { ElectronViewDriver, pacedDriver } = require('../dist/browser/driver.js');
+const { Pacing } = require('../dist/browser/pacing.js');
+const { getSiteAdapter } = require('../dist/sites/registry.js');
+const { writeVerifiedArtifacts } = require('../dist/document');
+const site = require('./fixtures/site.cjs');
+
+const work = fs.mkdtempSync(path.join(os.tmpdir(), 'codepull-fidelity-'));
+app.setPath('userData', path.join(work, 'profile'));
+app.disableHardwareAcceleration();
+app.on('window-all-closed', () => {});
+
+const adapter = getSiteAdapter('upcodes');
+const M = { jurisdiction: 'nevada', codeId: 'example-mechanical-code-2024', edition: '2024' };
+const checks = [];
+/** A named check. The name says what it proves. */
+const check = (name, fn) => checks.push({ name, fn });
+
+// ───────── Reading the documents back ─────────
+
+let pdfjs;
+/** Every text item of a PDF with its font, size and position (y from the top of the page). */
+async function readPdf(file) {
+  pdfjs ??= await import('pdfjs-dist/legacy/build/pdf.mjs');
+  const task = pdfjs.getDocument({
+    data: new Uint8Array(fs.readFileSync(file)),
+    verbosity: 0,
+    fontExtraProperties: true,
+  });
+  const doc = await task.promise;
+  const pages = [];
+  try {
+    for (let n = 1; n <= doc.numPages; n++) {
+      const page = await doc.getPage(n);
+      const viewport = page.getViewport({ scale: 1 });
+      const ops = await page.getOperatorList();
+      const content = await page.getTextContent();
+      const items = content.items
+        .filter((item) => 'str' in item && item.str)
+        .map((item) => {
+          let font = '';
+          try {
+            font = page.commonObjs.get(item.fontName).name ?? '';
+          } catch {
+            // A font pdf.js could not describe.
+          }
+          return {
+            s: item.str,
+            x: item.transform[4],
+            y: viewport.height - item.transform[5],
+            size: Math.hypot(item.transform[0], item.transform[1]),
+            font,
+            italic: /Italic|Oblique/.test(font),
+            bold: /Bold/.test(font),
+          };
+        });
+      const images = ops.fnArray.filter(
+        (fn) => fn === pdfjs.OPS.paintImageXObject || fn === pdfjs.OPS.paintInlineImageXObject,
+      ).length;
+      pages.push({ width: viewport.width, height: viewport.height, items, images });
+    }
+  } finally {
+    await task.destroy();
+  }
+  return pages;
+}
+/** The page's body text items, without the page number in the bottom margin. */
+const body = (page) => page.items.filter((i) => i.y < page.height - 61 && i.s.trim());
+const allText = (pages) => pages.flatMap((p) => p.items.map((i) => i.s)).join('');
+/**
+ * Runs of consecutive items that satisfy `test`, joined into their text. A run that wraps onto
+ * the next line is joined with a space, as it reads.
+ */
+function runsWhere(items, test) {
+  const runs = [];
+  let open = false,
+    previous;
+  for (const item of items) {
+    if (test(item)) {
+      const wrapped = previous && Math.abs(item.y - previous.y) > previous.size * 0.8;
+      if (open) runs[runs.length - 1] += (wrapped && !/\s$/.test(previous.s) ? ' ' : '') + item.s;
+      else runs.push(item.s);
+      open = true;
+    } else if (item.s.trim()) open = false;
+    previous = item;
+  }
+  return runs.map((r) => r.trim()).filter(Boolean);
+}
+
+const W = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
+/** Word paragraphs as runs with their formatting, in document order. */
+async function readDocx(file) {
+  const zip = await JSZip.loadAsync(fs.readFileSync(file));
+  const xml = await zip.file('word/document.xml').async('string');
+  const doc = new DOMParser().parseFromString(xml, 'application/xml');
+  const on = (props, name) => {
+    const el = props && props.getElementsByTagNameNS(W, name)[0];
+    return !!el && el.getAttributeNS(W, 'val') !== 'false' && el.getAttributeNS(W, 'val') !== '0';
+  };
+  const paragraphs = Array.from(doc.getElementsByTagNameNS(W, 'p')).map((p) =>
+    Array.from(p.getElementsByTagNameNS(W, 'r')).map((r) => {
+      const props = r.getElementsByTagNameNS(W, 'rPr')[0];
+      const align = props?.getElementsByTagNameNS(W, 'vertAlign')[0]?.getAttributeNS(W, 'val');
+      return {
+        text: Array.from(r.getElementsByTagNameNS(W, 't'))
+          .map((t) => t.textContent)
+          .join(''),
+        i: on(props, 'i'),
+        b: on(props, 'b'),
+        sup: align === 'superscript',
+        sub: align === 'subscript',
+      };
+    }),
+  );
+  return { zip, xml, paragraphs, runs: paragraphs.flat() };
+}
+
+// ───────── Pulling a fixture section ─────────
+
+let ctx;
+async function pull(chapter, section, extra = {}) {
+  const chapterUrl = site.origin + chapter;
+  const opened = await adapter.openSection(
+    ctx,
+    { url: chapterUrl + '#' + section, chapterUrl, confidence: 'exact_pattern' },
+    { reuseLoadedChapter: true },
+  );
+  const target = {
+    ...M,
+    section,
+    scope: { kind: 'section' },
+    textBasis: 'jurisdiction_adopted',
+    ...extra,
+  };
+  const capture = await adapter.extractSection(ctx, opened, target);
+  const result = await writeVerifiedArtifacts({
+    ...capture,
+    identity: target,
+    accountLabel: 'Fixture account',
+    appVersion: 'test',
+    outputDir: path.join(work, 'out', section.replace(/\W+/g, '_') + '-' + Date.now()),
+  });
+  return {
+    capture,
+    tree: capture.tree,
+    result,
+    pdf: await readPdf(result.pdfPath),
+    docx: await readDocx(result.docxPath),
+  };
+}
+const textOf = (block) => block.text ?? '';
+const spanTexts = (block, mark) =>
+  block.spans.filter((s) => s.marks.includes(mark)).map((s) => block.text.slice(s.start, s.end));
+const blockWith = (tree, words) =>
+  tree.blocks.find((b) => 'text' in b && textOf(b).includes(words)) ??
+  assert.fail('No block contains “' + words + '”.');
+
+// ───────── 1. The formatting checklist ─────────
+
+check(
+  'formatting: a defined term stays one italic run over the whole phrase and its plural',
+  async () => {
+    const { tree, pdf, docx } = await pull(site.mech2, '201.1');
+    const p = blockWith(tree, 'public way');
+    assert.deepEqual(spanTexts(p, 'i'), ['public way', 'public ways', 'sample landing']);
+    // The definition link is its own run and does not split the italic phrase.
+    assert.deepEqual(spanTexts(p, 'xref_section'), ['public way']);
+    assert.deepEqual(
+      runsWhere(body(pdf[0]), (i) => i.italic),
+      ['public way', 'public ways', 'sample landing'],
+    );
+    assert.deepEqual(
+      docx.runs.filter((r) => r.i).map((r) => r.text),
+      ['public way', 'public ways', 'sample landing'],
+      'one italic Word run per phrase',
+    );
+  },
+);
+
+check(
+  'formatting: a mixed fraction keeps its superscript and subscript; a printed ½ stays ½',
+  async () => {
+    const { tree, pdf, docx } = await pull(site.mech2, '201.2');
+    const p = blockWith(tree, 'sample units');
+    assert.match(p.text, /gap of 11\/2 sample units, or ½ unit/, 'the characters stay as printed');
+    assert.match(p.text, /and 33\/4 units/);
+    assert.deepEqual(spanTexts(p, 'sup'), ['1', '3']);
+    assert.deepEqual(spanTexts(p, 'sub'), ['2', '4']);
+    const items = body(pdf[0]);
+    const baseline = items.find((i) => i.s.includes('Keep a gap'));
+    for (const [digit, kind] of [
+      ['1', 'sup'],
+      ['3', 'sup'],
+      ['2', 'sub'],
+      ['4', 'sub'],
+    ]) {
+      const item = items.find(
+        (i) => i.s === digit && Math.abs(i.y - baseline.y) > 1 && Math.abs(i.y - baseline.y) < 8,
+      );
+      assert.ok(item, 'the ' + kind + ' ' + digit + ' is set off the baseline in the PDF');
+      assert.ok(item.size < baseline.size, 'and smaller');
+      assert.equal(kind === 'sup' ? item.y < baseline.y : item.y > baseline.y, true, kind + ' ' + digit);
+    }
+    assert.ok(allText(pdf).includes('½'));
+    const runs = docx.runs;
+    assert.deepEqual(
+      runs
+        .filter((r) => r.sup && /^\d$/.test(r.text))
+        .map((r) => r.text)
+        .slice(0, 2),
+      ['1', '3'],
+    );
+    assert.deepEqual(
+      runs.filter((r) => r.sub).map((r) => r.text),
+      ['2', '4'],
+    );
+    assert.ok(runs.some((r) => r.text.includes('½')));
+  },
+);
+
+check(
+  'formatting: m², m³, ft³ and cm² keep their superscripts, as markup or as characters, in text and tables',
+  async () => {
+    const { tree, pdf, docx } = await pull(site.mech2, '201.2');
+    const p = blockWith(tree, 'Rooms of');
+    assert.equal(p.text, 'Rooms of 2 m2 and 4 m³ hold ducts of 6 ft3 and grilles of 8 cm².');
+    assert.deepEqual(spanTexts(p, 'sup'), ['2', '3']);
+    const table = tree.blocks.find((b) => b.type === 'table');
+    const cell = (row, col) => row[col];
+    const head = cell(table.header[0], 1);
+    assert.equal(head.text, 'Area (m2)');
+    assert.deepEqual(
+      head.spans.filter((s) => s.marks.includes('sup')).map((s) => head.text.slice(s.start, s.end)),
+      ['2'],
+      'a superscript inside a header cell is kept',
+    );
+    const ft = cell(table.rows[1], 1);
+    assert.equal(ft.text, '9 ft3');
+    assert.deepEqual(
+      ft.spans.filter((s) => s.marks.includes('sup')).map((s) => ft.text.slice(s.start, s.end)),
+      ['3'],
+    );
+    assert.equal(cell(table.rows[0], 1).text, '12 m²');
+    const text = allText(pdf);
+    for (const unit of ['m³', 'cm²', '12 m²'])
+      assert.ok(text.includes(unit), unit + ' prints as printed');
+    const items = body(pdf[0]);
+    const rooms = items.find((i) => i.s.includes('Rooms of'));
+    const raised = items.filter((i) => /^[23]$/.test(i.s) && rooms.y - i.y > 1 && rooms.y - i.y < 8);
+    assert.equal(raised.length, 2, 'both marked-up exponents are raised in the PDF');
+    const supText = docx.runs.filter((r) => r.sup).map((r) => r.text);
+    assert.ok(supText.filter((t) => t === '2').length >= 2, 'm2 in text and in the header cell');
+    assert.ok(supText.filter((t) => t === '3').length >= 2, 'ft3 in text and in the table');
+    assert.ok(docx.runs.some((r) => r.text.includes('m³')));
+  },
+);
+
+check(
+  'formatting: ® and ™ print as the page shows them, small and raised, upright inside italics',
+  async () => {
+    const { tree, pdf, docx } = await pull(site.mech2, '201.3');
+    const p = blockWith(tree, 'Sample Standard');
+    assert.deepEqual(spanTexts(p, 'sup'), ['®', '™', '®']);
+    const amended = p.spans.find((s) => s.marks.includes('sup') && s.start > p.text.indexOf('Amended'));
+    assert.ok(!amended.marks.includes('i'), 'the page sets the amended ® upright');
+    const items = body(pdf[0]);
+    const marks = items.filter((i) => i.s === '®' || i.s === '™');
+    assert.equal(marks.length, 3);
+    for (const m of marks) {
+      // The word the mark follows, set on the line's baseline.
+      const before = items[items.indexOf(m) - 1];
+      assert.ok(m.size < before.size, m.s + ' is smaller than the text');
+      assert.ok(m.y < before.y - 1, m.s + ' is raised above the baseline');
+    }
+    assert.equal(marks[2].italic, false, 'the amended ® is upright in the PDF');
+    assert.equal(
+      runsWhere(items, (i) => i.italic).some((r) => r.includes('Amended devices bear the Sample Mark')),
+      true,
+    );
+    const wordMarks = docx.runs.filter((r) => /[®™]/.test(r.text));
+    assert.deepEqual(
+      wordMarks.map((r) => [r.text, r.sup, r.i]),
+      [
+        ['®', true, false],
+        ['™', true, false],
+        ['®', true, false],
+      ],
+    );
+  },
+);
+
+check(
+  'formatting: italic amendments, agency tags, italic titles and amended markers print as on the page',
+  async () => {
+    const { tree, pdf, docx } = await pull(site.mech2, '201.4');
+    const p = blockWith(tree, 'Amended sample text');
+    // Both agency tags are recorded; only the italic run is amendment text.
+    assert.deepEqual(spanTexts(p, 'amend_tag'), ['[SFM]', '[BSC]']);
+    assert.deepEqual(spanTexts(p, 'i'), ['[SFM] Amended sample text is printed in italics.']);
+    assert.deepEqual(spanTexts(p, 'amend'), ['[SFM] Amended sample text is printed in italics.']);
+    const heading = tree.blocks.find((b) => b.type === 'heading' && b.marker === '(A)');
+    assert.deepEqual(heading.markerMarks, ['i', 'b'], 'the amended heading marker is italic');
+    const titled = tree.blocks.filter((b) => b.type === 'paragraph' && b.variant === 'titled');
+    assert.deepEqual(
+      titled.map((b) => [b.marker, b.title, b.titleTerminator, !!b.titleTerminatorItalic]),
+      [
+        ['(a)', 'General', '.', true],
+        ['(b)', 'Feeder Samples', '.', false],
+      ],
+    );
+    const items = tree.blocks.filter((b) => b.type === 'list_item');
+    assert.deepEqual(
+      items.map((b) => [b.marker, b.markerMarks]),
+      [
+        ['(1)', ['i']],
+        ['(2)', ['i']],
+        ['3.', ['i']],
+      ],
+      'CSS-counter markers and a printed number keep the italics of the amended items',
+    );
+    const all = pdf.flatMap(body);
+    const pdfItalic = runsWhere(all, (i) => i.italic);
+    assert.ok(pdfItalic.includes('[SFM] Amended sample text is printed in italics.'));
+    assert.ok(!pdfItalic.some((r) => r.includes('[BSC]')), 'the tag after it is upright');
+    assert.ok(all.find((i) => i.s.startsWith('(A)'))?.italic, '(A) prints italic');
+    assert.ok(pdfItalic.includes('General.'), 'the period sits inside the italic title');
+    assert.ok(pdfItalic.includes('Feeder Samples'));
+    assert.ok(!pdfItalic.some((r) => r.startsWith('Feeder Samples.')));
+    for (const marker of ['(1)', '(2)', '3.'])
+      assert.ok(all.find((i) => i.s.trim() === marker)?.italic, marker + ' prints italic');
+    const word = docx.runs;
+    assert.ok(word.find((r) => r.text === '(A)').i);
+    assert.ok(word.find((r) => r.text === 'General.').i);
+    assert.ok(word.find((r) => r.text === 'Feeder Samples').i);
+    assert.ok(!word.find((r) => r.text.startsWith('. ')).i);
+    for (const marker of ['(1)', '(2)', '3.']) assert.ok(word.find((r) => r.text === marker).i, marker);
+  },
+);
+
+check('formatting: nested list markers drawn by CSS counters print exactly as rendered', async () => {
+  const { tree, pdf, docx } = await pull(site.mech2, '201.5');
+  const items = tree.blocks.filter((b) => b.type === 'list_item');
+  assert.deepEqual(
+    items.map((b) => [b.marker, b.text, b.level]),
+    [
+      ['(1)', 'First sample condition', 1],
+      ['a.', 'Lettered sample one', 2],
+      ['b.', 'Lettered sample two', 2],
+      ['(i)', 'Deep sample one', 3],
+      ['(ii)', 'Deep sample two', 3],
+      ['(2)', 'Second sample condition', 1],
+    ],
+  );
+  const all = pdf.flatMap(body);
+  const x = (marker) => all.find((i) => i.s.trim() === marker)?.x ?? assert.fail(marker + ' in PDF');
+  assert.ok(x('(1)') < x('a.') && x('a.') < x('(i)'), 'each level is set further in');
+  assert.equal(Math.round(x('(1)')), Math.round(x('(2)')));
+  const markers = docx.paragraphs
+    .filter((p) => p.some((r) => r.text.includes('sample')))
+    .map((p) => p[0].text);
+  for (const m of ['(1)', 'a.', 'b.', '(i)', '(ii)', '(2)']) assert.ok(markers.includes(m), m);
+});
+
+// ───────── Running the checks ─────────
+
+app
+  .whenReady()
+  .then(async () => {
+    const driver = new ElectronViewDriver(() => adapter);
+    const kv = new Map();
+    const pacing = new Pacing(
+      { get: (k, f) => (kv.has(k) ? kv.get(k) : f), set: (k, v) => void kv.set(k, v) },
+      () => ({
+        minDelaySec: 6,
+        jitterSec: 0,
+        maxPerHour: 120,
+        maxPerDay: 600,
+        intraChapterDelayMs: 500,
+        activeWorkers: 2,
+      }),
+      { now: () => Date.now(), random: () => 0, sleep: async () => {} },
+    );
+    const fixtureSite = site.createSite();
+    session
+      .fromPartition('persist:acct-fidelity')
+      .protocol.handle('https', (request) => fixtureSite.handle(request));
+    ctx = { driver: pacedDriver(driver, pacing, () => 'Fixture'), accountId: 'fidelity', log: () => {} };
+    let failed = 0;
+    for (const { name, fn } of checks) {
+      try {
+        await fn();
+        console.log('ok  ' + name);
+      } catch (error) {
+        failed++;
+        console.error('FAILED  ' + name + '\n' + (error && error.stack ? error.stack : error));
+      }
+    }
+    assert.ok(
+      !fixtureSite.state.requests.some((p) => /pricing|sign-up|checkout/.test(p)),
+      'no purchase page was requested',
+    );
+    await driver.closeAll();
+    if (failed) throw new Error(failed + ' of ' + checks.length + ' fidelity checks failed.');
+    console.log('Passed ' + checks.length + ' fidelity checks.');
+  })
+  .then(
+    () => app.exit(0),
+    (error) => {
+      console.error(error && error.stack ? error.stack : error);
+      app.exit(1);
+    },
+  );

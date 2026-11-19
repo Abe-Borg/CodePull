@@ -20,6 +20,8 @@ export interface VisibleLine {
   indent: boolean;
   listLevel: number;
   cssMarker?: string;
+  /** How a marker drawn by CSS is printed: italic or bold, as the page draws it. */
+  markerMarks?: Span['marks'];
   renderedMarkerPath?: string;
   markerMissing?: boolean;
 }
@@ -122,6 +124,7 @@ export function domKit() {
     indent: boolean;
     listLevel: number;
     cssMarker?: string;
+    markerMarks?: Mark[];
     renderedMarkerPath?: string;
     markerMissing: boolean;
     /** Capture assumptions made for this block alone. */
@@ -246,6 +249,64 @@ export function domKit() {
       return s.replace(/(^|[\s([{"'“‘-])(\p{Ll})/gu, (_, a, b) => a + b.toUpperCase());
     return s;
   }
+  /**
+   * Raised or lowered text: a `sup` or `sub` element, or computed `vertical-align: super | sub`
+   * on the text's own inline boxes, up to the block that owns it.
+   */
+  function shifted(el: Element, stop: Element): Mark | undefined {
+    for (
+      let a: Element | null = el, depth = 0;
+      a && a !== stop && depth < 16;
+      a = a.parentElement, depth++
+    ) {
+      if (a.localName === 'sup') return 'sup';
+      if (a.localName === 'sub') return 'sub';
+      const v = cs(a).verticalAlign;
+      if (v === 'super') return 'sup';
+      if (v === 'sub') return 'sub';
+    }
+    if (el.closest('sup')) return 'sup';
+    if (el.closest('sub')) return 'sub';
+    return undefined;
+  }
+  /** The formatting marks of text set in this element, as computed style prints it. */
+  function formatting(el: Element, stop: Element): Mark[] {
+    const style = cs(el);
+    const marks: Mark[] = [];
+    if (/italic|oblique/.test(style.fontStyle)) marks.push('i');
+    if (parseInt(style.fontWeight, 10) >= 600 || style.fontWeight === 'bold') marks.push('b');
+    const shift = shifted(el, stop);
+    if (shift) marks.push(shift);
+    return marks;
+  }
+  /** How a list marker drawn by a pseudo-element is printed. */
+  function pseudoMarks(li: Element, pseudo: string): Mark[] | undefined {
+    const style = getComputedStyle(li, pseudo);
+    const marks: Mark[] = [];
+    if (/italic|oblique/.test(style.fontStyle)) marks.push('i');
+    if (parseInt(style.fontWeight, 10) >= 600 || style.fontWeight === 'bold') marks.push('b');
+    return marks.length ? marks : undefined;
+  }
+  /**
+   * Add a run of text with formatting marks to a span list. One mark set stays one span: across
+   * element boundaries, and, for italic and bold, across the plain spaces between two styled
+   * words, which print the same either way. Raised and lowered text is never widened.
+   */
+  function addSpan(spans: Span[], text: string, start: number, end: number, marks: Mark[]) {
+    if (!marks.length || end <= start) return;
+    const previous = spans[spans.length - 1];
+    if (previous && !previous.href && previous.marks.join() === marks.join()) {
+      const between = text.slice(previous.end, start);
+      if (
+        previous.end === start ||
+        (/^ +$/.test(between) && marks.every((m) => m === 'i' || m === 'b'))
+      ) {
+        previous.end = end;
+        return;
+      }
+    }
+    spans.push({ start, end, marks });
+  }
   function elementPath(element: Element) {
     const parts: string[] = [];
     for (let el: Element | null = element; el; el = el.parentElement) {
@@ -318,7 +379,10 @@ export function domKit() {
       }
       let text = '',
         full = '';
+      // Formatting and links are separate runs, so a link inside an italic phrase leaves the
+      // phrase one italic run.
       const spans: Span[] = [];
+      const links: Span[] = [];
       let fullBox: Element | null = null,
         keptBox: Element | null = null;
       let chars = 0,
@@ -350,16 +414,17 @@ export function domKit() {
           if (p.bold) lead = text.length;
           else if (solidChars) leadOpen = false;
         }
-        if (p.marks.length) {
-          const previous = spans[spans.length - 1];
-          if (
-            previous &&
-            previous.end === start &&
-            previous.href === p.href &&
-            previous.marks.join() === p.marks.join()
-          )
-            previous.end = text.length;
-          else spans.push({ start, end: text.length, marks: p.marks, href: p.href });
+        addSpan(
+          spans,
+          text,
+          start,
+          text.length,
+          p.marks.filter((m) => m !== 'xref_section'),
+        );
+        if (p.href) {
+          const previous = links[links.length - 1];
+          if (previous && previous.end === start && previous.href === p.href) previous.end = text.length;
+          else links.push({ start, end: text.length, marks: ['xref_section'], href: p.href });
         }
       }
       text = text.replace(/ +$/, '');
@@ -367,13 +432,15 @@ export function domKit() {
       coverage.push(full);
       if (!text || CHROME_LABEL.test(text)) return;
       for (const s of spans) s.end = Math.min(s.end, text.length);
-      const kept = spans.filter((s) => s.end > s.start);
+      for (const s of links) s.end = Math.min(s.end, text.length);
+      const kept = [...spans, ...links].filter((s) => s.end > s.start);
       const listOwner = g.el.closest('li');
       const li = listOwner && !markedItems.has(listOwner) && !hard(listOwner) ? listOwner : null;
       if (li) markedItems.add(li);
       let listLevel = 0;
       for (let el = li?.parentElement; el; el = el.parentElement) if (el.matches('ol,ul')) listLevel++;
       let cssMarker: string | undefined;
+      let markerMarks: Mark[] | undefined;
       let renderedMarkerPath: string | undefined;
       const printed = LIST_PREFIX.test(text);
       if (li) {
@@ -382,6 +449,7 @@ export function domKit() {
           const literal = /^["']([^"'\\]{1,18})["']$/.exec(content)?.[1]?.trim();
           if (literal) {
             cssMarker = literal;
+            markerMarks = pseudoMarks(li, pseudo);
             break;
           }
         }
@@ -393,8 +461,14 @@ export function domKit() {
           if (
             cs(li).listStyleImage === 'none' &&
             ![marker, before].some((pseudo) => /url\(|\s\/\s/i.test(pseudo.content))
-          )
+          ) {
             renderedMarkerPath = elementPath(li);
+            // A counter drawn before the item is the one painted; otherwise the list marker.
+            markerMarks = pseudoMarks(
+              li,
+              /^(?:none|normal)$/.test(before.content) ? '::marker' : '::before',
+            );
+          }
         }
       } else {
         // Generated words outside a list cannot be read back as text. Record them instead of guessing.
@@ -426,6 +500,7 @@ export function domKit() {
         indent: parseFloat(style.textIndent) > 0,
         listLevel: Math.min(listLevel, 3),
         cssMarker,
+        markerMarks,
         renderedMarkerPath,
         markerMissing: Boolean(li && !cssMarker && !printed),
         flags,
@@ -468,6 +543,37 @@ export function domKit() {
       coverage.push(svgText);
     }
 
+    /** A cell's text with its formatting runs: superscripts, subscripts, italic and bold. */
+    function cellText(cell: Element): { text: string; spans: Span[] } {
+      let text = '';
+      const spans: Span[] = [];
+      let box: Element | null = null;
+      const walker = document.createTreeWalker(cell, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT);
+      while (walker.nextNode()) {
+        const node = walker.currentNode;
+        if (node instanceof Element) {
+          if (node.localName === 'br' && text && !text.endsWith(' ')) text += ' ';
+          continue;
+        }
+        const el = node.parentElement;
+        if (!el || el.closest('script,style,template,noscript')) continue;
+        const style = cs(el);
+        if (style.visibility !== 'visible' || !textRendered(node as Text)) continue;
+        let value = transform((node as Text).data, style.textTransform).replace(/\s+/gu, ' ');
+        const b = boxOf(el, cell);
+        if (box && box !== b && text && !text.endsWith(' ')) text += ' ';
+        box = b;
+        if (!text || text.endsWith(' ')) value = value.replace(/^ /, '');
+        if (!value) continue;
+        const start = text.length;
+        text += value;
+        addSpan(spans, text, start, text.length, formatting(el, cell));
+      }
+      text = text.replace(/ +$/, '');
+      for (const s of spans) s.end = Math.min(s.end, text.length);
+      return { text, spans: spans.filter((s) => s.end > s.start) };
+    }
+
     function table(el: HTMLTableElement) {
       flush();
       if (range && !completeText(el, range))
@@ -503,11 +609,18 @@ export function domKit() {
       }
       for (const row of Array.from(el.rows).filter(shown)) {
         const cells = Array.from(row.cells).filter(shown);
-        const values = cells.map((c) => ({
-          text: norm(inner(c)),
-          colspan: c.colSpan || 1,
-          rowspan: c.rowSpan || 1,
-        }));
+        const values = cells.map((c) => {
+          const text = norm(inner(c));
+          const rich = cellText(c);
+          // Styling is kept only when the walk reads the very characters Chromium reports.
+          const spans = rich.text === text && rich.spans.length ? rich.spans : undefined;
+          return {
+            text,
+            colspan: c.colSpan || 1,
+            rowspan: c.rowSpan || 1,
+            ...(spans && { spans }),
+          };
+        });
         (row.parentElement?.tagName === 'THEAD' ? block.header : block.rows).push(values);
         block.raw.push(values.map((c) => c.text).join(' '));
       }
@@ -558,12 +671,8 @@ export function domKit() {
       group.lastOffset = end;
       const ctl = el.closest(INTERACTIVE);
       const excluded = hard(el) || unseen(el) || ICON_FONT.test(style.fontFamily);
-      const marks: Mark[] = [];
-      const bold = parseInt(style.fontWeight, 10) >= 600 || style.fontWeight === 'bold';
-      if (/italic|oblique/.test(style.fontStyle)) marks.push('i');
-      if (bold) marks.push('b');
-      if (el.closest('sup')) marks.push('sup');
-      if (el.closest('sub')) marks.push('sub');
+      const marks = formatting(el, block);
+      const bold = marks.includes('b');
       let href: string | undefined;
       const link = el.closest('a[href]') as HTMLAnchorElement | null;
       if (link) {
@@ -886,6 +995,7 @@ export function domKit() {
             indent: b.indent,
             listLevel: b.listLevel,
             cssMarker: b.cssMarker,
+            markerMarks: b.markerMarks,
             renderedMarkerPath: b.renderedMarkerPath,
             markerMissing: b.markerMissing || undefined,
           }

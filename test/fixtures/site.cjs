@@ -11,6 +11,14 @@ const chapter8 = electrical + '/chapter/8/communications';
 // Reached only by a link on chapter 8: no numbering convention or catalog entry leads here.
 const chapter8b = electrical + '/chapter/8b/communications-continued';
 const chapter9 = fire + '/chapter/9/fire-protection';
+// A third code, for what the documents must reproduce: formatting, figures, tables, site chrome
+// inside a section, a long chapter, a reserved chapter and an appendix. Every word is invented.
+const mechanical = '/viewer/nevada/example-mechanical-code-2024';
+const mech1 = mechanical + '/chapter/1/administration-samples';
+const mech2 = mechanical + '/chapter/2/formatting-samples';
+const mech3 = mechanical + '/chapter/3/reserved';
+const mech4 = mechanical + '/chapter/4/long-samples';
+const mechA = mechanical + '/chapter/appendix-a/sample-appendix';
 
 const page = (title, body, head = '') =>
   `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>${title}</title>${head}</head><body>${body}</body></html>`;
@@ -162,6 +170,47 @@ const chapterNine = page(
   </div><div class="foot">Terms of Service</div>`,
   '<style>.group{text-transform:uppercase}.sub{margin-left:18px}.item{margin-left:24px}</style>',
 );
+const mechanicalRoot = page(
+  'Example Mechanical Code 2024 | UpCodes',
+  `${chrome('Example Mechanical Code 2024')}<main><h1>Example Mechanical Code 2024</h1><nav><ol>
+   <li><a href="${mech1}">Chapter 1 Administration Samples</a></li>
+   <li><a href="${mech2}">Chapter 2 Formatting Samples</a></li>
+   <li><a href="${mech3}">Chapter 3 [Reserved]</a></li>
+   <li><a href="${mech4}">Chapter 4 Long Samples</a></li>
+   <li><a href="${mechA}">Appendix A Sample Appendix</a></li></ol></nav></main>${footer}`,
+);
+const mechanicalPage = (title, body, style = '') =>
+  page(
+    title + ' | Example Mechanical Code 2024 | UpCodes',
+    `${chrome('Example Mechanical Code 2024')}
+    <div class="adoption"><span>Adopts With Amendments</span> <span>Sample Model Code, 2024</span></div>
+    <main>${body}</main>${footer}`,
+    listStyles + '<style>' + style + '</style>',
+  );
+const mechanicalOne = mechanicalPage(
+  'Chapter 1 Administration Samples',
+  `<h1>Chapter 1 Administration Samples</h1>
+   <h2 id="101.1">101.1 Sample Title</h2><p>These placeholder rules are the sample mechanical code.</p>
+   <h2 id="101.2">101.2 Sample Scope</h2><p>This sample code covers placeholder equipment.</p>`,
+);
+// The formatting checklist: defined terms, mixed fractions, units, marks, italic amendments and
+// titles, and nested list markers drawn by CSS counters.
+const formattingStyles = `
+  .up{vertical-align:super;font-size:smaller}.down{vertical-align:sub;font-size:smaller}
+  .upright{font-style:normal}
+  .content-root .roman>li:before{content:"(" counter(list,lower-roman) ")"}`;
+const mechanicalTwo = mechanicalPage(
+  'Chapter 2 Formatting Samples',
+  `<h1>Chapter 2 Formatting Samples</h1>${formattingSections}
+   <h2 id="201.99">201.99 Sample Closing</h2><p>This placeholder section closes the samples.</p>`,
+  formattingStyles,
+);
+const mechanicalThree = mechanicalPage('Chapter 3 Reserved', `<h1>Chapter 3 [Reserved]</h1>`);
+const mechanicalAppendix = mechanicalPage(
+  'Appendix A Sample Appendix',
+  `<h1>Appendix A Sample Appendix</h1>
+   <h2 id="A101.1">A101.1 Sample Appendix Scope</h2><p>This placeholder appendix is informative.</p>`,
+);
 const signInForm = (note = '') =>
   page(
     'Sign in | UpCodes',
@@ -223,6 +272,11 @@ function createSite() {
     [chapter8]: chapterEight,
     [chapter8b]: chapterEightPartTwo,
     [chapter9]: chapterNine,
+    [mechanical]: mechanicalRoot,
+    [mech1]: mechanicalOne,
+    [mech2]: mechanicalTwo,
+    [mech3]: mechanicalThree,
+    [mechA]: mechanicalAppendix,
     '/login': signIn,
   };
   const redirect = (to) => new Response(null, { status: 302, headers: { Location: origin + to } });
@@ -275,5 +329,11 @@ module.exports = {
   chapter8,
   chapter8b,
   chapter9,
+  mechanical,
+  mech1,
+  mech2,
+  mech3,
+  mech4,
+  mechA,
   createSite,
 };

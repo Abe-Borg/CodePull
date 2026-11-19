@@ -3,7 +3,7 @@ import type { CaptureTarget, CatalogView, ResolvedUrl, TocChapter, ViewerIdentit
 
 export const ORIGIN = 'https://up.codes';
 export const HOME = ORIGIN + '/';
-export const ADAPTER_VERSION = 'upcodes@2.0.0';
+export const ADAPTER_VERSION = 'upcodes@2.1.0';
 export const allowedHosts = ['up.codes', 'www.up.codes'] as const;
 /**
  * Identity providers a user may be sent to while signing in by hand. Permitted only while the

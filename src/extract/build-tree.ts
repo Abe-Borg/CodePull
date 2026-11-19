@@ -3,6 +3,7 @@ import {
   sectionMarker,
   validateTree,
   type Block,
+  type Mark,
   type Scope,
   type Span,
 } from '../document/tree';
@@ -39,6 +40,20 @@ function markSource(text: string, spans: Span[]) {
     result.push({ start: m.index, end: m.index + m[0].length, marks: ['xref_extract'] });
   return result;
 }
+const FORMAT: readonly Mark[] = ['i', 'b', 'sup', 'sub'];
+/** The formatting marks set over all of [start, end), e.g. an italic marker in amended text. */
+function marksOver(spans: Span[], start: number, end: number): Mark[] | undefined {
+  if (end <= start) return;
+  const marks = [
+    ...new Set(
+      spans
+        .filter((s) => s.start <= start && s.end >= end)
+        .flatMap((s) => s.marks)
+        .filter((m) => FORMAT.includes(m)),
+    ),
+  ];
+  return marks.length ? marks : undefined;
+}
 /** The spans that fall inside [from, to), re-based to `from`. */
 function slice(spans: Span[], from: number, to = Infinity) {
   return spans
@@ -73,10 +88,14 @@ function titled(text: string, spans: Span[]) {
   if (!title.trim() || /[.:;]/.test(title) || !body) return;
   if (normalizeForCompare([lead[1], title + terminator, body].join(' ')) !== normalizeForCompare(text))
     return;
+  const markerMarks = marksOver(spans, 0, lead[1]!.length);
   return {
     marker: lead[1]!,
+    ...(markerMarks && { markerMarks }),
     title,
     titleTerminator: terminator,
+    // The page sets the period or colon inside the italic title.
+    ...(inside && { titleTerminatorItalic: true }),
     text: body,
     spans: slice(spans, text.length - body.length),
   };
@@ -301,10 +320,13 @@ export function buildCapture(
       depth = depthFor(marker);
       const headingEnd = runIn ? boldPrefix : text.length;
       const headingText = text.slice(0, headingEnd).trimEnd();
+      const markerAt = match!.groups!.prefix?.length ?? 0;
+      const markerMarks = marksOver(spans, markerAt, markerAt + marker.length);
       blocks.push({
         ...nextBase(),
         type: 'heading',
         marker,
+        ...(markerMarks && { markerMarks }),
         prefixTags: match!.groups!.prefix?.trim().split(/\s+/).filter(Boolean),
         text: headingText.slice(match![0].length),
         spans: slice(spans, match![0].length, headingText.length),
@@ -343,11 +365,14 @@ export function buildCapture(
         : /^[a-z]\.$/.test(itemMarker) && previous?.type === 'list_item'
           ? 2
           : 1;
+      // A marker drawn by CSS is styled as its pseudo-element is; a printed one as its own text.
+      const markerMarks = line.cssMarker ? line.markerMarks : marksOver(spans, 0, prefix![1]!.length);
       blocks.push({
         ...nextBase(),
         type: 'list_item',
         level,
         marker: itemMarker,
+        ...(markerMarks?.length && { markerMarks }),
         text: text.slice(skip),
         spans: slice(spans, skip),
         provenance: {

@@ -8,14 +8,30 @@ export function escapeHtml(s: string): string {
   );
 }
 const tags: Partial<Record<Mark, string>> = { i: 'i', b: 'b', sup: 'sup', sub: 'sub' };
+const order: Mark[] = ['i', 'b', 'sup', 'sub'];
+/** Wrap already escaped HTML in the tags for the formatting marks it carries. */
+function wrap(html: string, marks: readonly Mark[] = []): string {
+  return order
+    .filter((m) => marks.includes(m))
+    .reduce((out, m) => '<' + tags[m] + '>' + out + '</' + tags[m] + '>', html);
+}
+/**
+ * The text as runs of printed formatting. Neighbouring runs that print the same, such as an
+ * italic phrase that is partly a link, are one run.
+ */
+export function printedRuns(text: string, spans: Span[]): { text: string; marks: Mark[] }[] {
+  const runs: { text: string; marks: Mark[] }[] = [];
+  for (const s of segments(text, spans)) {
+    const marks = order.filter((m) => s.marks.includes(m));
+    const last = runs[runs.length - 1];
+    if (last && last.marks.join() === marks.join()) last.text += s.text;
+    else runs.push({ text: s.text, marks });
+  }
+  return runs;
+}
 function styled(text: string, spans: Span[]): string {
-  return segments(text, spans)
-    .map((s) =>
-      s.marks.reduce((out, m) => {
-        const tag = tags[m];
-        return tag ? '<' + tag + '>' + out + '</' + tag + '>' : out;
-      }, escapeHtml(s.text)),
-    )
+  return printedRuns(text, spans)
+    .map((r) => wrap(escapeHtml(r.text), r.marks))
     .join('');
 }
 
@@ -23,11 +39,13 @@ function blockHtml(b: Block): string {
   switch (b.type) {
     case 'heading': {
       const tag = 'h' + Math.min(4, b.depth + 2);
+      const tagsBefore = b.prefixTags?.length ? escapeHtml(b.prefixTags.join(' ')) + ' ' : '';
       return (
         '<' +
         tag +
         '>' +
-        escapeHtml([...(b.prefixTags ?? []), b.marker].join(' ')) +
+        tagsBefore +
+        wrap(escapeHtml(b.marker), b.markerMarks) +
         ' ' +
         styled(b.text, b.spans) +
         '</' +
@@ -38,11 +56,12 @@ function blockHtml(b: Block): string {
     case 'paragraph': {
       const prefix =
         b.variant === 'titled'
-          ? escapeHtml(b.marker!) +
+          ? wrap(escapeHtml(b.marker!), b.markerMarks) +
             ' <i>' +
             escapeHtml(b.title!) +
-            '</i>' +
-            escapeHtml(b.titleTerminator!) +
+            (b.titleTerminatorItalic
+              ? escapeHtml(b.titleTerminator!) + '</i>'
+              : '</i>' + escapeHtml(b.titleTerminator!)) +
             ' '
           : '';
       return (
@@ -67,7 +86,7 @@ function blockHtml(b: Block): string {
         '<div class="ol level-' +
         b.level +
         '"><div>' +
-        escapeHtml(b.marker) +
+        wrap(escapeHtml(b.marker), b.markerMarks) +
         '</div><div>' +
         styled(b.text, b.spans) +
         '</div></div>'
