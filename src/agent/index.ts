@@ -1,73 +1,75 @@
-// Placeholder until the tool loop lands on this branch. Replaced wholesale at integration.
-import type { Model } from '../shared/bridge';
-import type { AgentDeps, Pricing, RunRecord } from './services';
-
-export interface RunSpec {
-  kind: 'request' | 'project_plan' | 'xref_expand' | 'fallback_nav';
-  userText: string;
-  context?: Record<string, unknown>;
-  options: RunRecord['options'];
-  model?: string;
-}
-export interface AgentRuntime {
-  start(spec: RunSpec): { runId: string; done: Promise<RunRecord> };
-  answer(runId: string, answer: string): { done: Promise<RunRecord> };
-  stop(runId: string): void;
-  recover(): void;
-  active(): string[];
-  stopAll(): Promise<void>;
-}
-export interface ModelDefaults {
-  roles: Record<'agent' | 'planner', { models: string[]; effort?: string }>;
-}
-export interface AgentAssets {
-  models: ModelDefaults;
-  pricing: Pricing;
-  siteNotes: string;
-  systemPrompt: string;
-}
-export function createRuntime(
-  _deps: AgentDeps & { clientFactory?: (key: string) => unknown },
-): AgentRuntime {
-  const missing = () => {
-    throw new Error('Claude planning is not available in this build.');
-  };
-  return {
-    start: missing,
-    answer: missing,
-    stop() {},
-    recover() {},
-    active: () => [],
-    stopAll: async () => {},
-  };
-}
-export async function listModels(
-  _key: string,
-  _clientFactory?: (key: string) => unknown,
-): Promise<Model[]> {
-  return [];
-}
-export function pickModel(
-  _role: 'agent' | 'planner',
-  available: Model[],
-  _defaults: ModelDefaults,
-): string {
-  return available[0]?.id ?? '';
-}
-export function loadAgentAssets(_assetsDir: string): AgentAssets {
-  return {
-    models: { roles: { agent: { models: [] }, planner: { models: [] } } },
-    pricing: {},
-    siteNotes: '',
-    systemPrompt: '',
-  };
-}
-export function sanitizeError(err: unknown): string {
-  return (err instanceof Error ? err.message : 'Operation failed.').slice(0, 600);
-}
-export function publicApiError(e: unknown): Error {
-  return Error(sanitizeError(e));
-}
-export function scrub(text: string): string {
-  return text;
-}
+/**
+ * The Claude tool loop. Claude decides what to pull and where; the app's services retrieve, verify
+ * and render. See `services.ts` for the contract this module calls.
+ */
+export * from './services';
+export {
+  type AgentAssets,
+  type ClientFactory,
+  clientFor,
+  defaultAssetsDir,
+  type Effort,
+  listModels,
+  loadAgentAssets,
+  type ModelDefaults,
+  type ModelRole,
+  pickModel,
+  publicApiError,
+  readModelDefaults,
+  readPricing,
+  sanitizeError,
+} from './client';
+export {
+  allowedTools,
+  containsSecret,
+  type RunKind,
+  sanitizeUntrusted,
+  sanitizeUntrustedFields,
+  scanOutbound,
+  scrub,
+  SecretScanError,
+  toolAllowed,
+  type ToolName,
+} from './safety';
+export {
+  addUsage,
+  budgetStop,
+  type BudgetStop,
+  emptyUsage,
+  estimateCost,
+  type Limits,
+  limitsFor,
+  maxToolErrorsInARow,
+  wallClockMs,
+} from './budget';
+export {
+  boundSiteNotes,
+  buildSystemPrompt,
+  describeLimits,
+  firstUserMessage,
+  promptHash,
+} from './prompts';
+export {
+  type AnyTool,
+  apiTools,
+  boundResult,
+  checkCall,
+  executeTool,
+  findTool,
+  type SideEffects,
+  type ToolCtx,
+  type ToolDef,
+  type ToolFailure,
+  type ToolOutcome,
+  type ToolResult,
+  tools,
+  toolsFor,
+} from './tools';
+export {
+  type AgentRuntime,
+  compactTranscript,
+  createRuntime,
+  readTurn,
+  type RunSpec,
+  type RuntimeDeps,
+} from './runtime';

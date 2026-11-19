@@ -34,3 +34,6 @@ anthropic-key.bin*
 *.log
 .DS_Store
 Thumbs.db
+
+# Local agent worktrees.
+/.claude/worktrees/

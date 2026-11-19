@@ -1,0 +1,669 @@
+import Anthropic from '@anthropic-ai/sdk';
+import { randomUUID } from 'node:crypto';
+import type { Model, Settings } from '../shared/bridge';
+import {
+  addUsage,
+  budgetStop,
+  type BudgetStop,
+  describeStop,
+  emptyUsage,
+  type Limits,
+  limitsFor,
+} from './budget';
+import {
+  type AgentAssets,
+  type ClientFactory,
+  clientFor,
+  loadAgentAssets,
+  publicApiError,
+} from './client';
+import { buildSystemPrompt, firstUserMessage, promptHash } from './prompts';
+import { type RunKind, sanitizeUntrusted, scanOutbound, scrub, SecretScanError } from './safety';
+import type { AgentDeps, CallCtx, RunRecord } from './services';
+import {
+  apiTools,
+  checkCall,
+  executeTool,
+  failure,
+  findTool,
+  type ToolCtx,
+  type ToolOutcome,
+  type ToolResult,
+} from './tools';
+
+type Beta = typeof Anthropic.Beta;
+type ApiMessage = Anthropic.Beta.BetaMessageParam;
+type ResponseBlock = Anthropic.Beta.BetaContentBlock;
+type ToolUse = Anthropic.Beta.BetaToolUseBlock;
+type ToolResultBlock = Anthropic.Beta.BetaToolResultBlockParam;
+type StreamParams = Parameters<InstanceType<Beta>['messages']['stream']>[0];
+
+export interface RunSpec {
+  kind: RunKind;
+  userText: string;
+  /** JSON-serializable data placed after the request in the first user message (e.g. previous facts). */
+  context?: Record<string, unknown>;
+  options: RunRecord['options'];
+  /** Default: `settings().model`, or `settings().plannerModel` for a project plan. */
+  model?: string;
+}
+export interface AgentRuntime {
+  start(spec: RunSpec): { runId: string; done: Promise<RunRecord> };
+  /** Resume a run that is waiting for the user, with their answer. */
+  answer(runId: string, answer: string): { done: Promise<RunRecord> };
+  stop(runId: string): void;
+  /** At startup: `running` becomes `failed` ("interrupted"). `awaiting_user` stays resumable. */
+  recover(): void;
+  active(): string[];
+  stopAll(): Promise<void>;
+}
+export type RuntimeDeps = AgentDeps & {
+  clientFactory?: ClientFactory;
+  /** The system prompt template and model preferences. Default: the bundled assets. */
+  assets?: Pick<AgentAssets, 'systemPrompt' | 'modelDefaults'>;
+  /** The models the saved key can call. Without it, model limits and effort support are unknown. */
+  models?: () => Model[];
+};
+
+/**
+ * `RunRecord.messages` holds this header first and the API transcript after it. The header keeps
+ * what a suspended run needs to continue after a restart. It is never sent to the API.
+ */
+interface Header {
+  role: 'codepull.meta';
+  v: 1;
+  /** Budget allowances granted so far. The user grants one more each time they choose to continue. */
+  allowances: number;
+  /** Time spent working, excluding time waiting for the user. */
+  activeMs: number;
+  /** Consecutive failed tool calls. */
+  errorStreak: number;
+  /** The one account this run browses with when the form named none. */
+  pinnedAccountId?: string;
+  /** Set when the API rejected the fallback opt-in, so later calls leave it out. */
+  fallbacksOff?: boolean;
+  /** A turn that asked the user: its other results, in call order, with a gap for the answer. */
+  pending?: { toolUseId: string; results: (ToolResultBlock | null)[] };
+  /** The transcript was reduced after the run ended and can no longer be resumed. */
+  compacted?: boolean;
+}
+interface Live {
+  run: RunRecord;
+  header: Header;
+  api: ApiMessage[];
+  controller: AbortController;
+  /** When the current stretch of work began, for the wall-clock limit. */
+  since: number;
+}
+
+const fallbackBeta = 'server-side-fallback-2026-07-01';
+const keptTurns = 6;
+const maxLogLines = 200;
+const isHeader = (value: unknown): value is Header =>
+  !!value && typeof value === 'object' && (value as Header).role === 'codepull.meta';
+
+function split(run: RunRecord): { header: Header; api: ApiMessage[] } {
+  const [first, ...rest] = run.messages;
+  if (isHeader(first)) return { header: { ...first }, api: rest as ApiMessage[] };
+  return {
+    header: { role: 'codepull.meta', v: 1, allowances: 1, activeMs: 0, errorStreak: 0 },
+    api: run.messages as ApiMessage[],
+  };
+}
+
+function toolResult(id: string, result: ToolResult): ToolResultBlock {
+  return {
+    type: 'tool_result',
+    tool_use_id: id,
+    content: JSON.stringify(result),
+    ...(result.ok ? {} : { is_error: true }),
+  };
+}
+
+/**
+ * What to send back and what to run from one response. When a fallback model took over mid-turn,
+ * reasoning and tool calls from before the last hand-over are left out and never executed, and the
+ * hand-over marker stays where it was.
+ */
+export function readTurn(content: readonly ResponseBlock[]) {
+  let boundary = -1;
+  content.forEach((block, index) => {
+    if (block.type === 'fallback') boundary = index;
+  });
+  const echo = content.filter(
+    (block, index) => index >= boundary || block.type === 'text' || block.type === 'fallback',
+  );
+  const calls = content.filter(
+    (block, index): block is ToolUse => block.type === 'tool_use' && index > boundary,
+  );
+  const text = content
+    .filter(
+      (block, index): block is Anthropic.Beta.BetaTextBlock => block.type === 'text' && index > boundary,
+    )
+    .map((block) => block.text)
+    .join('\n')
+    .trim();
+  return { echo, calls, text };
+}
+
+const isReasoning = (block: { type: string }) =>
+  block.type === 'thinking' || block.type === 'redacted_thinking';
+
+/** Reasoning blocks are sealed to the prompt and tools they were produced under. */
+function stripReasoning(api: ApiMessage[]): ApiMessage[] {
+  return api.map((message) => {
+    if (message.role !== 'assistant' || typeof message.content === 'string') return message;
+    const content = message.content.filter((block) => !isReasoning(block));
+    return { ...message, content: content.length ? content : [{ type: 'text', text: '…' }] };
+  });
+}
+
+/**
+ * The stored form of a finished run: reasoning removed, and tool results older than the last six
+ * turns reduced to one line each. Only a finished transcript is reduced. A live one is append-only.
+ */
+export function compactTranscript(api: readonly ApiMessage[]): ApiMessage[] {
+  const names = new Map<string, string>();
+  for (const message of api)
+    if (message.role === 'assistant' && typeof message.content !== 'string')
+      for (const block of message.content)
+        if (block.type === 'tool_use') names.set(block.id, block.name);
+  const digest = (block: ToolResultBlock): ToolResultBlock => {
+    let outcome = 'done';
+    try {
+      const parsed = JSON.parse(typeof block.content === 'string' ? block.content : '{}') as {
+        ok?: boolean;
+        error?: { code?: string };
+      };
+      outcome = parsed.ok === false ? 'error ' + (parsed.error?.code ?? 'internal') : 'ok';
+    } catch {
+      // A result that is not JSON is summarized without its content.
+    }
+    return {
+      type: 'tool_result',
+      tool_use_id: block.tool_use_id,
+      content: `[digest] ${names.get(block.tool_use_id) ?? 'tool'}: ${outcome}`,
+      ...(block.is_error ? { is_error: true } : {}),
+    };
+  };
+  const cutoff = api.length - keptTurns;
+  return stripReasoning([...api]).map((message, index) => {
+    if (index >= cutoff || message.role !== 'user' || typeof message.content === 'string')
+      return message;
+    return {
+      ...message,
+      content: message.content.map((block) => (block.type === 'tool_result' ? digest(block) : block)),
+    };
+  });
+}
+
+const refusalMessage =
+  'Claude declined this request. Rephrase it, or enter the code, edition and section exactly to pull it without Claude.';
+const interrupted = 'Interrupted when CodePull closed. Start the request again.';
+
+export function createRuntime(deps: RuntimeDeps): AgentRuntime {
+  const live = new Map<string, { state: Live; done: Promise<RunRecord> }>();
+  let bundled: Pick<AgentAssets, 'systemPrompt' | 'modelDefaults'> | undefined;
+  const assets = () => deps.assets ?? (bundled ??= loadAgentAssets());
+  const now = () => deps.now?.() ?? Date.now();
+  const iso = () => new Date(now()).toISOString();
+  const notify = () => {
+    try {
+      deps.changed();
+    } catch {
+      // A renderer that went away must not stop a run.
+    }
+  };
+
+  function persist(state: Live) {
+    state.run.messages = [state.header, ...state.api];
+    state.run.updatedAt = iso();
+    deps.runs.save(state.run);
+    notify();
+  }
+  /** Add one status line: a single bounded line with credentials removed, newest last. */
+  function note(run: RunRecord, text: string) {
+    const line = scrub(sanitizeUntrusted(text, 240));
+    if (!line) return;
+    run.log.push({ at: iso(), text: line });
+    if (run.log.length > maxLogLines) run.log.splice(0, run.log.length - maxLogLines);
+  }
+  function log(state: Live, text: string) {
+    note(state.run, text);
+    persist(state);
+  }
+  const activeMs = (state: Live) => state.header.activeMs + Math.max(0, now() - state.since);
+
+  /** End the run for good and reduce its stored transcript. */
+  function finish(state: Live, status: 'complete' | 'failed' | 'cancelled', summary: string) {
+    state.header.activeMs = activeMs(state);
+    state.since = now();
+    state.header.pending = undefined;
+    state.header.compacted = true;
+    state.api = compactTranscript(state.api);
+    state.run.status = status;
+    state.run.question = undefined;
+    state.run.summary = scrub(summary).slice(0, 4000);
+    note(state.run, status === 'complete' ? 'Finished.' : summary);
+    persist(state);
+  }
+  /** Stop working and wait for the user. The transcript stays whole so the run can continue. */
+  function suspend(state: Live, question: NonNullable<RunRecord['question']>, line: string) {
+    state.header.activeMs = activeMs(state);
+    state.since = now();
+    state.run.status = 'awaiting_user';
+    state.run.question = question;
+    log(state, line);
+  }
+
+  function collect(run: RunRecord, name: string, result: ToolResult) {
+    if (!result.ok) return;
+    const add = (list: string[], value: unknown) => {
+      for (const id of Array.isArray(value) ? value : [value])
+        if (typeof id === 'string' && id && !list.includes(id)) list.push(id);
+    };
+    if (name === 'save_pull') add(run.result.pullIds, result.pull_id);
+    if (name === 'get_section' && result.from_cache === true) add(run.result.pullIds, result.pull_id);
+    if (name === 'plan_pulls' && typeof result.plan_id === 'string') run.result.planId = result.plan_id;
+    if (name === 'enqueue') {
+      add(run.result.jobIds, result.job_ids);
+      add(run.result.pullIds, result.pull_ids);
+    }
+  }
+
+  /**
+   * Run one turn's tool calls. Read-only tools that sit next to each other run together.
+   * Everything else runs alone, in the order Claude gave. Returns undefined when the turn asked the
+   * user a question and the run is now suspended.
+   */
+  async function runTurn(
+    state: Live,
+    calls: ToolUse[],
+    settings: Settings,
+  ): Promise<ToolResultBlock[] | undefined> {
+    const { run, header } = state;
+    const signal = state.controller.signal;
+    const callCtx: CallCtx = {
+      runId: run.id,
+      kind: run.kind,
+      signal,
+      options: {
+        accountId: run.options.accountId,
+        includeDocx: run.options.includeDocx,
+        forceRefresh: run.options.forceRefresh,
+      },
+      progress: (text) => log(state, text),
+    };
+    const ctx: ToolCtx = {
+      services: deps.services,
+      call: callCtx,
+      settings,
+      account: {
+        current: () => header.pinnedAccountId,
+        set: (accountId) => {
+          header.pinnedAccountId = accountId;
+        },
+      },
+    };
+    const outcomes: (ToolResult | undefined)[] = calls.map(() => undefined);
+    const counted: boolean[] = calls.map(() => true);
+    let asked = -1;
+    let question: { question: string; options?: string[]; allow_free_text: boolean } | undefined;
+    let together: Promise<void>[] = [];
+    const settle = async () => {
+      const batch = together;
+      together = [];
+      await Promise.all(batch);
+    };
+    const execute = async (index: number, call: ToolUse) => {
+      const label = labelFor(run.kind, call);
+      if (label) log(state, label);
+      const outcome: ToolOutcome = await executeTool(run.kind, call.name, call.input, ctx);
+      collect(run, call.name, outcome.result);
+      outcomes[index] = outcome.result;
+    };
+    for (const [index, call] of calls.entries()) {
+      signal.throwIfAborted();
+      const effects = findTool(call.name)?.sideEffects;
+      if (asked >= 0) {
+        counted[index] = false;
+        outcomes[index] = failure(
+          'needs_user',
+          'Not run: the run is waiting for the user. Call it again after the answer if it is still needed.',
+        );
+      } else if (effects === 'asks_user') {
+        await settle();
+        const checked = checkCall(run.kind, call.name, call.input);
+        if (!checked.result.ok) outcomes[index] = checked.result;
+        else {
+          asked = index;
+          counted[index] = false;
+          question = checked.args as typeof question;
+        }
+      } else if (effects === 'none') together.push(execute(index, call));
+      else {
+        await settle();
+        await execute(index, call);
+      }
+    }
+    await settle();
+    signal.throwIfAborted();
+    outcomes.forEach((outcome, index) => {
+      if (!counted[index] || !outcome) return;
+      header.errorStreak = outcome.ok ? 0 : header.errorStreak + 1;
+    });
+    const results = calls.map((call, index) =>
+      index === asked ? null : toolResult(call.id, outcomes[index]!),
+    );
+    if (asked < 0 || !question) return results as ToolResultBlock[];
+    header.pending = { toolUseId: calls[asked]!.id, results };
+    const options = (question.options ?? []).map((option) => sanitizeUntrusted(option, 120));
+    suspend(
+      state,
+      {
+        text: sanitizeUntrusted(question.question, 400),
+        options,
+        // A question without options can only be answered in the user's own words.
+        allowFreeText: question.allow_free_text || !options.length,
+        kind: 'question',
+      },
+      'Waiting for your answer.',
+    );
+    return undefined;
+  }
+
+  function labelFor(kind: RunKind, call: ToolUse): string | undefined {
+    const checked = checkCall(kind, call.name, call.input);
+    if (!checked.result.ok || !checked.def?.progress) return undefined;
+    return checked.def.progress(checked.args as never);
+  }
+
+  /** One model call. Re-issues a turn whose streamed tool input could not be parsed. */
+  async function request(
+    state: Live,
+    client: Anthropic,
+    body: StreamParams,
+    pricing: ReturnType<AgentDeps['pricing']>,
+  ): Promise<Anthropic.Beta.BetaMessage> {
+    const signal = state.controller.signal;
+    for (let attempt = 0; ; attempt++) {
+      const { fallbacks: _fallbacks, betas: _betas, ...plain } = body;
+      const params = state.header.fallbacksOff ? (plain as StreamParams) : body;
+      let stream: ReturnType<typeof client.beta.messages.stream> | undefined;
+      try {
+        stream = client.beta.messages.stream(params, { signal });
+        return await stream.finalMessage();
+      } catch (error) {
+        // An interrupted stream can still carry usage the provider bills.
+        const partial = stream?.currentMessage?.usage;
+        if (partial) state.run.usage = addUsage(state.run.usage, partial, state.run.model, pricing);
+        if (signal.aborted) throw error;
+        if (
+          error instanceof Anthropic.BadRequestError &&
+          params.fallbacks &&
+          !state.header.fallbacksOff
+        ) {
+          // The fallback opt-in is a beta that an organization may not have. Continue without it.
+          state.header.fallbacksOff = true;
+          continue;
+        }
+        // Only an unparseable streamed input or a dropped connection is worth sending again.
+        if (error instanceof Anthropic.APIError) throw error;
+        if (attempt >= 2)
+          throw Error('Claude’s reply could not be read after three attempts. Try again.');
+      }
+    }
+  }
+
+  async function loop(state: Live): Promise<void> {
+    const { run, header } = state;
+    const signal = state.controller.signal;
+    const settings = deps.settings();
+    const limits: Limits = limitsFor(run.kind, settings);
+    const key = await deps.apiKey();
+    if (!key) return finish(state, 'failed', 'Add your Anthropic API key in Settings.');
+    const notes = deps.siteNotes();
+    const system = buildSystemPrompt(assets().systemPrompt, notes, settings);
+    const toolDefinitions = apiTools(run.kind);
+    const hash = promptHash(system, toolDefinitions, notes);
+    if (run.promptHash !== hash) {
+      // The prompt or the tools changed since this conversation began, so its earlier reasoning
+      // no longer verifies. Drop it once and continue under the current prompt.
+      if (state.api.length > 1) state.api = stripReasoning(state.api);
+      run.promptHash = hash;
+    }
+    const model = deps.models?.().find((entry) => entry.id === run.model);
+    const defaults = assets().modelDefaults;
+    const effort = model?.effort
+      ? defaults.roles[run.kind === 'project_plan' ? 'planner' : 'agent'].effort
+      : undefined;
+    const maxTokens = Math.min(
+      model?.maxOutputTokens ?? limits.maxTokensPerCall,
+      limits.maxTokensPerCall,
+    );
+    const fallbacks = defaults.models[run.model]?.fallbacks === true;
+    const secrets = [key, ...deps.secrets()];
+    const pricing = deps.pricing();
+    const client = (deps.clientFactory ?? clientFor)(key);
+
+    for (;;) {
+      signal.throwIfAborted();
+      const stop: BudgetStop | undefined = budgetStop(
+        run.usage,
+        limits,
+        header.allowances,
+        activeMs(state),
+      );
+      if (stop)
+        return suspend(
+          state,
+          {
+            text: `This run reached ${describeStop(stop, limits)}. Continue with another allowance of the same size?`,
+            options: ['Continue', 'Stop'],
+            allowFreeText: false,
+            kind: 'budget',
+          },
+          'Reached a limit. Waiting for your decision.',
+        );
+      const body: StreamParams = {
+        model: run.model,
+        max_tokens: maxTokens,
+        // One marker on the frozen prefix (tools render before it), and automatic caching for
+        // the conversation as it grows.
+        system: [{ type: 'text', text: system, cache_control: { type: 'ephemeral' } }],
+        tools: toolDefinitions,
+        tool_choice: { type: 'auto' },
+        messages: state.api,
+        cache_control: { type: 'ephemeral' },
+        ...(effort ? { output_config: { effort } } : {}),
+        ...(fallbacks ? { fallbacks: 'default' as const, betas: [fallbackBeta] } : {}),
+      };
+      scanOutbound(body, secrets);
+      const message = await request(state, client, body, pricing);
+      run.usage = addUsage(run.usage, message.usage, run.model, pricing);
+      run.usage.iterations += 1;
+      if (message.stop_reason === 'refusal') return finish(state, 'failed', refusalMessage);
+      if (
+        message.stop_reason === 'max_tokens' ||
+        message.stop_reason === 'model_context_window_exceeded'
+      )
+        return finish(
+          state,
+          'failed',
+          'Claude reached its output or context limit before finishing. Split the request and try again.',
+        );
+      const turn = readTurn(message.content);
+      state.api.push({ role: 'assistant', content: turn.echo });
+      if (!turn.calls.length) {
+        if (message.stop_reason === 'pause_turn') {
+          persist(state);
+          continue;
+        }
+        return finish(state, 'complete', turn.text || 'Finished.');
+      }
+      persist(state);
+      const results = await runTurn(state, turn.calls, settings);
+      if (!results) return;
+      state.api.push({ role: 'user', content: results });
+      persist(state);
+      if (header.errorStreak >= limits.maxToolErrorsInARow)
+        return finish(
+          state,
+          'failed',
+          'Stopped after repeated tool errors. Check the request and the account, then try again.',
+        );
+    }
+  }
+
+  /** Never rejects: every outcome is written to the run. */
+  async function drive(state: Live): Promise<RunRecord> {
+    try {
+      await loop(state);
+    } catch (error) {
+      try {
+        if (state.controller.signal.aborted) finish(state, 'cancelled', 'Stopped.');
+        else if (error instanceof SecretScanError) {
+          note(state.run, 'secret_scan_blocked');
+          finish(state, 'failed', error.message);
+        } else finish(state, 'failed', publicApiError(error).message);
+      } catch {
+        // The store itself failed. The run is reported as it stands.
+        state.run.status = 'failed';
+      }
+    } finally {
+      live.delete(state.run.id);
+    }
+    return state.run;
+  }
+  function launch(state: Live): Promise<RunRecord> {
+    const done = drive(state);
+    live.set(state.run.id, { state, done });
+    return done;
+  }
+
+  function start(spec: RunSpec) {
+    const settings = deps.settings();
+    const at = iso();
+    const model =
+      spec.model ||
+      (spec.kind === 'project_plan' ? settings.plannerModel || settings.model : settings.model);
+    const toolDefinitions = apiTools(spec.kind);
+    const notes = deps.siteNotes();
+    const system = buildSystemPrompt(assets().systemPrompt, notes, settings);
+    const run: RunRecord = {
+      id: randomUUID(),
+      kind: spec.kind,
+      status: 'running',
+      request: spec.userText,
+      model,
+      messages: [],
+      log: [],
+      result: { pullIds: [], jobIds: [] },
+      options: { ...spec.options },
+      usage: emptyUsage(),
+      promptHash: promptHash(system, toolDefinitions, notes),
+      createdAt: at,
+      updatedAt: at,
+    };
+    const state: Live = {
+      run,
+      header: { role: 'codepull.meta', v: 1, allowances: 1, activeMs: 0, errorStreak: 0 },
+      api: [{ role: 'user', content: firstUserMessage(spec, now()) }],
+      controller: new AbortController(),
+      since: now(),
+    };
+    run.messages = [state.header, ...state.api];
+    deps.runs.create(run);
+    notify();
+    const known = deps.models?.();
+    const refusal = !spec.userText.trim()
+      ? 'Enter a request or project description.'
+      : !settings.acceptedTerms
+        ? 'Review and accept the data-use notice in Settings to use Claude.'
+        : !model || (known && !known.some((entry) => entry.id === model))
+          ? 'Refresh models in Settings and select an available Claude model.'
+          : undefined;
+    if (refusal) {
+      finish(state, 'failed', refusal);
+      return { runId: run.id, done: Promise.resolve(run) };
+    }
+    return { runId: run.id, done: launch(state) };
+  }
+
+  function answer(runId: string, text: string) {
+    if (live.has(runId)) throw Error('This run is already working.');
+    const run = deps.runs.get(runId);
+    if (!run) throw Error('Run not found.');
+    const question = run.question;
+    if (run.status !== 'awaiting_user' || !question)
+      throw Error('This run is not waiting for an answer.');
+    const { header, api } = split(run);
+    if (header.compacted) throw Error('This run has ended.');
+    const state: Live = { run, header, api, controller: new AbortController(), since: now() };
+    const typed = sanitizeUntrusted(String(text ?? ''), 2000);
+    const option = question.options.find((entry) => entry.toLowerCase() === typed.toLowerCase());
+    const reply = option ?? typed;
+    if (!reply) throw Error('Enter an answer.');
+    if (question.kind === 'budget') {
+      if (reply !== 'Continue') {
+        finish(state, 'cancelled', 'Stopped at the limit.');
+        return { done: Promise.resolve(run) };
+      }
+      header.allowances += 1;
+      note(run, 'Continuing with another allowance.');
+    } else {
+      if (!question.allowFreeText && !option) throw Error('Choose one of the offered answers.');
+      const pending = header.pending;
+      if (!pending) {
+        finish(state, 'failed', 'This question can no longer be answered. Start the request again.');
+        return { done: Promise.resolve(run) };
+      }
+      const answered = toolResult(pending.toolUseId, { ok: true, user_answer: reply });
+      api.push({ role: 'user', content: pending.results.map((result) => result ?? answered) });
+      header.pending = undefined;
+      note(run, 'You answered: ' + sanitizeUntrusted(reply, 160));
+    }
+    run.status = 'running';
+    run.question = undefined;
+    persist(state);
+    return { done: launch(state) };
+  }
+
+  function stop(runId: string) {
+    const working = live.get(runId);
+    if (working) return working.state.controller.abort();
+    const run = deps.runs.get(runId);
+    if (!run || run.status !== 'awaiting_user') return;
+    const { header, api } = split(run);
+    finish(
+      { run, header, api, controller: new AbortController(), since: now() },
+      'cancelled',
+      'Stopped.',
+    );
+  }
+
+  function recover() {
+    for (const run of deps.runs.list(500)) {
+      if (run.status !== 'running' || live.has(run.id)) continue;
+      const { header, api } = split(run);
+      finish(
+        { run, header, api, controller: new AbortController(), since: now() },
+        'failed',
+        interrupted,
+      );
+    }
+  }
+
+  return {
+    start,
+    answer,
+    stop,
+    recover,
+    active: () => [...live.keys()],
+    stopAll: async () => {
+      const working = [...live.values()];
+      for (const { state } of working) state.controller.abort();
+      await Promise.allSettled(working.map(({ done }) => done));
+    },
+  };
+}
