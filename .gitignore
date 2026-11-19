@@ -1,0 +1,36 @@
+node_modules/
+dist/
+release/
+.env*
+!.env.example
+test/fixtures-private/
+*.tsbuildinfo
+
+# Only the two original, synthetic sample files are published.
+/reference/*
+!/reference/field-recording-210.7.tree.json
+!/reference/field-recording-210.7.spec.txt
+
+# Internal planning, signed-in QA and exports from licensed sources.
+/IMPLEMENTATION-PLAN.md
+/docs/qa/
+/docs/acceptance/
+/docs/spike-results/
+/artifacts/
+/exports/
+
+# Local desktop data and credentials.
+/Partitions/
+/Local State
+anthropic-key.bin*
+*.db
+*.db-*
+*.sqlite
+*.sqlite-*
+*.sqlite3
+*.pfx
+*.pem
+*.key
+*.log
+.DS_Store
+Thumbs.db

@@ -1,0 +1,247 @@
+import { canonicalSection as sectionMarker } from '../shared/section';
+export { sectionMarker };
+import { z } from 'zod';
+
+export const TREE_SCHEMA_VERSION = 1 as const;
+const label = z.string().trim().min(1);
+const natural = z.number().int().nonnegative();
+const mark = z.enum([
+  'i',
+  'b',
+  'amend',
+  'amend_tag',
+  'xref_extract',
+  'xref_section',
+  'term',
+  'sup',
+  'sub',
+]);
+const span = z.object({
+  start: natural,
+  end: natural,
+  marks: z.array(mark).min(1),
+  href: z.string().optional(),
+  heuristic: z.boolean().optional(),
+});
+const scope = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('section') }),
+  z.object({ kind: z.literal('chapter') }),
+  z.object({ kind: z.literal('article') }),
+  z.object({ kind: z.literal('subsection'), marker: label }),
+  z.object({ kind: z.literal('custom'), includeBlockIds: z.array(label).min(1), reason: label }),
+]);
+const meta = z.object({
+  headerLine: label,
+  codeTitle: label,
+  jurisdiction: label,
+  codeId: label,
+  edition: label,
+  chapterLabel: label.optional(),
+  articleLabel: label.optional(),
+  targetCanonical: label,
+  scope,
+  sourceUrl: label,
+  pulledAt: z.string().datetime(),
+  adoptionBannerRaw: z.string().optional(),
+  extractorVersion: label,
+  heuristicsUsed: z.array(label),
+});
+const base = {
+  id: label,
+  depth: natural.max(100),
+  domRef: z.object({ index: natural, path: z.string().optional() }).optional(),
+  provenance: z
+    .object({
+      markerSource: z.enum(['dom_text', 'css_counter', 'computed_style', 'reconstructed']).optional(),
+    })
+    .optional(),
+};
+const body = { text: z.string(), spans: z.array(span) };
+const cell = z.object({
+  text: z.string(),
+  colspan: natural.min(1).max(100).optional(),
+  rowspan: natural.min(1).max(100).optional(),
+  spans: z.array(span).optional(),
+});
+const block = z.discriminatedUnion('type', [
+  z.object({
+    ...base,
+    ...body,
+    type: z.literal('heading'),
+    marker: label,
+    prefixTags: z.array(label).optional(),
+  }),
+  z.object({
+    ...base,
+    ...body,
+    type: z.literal('paragraph'),
+    variant: z.enum(['body', 'continuation', 'titled']),
+    marker: label.optional(),
+    title: z.string().optional(),
+    titleTerminator: z.string().optional(),
+  }),
+  z.object({
+    ...base,
+    ...body,
+    type: z.literal('list_item'),
+    level: z.union([z.literal(1), z.literal(2), z.literal(3)]),
+    marker: label,
+  }),
+  z.object({
+    ...base,
+    ...body,
+    type: z.literal('note'),
+    kind: z.enum(['informational_note', 'exception', 'other']),
+  }),
+  z.object({
+    ...base,
+    type: z.literal('table'),
+    caption: z.string().optional(),
+    header: z.array(z.array(cell)),
+    rows: z.array(z.array(cell)),
+    provenance2: z.enum(['code_table', 'adoption_table']).optional(),
+  }),
+  z.object({
+    ...base,
+    type: z.literal('figure'),
+    caption: z.string().optional(),
+    imageArtifactId: label.optional(),
+  }),
+  z.object({
+    ...base,
+    type: z.literal('gap'),
+    reason: z.enum([
+      'skipped_by_request',
+      'not_visible',
+      'figure_not_captured',
+      'table_not_parsed',
+      'extraction_unsupported_node',
+    ]),
+    detail: z.string().optional(),
+  }),
+]);
+export const treeSchema = z.object({
+  schemaVersion: z.literal(TREE_SCHEMA_VERSION),
+  meta,
+  blocks: z.array(block).min(1),
+});
+export type SectionTree = z.infer<typeof treeSchema>;
+export type Block = z.infer<typeof block>;
+export type TreeMeta = z.infer<typeof meta>;
+export type Scope = z.infer<typeof scope>;
+export type Span = z.infer<typeof span>;
+export type Mark = z.infer<typeof mark>;
+export type Cell = z.infer<typeof cell>;
+
+export function normalizeStored(s: string): string {
+  return s
+    .normalize('NFC')
+    .replace(/[\u200B-\u200D\uFEFF\u00AD]/g, '')
+    .replace(/[ \u00A0\u202F\u2000-\u200A\t\r\n]+/g, ' ')
+    .trim();
+}
+
+export function normalizeForCompare(s: string): string {
+  return normalizeStored(s).normalize('NFKC').replace(/\s+/gu, ' ').trim();
+}
+
+export function validateTree(input: unknown): SectionTree {
+  const tree = treeSchema.parse(input);
+  const ids = new Set<string>();
+  let previousDepth: number | undefined;
+  let firstHeading: string | undefined;
+  for (const b of tree.blocks) {
+    if (ids.has(b.id)) throw new Error('Duplicate document block ID: ' + b.id);
+    ids.add(b.id);
+    // A user-selected omission can remove any number of enclosing headings. Retained headings keep their source depth.
+    if (tree.meta.scope.kind === 'custom' && b.type === 'gap' && b.reason === 'skipped_by_request')
+      previousDepth = undefined;
+    if (b.type === 'heading') {
+      if (previousDepth !== undefined && b.depth > previousDepth + 1)
+        throw new Error('Heading depth skips a level at ' + b.id);
+      previousDepth = b.depth;
+      firstHeading ??= sectionMarker(b.marker);
+    }
+    if (
+      b.type === 'paragraph' &&
+      b.variant === 'titled' &&
+      (!b.marker || !b.title || b.titleTerminator === undefined)
+    ) {
+      throw new Error('Incomplete titled paragraph at ' + b.id);
+    }
+    const parts = b.type === 'table' ? [...b.header, ...b.rows].flat() : 'text' in b ? [b] : [];
+    for (const part of parts) {
+      for (const s of part.spans ?? []) {
+        if (s.end <= s.start || s.end > part.text.length)
+          throw new Error('Invalid span offsets at ' + b.id);
+      }
+    }
+    if (
+      b.type === 'figure' &&
+      !tree.blocks.some((other) => other.type === 'gap' && other.reason === 'figure_not_captured')
+    ) {
+      throw new Error('A figure requires a recorded capture gap.');
+    }
+  }
+  const requested = tree.meta.scope;
+  if (!firstHeading) throw new Error('Section has no heading.');
+  if (requested.kind === 'section' || requested.kind === 'subsection') {
+    const target = sectionMarker(tree.meta.targetCanonical);
+    const subMatch =
+      requested.kind === 'subsection' &&
+      firstHeading === sectionMarker(requested.marker) &&
+      target.endsWith(firstHeading);
+    if (firstHeading !== target && !subMatch)
+      throw new Error('First heading does not match the requested section.');
+  }
+  if (
+    requested.kind === 'custom' &&
+    !tree.blocks.some((b) => b.type === 'gap' && b.reason === 'skipped_by_request')
+  ) {
+    throw new Error('Partial scope requires a visible gap.');
+  }
+  return tree;
+}
+
+export function segments(text: string, spans: Span[]): { text: string; marks: Mark[] }[] {
+  const cuts = [...new Set([0, text.length, ...spans.flatMap((s) => [s.start, s.end])])].sort(
+    (a, b) => a - b,
+  );
+  return cuts.slice(1).map((end, index) => {
+    const start = cuts[index]!;
+    return {
+      text: text.slice(start, end),
+      marks: [...new Set(spans.filter((s) => s.start <= start && end <= s.end).flatMap((s) => s.marks))],
+    };
+  });
+}
+
+export function flattenBlock(b: Block): string[] {
+  switch (b.type) {
+    case 'heading':
+      return [[...(b.prefixTags ?? []), b.marker, b.text].join(' ')];
+    case 'paragraph':
+      return b.variant === 'titled'
+        ? [[b.marker, b.title! + b.titleTerminator!, b.text].join(' ')]
+        : [b.text];
+    case 'list_item':
+      return [b.marker + ' ' + b.text];
+    case 'note':
+      return [b.text];
+    case 'table':
+      return [
+        ...(b.caption ? [b.caption] : []),
+        ...[...b.header, ...b.rows].map((row) => row.map((c) => c.text).join(' ')),
+      ];
+    case 'figure':
+      return b.caption ? [b.caption] : [];
+    case 'gap':
+      return [];
+  }
+}
+
+export function exportBlocks(tree: SectionTree, includeAdoptionTable = false): Block[] {
+  return tree.blocks.filter(
+    (b) => includeAdoptionTable || b.type !== 'table' || b.provenance2 !== 'adoption_table',
+  );
+}

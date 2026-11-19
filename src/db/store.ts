@@ -1,0 +1,629 @@
+import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
+import { randomUUID, createHash } from 'node:crypto';
+import { copyFileSync, existsSync, readFileSync, readdirSync } from 'node:fs';
+import path from 'node:path';
+import type {
+  Account,
+  Job,
+  Model,
+  Plan,
+  PlanItem,
+  Pull,
+  PullReview,
+  Settings,
+  Target,
+} from '../shared/bridge';
+import { availablePlanningModels } from '../shared/claude-models';
+import { completedPullDetail } from '../shared/pull-status';
+import { settingsPatch } from '../shared/validation';
+import { knownReferences } from './xrefs';
+import type { SectionTree } from '../document';
+
+export const now = () => new Date().toISOString();
+export const defaults: Settings = {
+  model: '',
+  plannerModel: '',
+  stalenessDays: 0,
+  autoRefreshStale: false,
+  acceptedTerms: false,
+};
+// Older databases may contain settings for limits removed from the planner.
+const savedPreferences = settingsPatch.strip();
+type Row = Record<string, unknown>;
+const str = (r: Row, k: string) => String(r[k] ?? '');
+const obj = <T>(r: Row, k: string, defaultValue: T): T =>
+  r[k] == null ? defaultValue : (JSON.parse(String(r[k])) as T);
+export const scopeOf = (t: Target) =>
+  t.scope === 'custom'
+    ? { kind: 'custom', ...t.selection }
+    : t.scope === 'subsection'
+      ? { kind: t.scope, marker: t.section.slice(t.section.indexOf('(')) }
+      : { kind: t.scope };
+export const scopeHash = (t: Target) =>
+  t.scope === 'section'
+    ? 'FULL'
+    : createHash('sha256')
+        .update(JSON.stringify(scopeOf(t)))
+        .digest('hex');
+export function exactKey(t: Target, site = 'upcodes') {
+  return [site, t.jurisdiction, t.codeId, t.edition, t.section, t.scope, scopeHash(t)].join('|');
+}
+function readTarget(r: Row): Target {
+  return {
+    selection: r.custom_scope_json ? obj(r, 'custom_scope_json', undefined) : undefined,
+    jurisdiction: str(r, 'jurisdiction'),
+    codeId: str(r, 'code_id'),
+    edition: str(r, 'edition'),
+    section: str(r, 'target_canonical'),
+    scope: str(r, 'scope_kind') as Target['scope'],
+    textBasis:
+      r.text_basis === 'model_via_unamended_page' ? 'model_via_unamended_page' : 'jurisdiction_adopted',
+  };
+}
+export interface Artifact {
+  kind: string;
+  relative: string;
+  sha: string;
+  bytes: number;
+}
+export interface StoredResult {
+  id: string;
+  target: Target;
+  tree: SectionTree;
+  rawLines: string[];
+  report: { status: string; warnings: unknown[] };
+  accountId: string | null;
+  accountLabel: string;
+  isSample: boolean;
+  derivedFrom?: string;
+  adapterVersion?: string;
+  artifacts: Artifact[];
+  appVersion: string;
+}
+const active = "status='active' AND verify_status IN ('verified','verified_with_warnings')";
+function readPullReview(r: Row, id: string): PullReview {
+  return {
+    id,
+    pulledAt: str(r, 'pulled_at'),
+    needsReview: !!r.needs_review,
+    reviewedAt: r.reviewed_at ? str(r, 'reviewed_at') : undefined,
+    gapCount: Number(
+      r.gap_count ?? obj(r, 'verify_report_json', { stats: { gaps: 0 } }).stats?.gaps ?? 0,
+    ),
+  };
+}
+export class Store {
+  db: DatabaseSync;
+  constructor(file: string, migrations: string) {
+    this.db = new DatabaseSync(file);
+    this.db.exec('PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;');
+    const initialized = !!this.one("SELECT name FROM sqlite_master WHERE name='schema_migrations'");
+    const current = initialized
+      ? Number(this.one('SELECT MAX(version) v FROM schema_migrations')?.v ?? 0)
+      : 0;
+    const scripts = readdirSync(migrations)
+      .filter((f) => /^\d+_.+\.sql$/.test(f) && parseInt(f) > current)
+      .sort();
+    if (current && scripts.length && file !== ':memory:' && existsSync(file)) {
+      this.db.exec('PRAGMA wal_checkpoint(TRUNCATE)');
+      copyFileSync(file, file + '.bak-' + current);
+    }
+    this.tx(() => {
+      for (const script of scripts) {
+        this.db.exec(readFileSync(path.join(migrations, script), 'utf8'));
+        this.run('INSERT INTO schema_migrations VALUES(?,?)', parseInt(script), now());
+      }
+    });
+    this.setModels(this.get<Model[]>('models', []));
+    this.tx(() => {
+      const interrupted = this.all(
+        "SELECT id,attempt,max_attempts FROM queue_jobs WHERE status IN ('searching','extracting','checking')",
+      );
+      for (const job of interrupted) {
+        if (Number(job.attempt) >= Number(job.max_attempts))
+          this.finish(String(job.id), 'failed', 'Interrupted capture. Retry manually to continue.');
+        else
+          this.run(
+            "UPDATE queue_jobs SET status='queued',blocked_detail='Interrupted capture. Reopen the source and select the section again.',updated_at=? WHERE id=?",
+            now(),
+            String(job.id),
+          );
+      }
+    });
+    this.run("UPDATE agent_runs SET status='failed',updated_at=? WHERE status='running'", now());
+  }
+  run(sql: string, ...args: SQLInputValue[]) {
+    return this.db.prepare(sql).run(...args);
+  }
+  one(sql: string, ...args: SQLInputValue[]): Row | undefined {
+    return this.db.prepare(sql).get(...args);
+  }
+  all(sql: string, ...args: SQLInputValue[]): Row[] {
+    return this.db.prepare(sql).all(...args);
+  }
+  tx<T>(f: () => T): T {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const result = f();
+      this.db.exec('COMMIT');
+      return result;
+    } catch (e) {
+      this.db.exec('ROLLBACK');
+      throw e;
+    }
+  }
+  get<T>(key: string, fallback: T): T {
+    const r = this.one('SELECT value_json FROM settings WHERE key=?', key);
+    return r ? obj(r, 'value_json', fallback) : fallback;
+  }
+  set(key: string, value: unknown) {
+    this.run(
+      'INSERT INTO settings VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json',
+      key,
+      JSON.stringify(value),
+    );
+  }
+  settings() {
+    return { ...defaults, ...savedPreferences.parse(this.get('preferences', {})) };
+  }
+  models() {
+    return availablePlanningModels(this.get<Model[]>('models', []));
+  }
+  setModels(discovered: readonly Pick<Model, 'id' | 'maxOutputTokens'>[]) {
+    const models = availablePlanningModels(discovered);
+    const settings = this.settings();
+    const pick = (id: string) => models.find((m) => m.id === id)?.id ?? models[0]?.id ?? '';
+    const model = pick(settings.model);
+    const plannerModel = pick(settings.plannerModel);
+    const cached = this.get<Model[]>('models', []);
+    if (
+      JSON.stringify(cached) === JSON.stringify(models) &&
+      model === settings.model &&
+      plannerModel === settings.plannerModel
+    )
+      return;
+    this.tx(() => {
+      this.set('models', models);
+      this.set('preferences', { ...settings, model, plannerModel });
+    });
+  }
+  accounts(): Account[] {
+    return this.all(
+      "SELECT a.*,s.state AS session_state,s.last_checked_at,s.last_failure_reason FROM accounts a LEFT JOIN sessions s ON s.account_id=a.id WHERE status!='disabled' ORDER BY is_default DESC,created_at",
+    ).map((r) => ({
+      id: str(r, 'id'),
+      label: str(r, 'label'),
+      isDefault: !!r.is_default,
+      status:
+        r.session_state === 'unknown' && (r.status === 'needs_login' || r.status === 'ok')
+          ? 'unconfirmed'
+          : str(r, 'status'),
+      checkedAt: r.last_checked_at ? str(r, 'last_checked_at') : undefined,
+      sessionCheckReason: r.session_state === 'unknown' ? str(r, 'last_failure_reason') : undefined,
+    }));
+  }
+  account(id: string) {
+    const a = this.accounts().find((x) => x.id === id);
+    if (!a) throw Error('Select an available UpCodes account.');
+    return a;
+  }
+  addAccount(label: string) {
+    const id = randomUUID(),
+      ts = now();
+    this.run(
+      'INSERT INTO accounts(id,site_id,label,partition_name,is_default,created_at,updated_at) VALUES(?,?,?,?,?,?,?)',
+      id,
+      'upcodes',
+      label,
+      'persist:acct-' + id,
+      Number(!this.accounts().length),
+      ts,
+      ts,
+    );
+    return id;
+  }
+  defaultAccount(id: string) {
+    this.account(id);
+    this.tx(() => {
+      this.run('UPDATE accounts SET is_default=0');
+      this.run('UPDATE accounts SET is_default=1 WHERE id=?', id);
+    });
+  }
+  removeAccount(id: string) {
+    this.account(id);
+    if (
+      this.one(
+        "SELECT id FROM queue_jobs WHERE account_id=? AND status NOT IN ('complete','cancelled','failed')",
+        id,
+      )
+    )
+      throw Error('Cancel this account’s pending pulls before removing it.');
+    this.tx(() => {
+      this.run(
+        "UPDATE accounts SET is_default=0,status='disabled',label=? WHERE id=?",
+        'Removed ' + id,
+        id,
+      );
+      if (!this.accounts().some((a) => a.isDefault)) {
+        const next = this.accounts()[0];
+        if (next) this.run('UPDATE accounts SET is_default=1 WHERE id=?', next.id);
+      }
+    });
+  }
+  session(id: string, state: string, reason: string) {
+    const ts = now();
+    this.run(
+      'INSERT INTO sessions(account_id,state,last_checked_at,last_signed_in_at,last_failure_reason) VALUES(?,?,?,?,?) ON CONFLICT(account_id) DO UPDATE SET state=excluded.state,last_checked_at=excluded.last_checked_at,last_signed_in_at=COALESCE(excluded.last_signed_in_at,sessions.last_signed_in_at),last_failure_reason=excluded.last_failure_reason',
+      id,
+      state,
+      ts,
+      state === 'signed_in' ? ts : null,
+      reason,
+    );
+    if (state !== 'unknown')
+      this.run(
+        'UPDATE accounts SET status=?,updated_at=? WHERE id=?',
+        state === 'signed_in' ? 'ok' : 'needs_login',
+        ts,
+        id,
+      );
+  }
+  plan(id: string): Plan {
+    const r = this.one('SELECT * FROM plans WHERE id=?', id);
+    if (!r) throw Error('Plan not found.');
+    const config = obj<
+      Pick<Plan, 'accountId' | 'includeDocx' | 'maxXrefDepth' | 'maxXrefTotal' | 'reviewedReferenceKeys'>
+    >(r, 'settings_json', {
+      accountId: '',
+      includeDocx: true,
+      maxXrefDepth: 1,
+      maxXrefTotal: 15,
+    });
+    const items = this.all('SELECT * FROM pull_items WHERE plan_id=? ORDER BY ordinal', id).map(
+      (i): PlanItem => ({
+        ...readTarget(i),
+        id: str(i, 'id'),
+        reason: str(i, 'reason'),
+        included: i.user_state !== 'removed',
+        forceRefresh: !!i.force_refresh,
+        sourceUrl: i.source_url ? str(i, 'source_url') : undefined,
+        factIds: obj(i, 'evidence_fact_ids_json', []),
+      }),
+    );
+    const bundle = this.one(
+      'SELECT dir_path FROM bundles WHERE plan_id=? ORDER BY created_at DESC LIMIT 1',
+      id,
+    );
+    return {
+      id,
+      title: str(r, 'title'),
+      mode: str(r, 'mode') as Plan['mode'],
+      request: str(r, 'request_text'),
+      status:
+        r.status === 'complete' ? 'complete' : r.status === 'awaiting_approval' ? 'draft' : 'approved',
+      createdAt: str(r, 'created_at'),
+      accountId: config.accountId,
+      includeDocx: config.includeDocx,
+      maxXrefDepth: config.maxXrefDepth ?? 1,
+      maxXrefTotal: config.maxXrefTotal ?? 15,
+      reviewedReferenceKeys: config.reviewedReferenceKeys,
+      items,
+      facts: obj(r, 'facts_json', []),
+      questions: obj(r, 'questions_json', []),
+      bundlePath: bundle ? str(bundle, 'dir_path') : undefined,
+    };
+  }
+  plans() {
+    return this.all('SELECT id FROM plans ORDER BY created_at DESC').map((r) => this.plan(str(r, 'id')));
+  }
+  writeDraft(p: Plan, insert = false) {
+    const existing = this.one('SELECT status FROM plans WHERE id=?', p.id);
+    if (!insert && !existing) throw Error('Draft not found.');
+    if (existing && existing.status !== 'awaiting_approval')
+      throw Error('This plan has already been approved.');
+    if (new Set(p.items.map((i) => i.id)).size !== p.items.length)
+      throw Error('Each plan item needs its own ID.');
+    if (p.accountId) this.account(p.accountId);
+    const settings = JSON.stringify({
+      accountId: p.accountId,
+      includeDocx: p.includeDocx,
+      maxXrefDepth: p.maxXrefDepth ?? 0,
+      maxXrefTotal: p.maxXrefTotal ?? 15,
+      reviewedReferenceKeys: p.reviewedReferenceKeys,
+    });
+    this.run(
+      "INSERT INTO plans(id,title,status,settings_json,created_at,request_text,mode,facts_json,questions_json) VALUES(?,?,'awaiting_approval',?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET title=excluded.title,settings_json=excluded.settings_json,request_text=excluded.request_text,facts_json=excluded.facts_json,questions_json=excluded.questions_json",
+      p.id,
+      p.title,
+      settings,
+      p.createdAt,
+      p.request,
+      p.mode,
+      JSON.stringify(p.facts),
+      JSON.stringify(p.questions),
+    );
+    this.run('DELETE FROM pull_items WHERE plan_id=?', p.id);
+    for (const [index, i] of p.items.entries())
+      this.run(
+        "INSERT INTO pull_items(id,plan_id,ordinal,origin,site_id,jurisdiction,code_id,edition,target_canonical,scope_kind,scope_json,text_basis,reason,evidence_fact_ids_json,user_state,account_id,force_refresh,source_url) VALUES(?,?,?,'user','upcodes',?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        i.id,
+        p.id,
+        index,
+        i.jurisdiction,
+        i.codeId,
+        i.edition,
+        i.section,
+        i.scope,
+        JSON.stringify(scopeOf(i)),
+        i.textBasis,
+        i.reason,
+        JSON.stringify(i.factIds ?? []),
+        i.included ? 'proposed' : 'removed',
+        p.accountId || null,
+        +i.forceRefresh,
+        i.sourceUrl ?? null,
+      );
+  }
+  find(t: Target, site = 'upcodes') {
+    return this.one(
+      `SELECT * FROM pulls WHERE ${active} AND site_id=? AND jurisdiction=? AND code_id=? AND edition=? AND target_canonical=? AND scope_kind=? AND scope_hash=?`,
+      site,
+      t.jurisdiction,
+      t.codeId,
+      t.edition,
+      t.section,
+      t.scope,
+      scopeHash(t),
+    );
+  }
+  cache(t: Target) {
+    const r = this.find(t),
+      s = this.settings();
+    if (!r || (t.textBasis === 'model_via_unamended_page' && !r.is_model_text)) return;
+    if (
+      s.autoRefreshStale &&
+      s.stalenessDays &&
+      Date.now() - Date.parse(str(r, 'pulled_at')) > s.stalenessDays * 86400000
+    )
+      return;
+    return r;
+  }
+  approve(p: Plan) {
+    this.tx(() => {
+      // A reference already available for review must stay excluded unless it became a selected item.
+      const reviewedReferenceKeys =
+        p.mode === 'project'
+          ? [
+              ...new Set([
+                ...(p.reviewedReferenceKeys ?? []),
+                ...knownReferences(this, p.items).map((r) => r.key),
+              ]),
+            ]
+          : undefined;
+      this.writeDraft({ ...p, reviewedReferenceKeys });
+      const items = p.items.filter((i) => i.included);
+      if (!items.length) throw Error('Select at least one plan item.');
+      if (p.questions.length)
+        throw Error('Resolve the open questions and revise the draft before approval.');
+      this.account(p.accountId);
+      for (const item of items) {
+        const cached = !item.forceRefresh && this.cache(item);
+        const key = [
+          exactKey(item),
+          p.accountId,
+          item.textBasis,
+          item.forceRefresh ? 'refresh' : 'reuse',
+        ].join('|');
+        const pending =
+          !cached &&
+          this.one(
+            "SELECT id FROM queue_jobs WHERE dedup_key=? AND status IN ('queued','searching','checking','extracting','blocked')",
+            key,
+          );
+        const id = pending ? str(pending, 'id') : randomUUID(),
+          ts = now();
+        if (!pending)
+          this.run(
+            'INSERT INTO queue_jobs(id,pull_item_id,account_id,dedup_key,status,blocked_detail,created_at,updated_at,finished_at) VALUES(?,?,?,?,?,?,?,?,?)',
+            id,
+            item.id,
+            p.accountId,
+            key,
+            cached ? 'complete' : 'queued',
+            cached
+              ? completedPullDetail(readPullReview(cached, str(cached, 'id')), true)
+              : 'Open the source, select the complete section, then capture.',
+            ts,
+            ts,
+            cached ? ts : null,
+          );
+        this.run('INSERT INTO job_items(job_id,item_id) VALUES(?,?)', id, item.id);
+        this.run(
+          "UPDATE pull_items SET user_state='approved',result=?,resolved_pull_id=?,satisfied_from_cache=? WHERE id=?",
+          cached ? 'complete' : null,
+          cached ? str(cached, 'id') : null,
+          cached ? 1 : 0,
+          item.id,
+        );
+      }
+      this.run("UPDATE plans SET status='approved',approved_at=? WHERE id=?", now(), p.id);
+      this.reconcile();
+    });
+  }
+  reconcile() {
+    this.run(
+      "UPDATE plans SET status='complete',completed_at=? WHERE status='approved' AND NOT EXISTS(SELECT 1 FROM pull_items p WHERE p.plan_id=plans.id AND p.user_state!='removed' AND (p.result IS NULL OR p.result='blocked'))",
+      now(),
+    );
+  }
+  jobs(): Job[] {
+    return this.all(
+      `SELECT i.*,j.id AS job_id,j.account_id,j.status,j.blocked_detail,j.attempt,j.updated_at,
+              p.id AS available_pull_id,p.pulled_at,p.reviewed_at,p.needs_review,
+              json_extract(p.verify_report_json,'$.stats.gaps') AS gap_count
+       FROM queue_jobs j JOIN job_items l ON l.job_id=j.id JOIN pull_items i ON i.id=l.item_id
+       LEFT JOIN pulls p ON p.id=i.resolved_pull_id AND p.status!='deleted'
+       ORDER BY j.created_at DESC,i.ordinal`,
+    ).map((r) => {
+      const pull = r.available_pull_id ? readPullReview(r, str(r, 'available_pull_id')) : undefined;
+      return {
+        id: str(r, 'job_id'),
+        planId: str(r, 'plan_id'),
+        itemId: str(r, 'id'),
+        accountId: str(r, 'account_id'),
+        status: str(r, 'status') as Job['status'],
+        target: readTarget(r),
+        reason: str(r, 'reason'),
+        detail:
+          pull && r.status === 'complete'
+            ? completedPullDetail(pull, !!r.satisfied_from_cache)
+            : r.status === 'complete' && r.resolved_pull_id
+              ? 'Pull removed from library.'
+              : str(r, 'blocked_detail'),
+        pullId: r.resolved_pull_id ? str(r, 'resolved_pull_id') : undefined,
+        pull,
+        fromCache: !!r.satisfied_from_cache,
+        attempt: Number(r.attempt),
+        updatedAt: str(r, 'updated_at'),
+      };
+    });
+  }
+  job(id: string) {
+    const j = this.jobs().find((j) => j.id === id);
+    if (!j) throw Error('Job not found.');
+    return j;
+  }
+  finish(
+    id: string,
+    status: 'complete' | 'failed' | 'blocked' | 'cancelled',
+    detail: string,
+    reason: string | null = null,
+    pull: string | null = null,
+  ) {
+    this.run(
+      'UPDATE queue_jobs SET status=?,blocked_detail=?,blocked_reason=?,updated_at=?,finished_at=? WHERE id=?',
+      status,
+      detail,
+      reason,
+      now(),
+      now(),
+      id,
+    );
+    this.run(
+      'UPDATE pull_items SET result=?,result_detail=?,resolved_pull_id=? WHERE id IN (SELECT item_id FROM job_items WHERE job_id=?)',
+      status,
+      detail,
+      pull,
+      id,
+    );
+    this.reconcile();
+  }
+  summary(r: Row): Pull {
+    return {
+      ...readPullReview(r, str(r, 'id')),
+      target: readTarget(r),
+      title: str(r, 'code_title'),
+      headerLine: str(r, 'header_line'),
+      sourceUrl: str(r, 'source_url'),
+      accountLabel: str(r, 'account_label'),
+      isSample: !!r.is_sample,
+      isModelText: !!r.is_model_text,
+      status: str(r, 'verify_status'),
+      changed: !!r.text_changed,
+    };
+  }
+  pulls(query = '') {
+    const words = [...new Set(query.match(/[\p{L}\p{N}]+/gu))];
+    const select = `SELECT id, pulled_at, needs_review, reviewed_at, jurisdiction, code_id, edition,
+      target_canonical, scope_kind, custom_scope_json, text_basis, code_title, header_line, source_url,
+      account_label, is_sample, is_model_text, verify_status, text_changed,
+      coalesce(json_extract(verify_report_json, '$.stats.gaps'), 0) AS gap_count
+      FROM pulls WHERE ${active}`;
+    return (
+      words.length
+        ? this.all(
+            `${select} AND id IN (SELECT pull_id FROM pulls_fts WHERE pulls_fts MATCH ?) ORDER BY pulled_at DESC`,
+            // FTS5 combines adjacent prefix terms with an implicit AND.
+            words.map((w) => '"' + w + '"*').join(' '),
+          )
+        : this.all(`${select} ORDER BY pulled_at DESC`)
+    ).map((r) => this.summary(r));
+  }
+  pullRow(id: string) {
+    const r = this.one("SELECT * FROM pulls WHERE id=? AND status!='deleted'", id);
+    if (!r) throw Error('Pull not found.');
+    return r;
+  }
+  artifact(id: string, kind: string) {
+    const r = this.one('SELECT path FROM artifacts WHERE pull_id=? AND kind=?', id, kind);
+    if (!r) throw Error('Artifact unavailable.');
+    return str(r, 'path');
+  }
+  saveResult(s: StoredResult) {
+    const t = s.target,
+      m = s.tree.meta,
+      raw = s.rawLines.join('\n'),
+      site = s.isSample ? 'reference' : 'upcodes',
+      old = this.find(t, site);
+    if (
+      !s.accountLabel.trim() ||
+      !m.sourceUrl ||
+      !m.pulledAt ||
+      !m.extractorVersion ||
+      !m.headerLine ||
+      !m.codeTitle ||
+      !s.appVersion ||
+      !['verified', 'verified_with_warnings'].includes(s.report.status)
+    )
+      throw Error('A verified document and complete provenance are required.');
+    const model = /^Adopts Without Amendments(?:\s|$)/im.test(m.adoptionBannerRaw ?? '');
+    if (t.textBasis === 'model_via_unamended_page' && !model)
+      throw Error('The source lacks a confirmed unamended adoption banner.');
+    if (old) this.run("UPDATE pulls SET status='superseded' WHERE id=?", str(old, 'id'));
+    this.run(
+      `INSERT INTO pulls(id,site_id,jurisdiction,code_id,edition,target_canonical,scope_kind,scope_hash,source_url,pulled_at,account_id,account_label,adoption_banner_raw,is_model_text,code_title,header_line,app_version,extractor_version,adapter_version,tree_json,raw_text,raw_line_count,verify_status,verify_report_json,needs_review,is_sample,text_changed,derived_from,custom_scope_json,text_basis) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+      s.id,
+      site,
+      t.jurisdiction,
+      t.codeId,
+      t.edition,
+      t.section,
+      t.scope,
+      scopeHash(t),
+      m.sourceUrl,
+      m.pulledAt,
+      s.accountId,
+      s.accountLabel,
+      m.adoptionBannerRaw ?? null,
+      +model,
+      m.codeTitle,
+      m.headerLine,
+      s.appVersion,
+      m.extractorVersion,
+      s.adapterVersion ?? (s.isSample ? 'legacy-reference' : m.extractorVersion),
+      JSON.stringify(s.tree),
+      raw,
+      s.rawLines.length,
+      s.report.status,
+      JSON.stringify(s.report),
+      +(s.report.status === 'verified_with_warnings'),
+      +s.isSample,
+      +(!!old && old.raw_text !== raw),
+      s.derivedFrom ?? null,
+      t.scope === 'custom' ? JSON.stringify(t.selection) : null,
+      t.textBasis,
+    );
+    if (old) this.run('UPDATE pulls SET superseded_by=? WHERE id=?', s.id, str(old, 'id'));
+    for (const a of s.artifacts)
+      this.run(
+        'INSERT INTO artifacts(id,pull_id,kind,path,sha256,bytes,created_at) VALUES(?,?,?,?,?,?,?)',
+        randomUUID(),
+        s.id,
+        a.kind,
+        a.relative,
+        a.sha,
+        a.bytes,
+        now(),
+      );
+  }
+}

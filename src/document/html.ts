@@ -1,0 +1,184 @@
+import { readFileSync } from 'node:fs';
+import { type Block, type Mark, type SectionTree, type Span, segments, exportBlocks } from './tree';
+
+export function escapeHtml(s: string): string {
+  return s.replace(
+    /[&<>"']/g,
+    (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!,
+  );
+}
+const tags: Partial<Record<Mark, string>> = { i: 'i', b: 'b', sup: 'sup', sub: 'sub' };
+function styled(text: string, spans: Span[]): string {
+  return segments(text, spans)
+    .map((s) =>
+      s.marks.reduce((out, m) => {
+        const tag = tags[m];
+        return tag ? '<' + tag + '>' + out + '</' + tag + '>' : out;
+      }, escapeHtml(s.text)),
+    )
+    .join('');
+}
+
+function blockHtml(b: Block): string {
+  switch (b.type) {
+    case 'heading': {
+      const tag = 'h' + Math.min(4, b.depth + 2);
+      return (
+        '<' +
+        tag +
+        '>' +
+        escapeHtml([...(b.prefixTags ?? []), b.marker].join(' ')) +
+        ' ' +
+        styled(b.text, b.spans) +
+        '</' +
+        tag +
+        '>'
+      );
+    }
+    case 'paragraph': {
+      const prefix =
+        b.variant === 'titled'
+          ? escapeHtml(b.marker!) +
+            ' <i>' +
+            escapeHtml(b.title!) +
+            '</i>' +
+            escapeHtml(b.titleTerminator!) +
+            ' '
+          : '';
+      return (
+        '<p class="' +
+        (b.variant === 'body' ? '' : 'lp') +
+        '">' +
+        prefix +
+        styled(b.text, b.spans) +
+        '</p>'
+      );
+    }
+    case 'note':
+      return (
+        '<p class="' +
+        (b.kind === 'informational_note' ? 'note' : 'exc') +
+        '">' +
+        styled(b.text, b.spans) +
+        '</p>'
+      );
+    case 'list_item':
+      return (
+        '<div class="ol level-' +
+        b.level +
+        '"><div>' +
+        escapeHtml(b.marker) +
+        '</div><div>' +
+        styled(b.text, b.spans) +
+        '</div></div>'
+      );
+    case 'gap':
+      return '<div class="gap">· · ·</div>';
+    case 'figure':
+      return b.caption ? '<p>' + escapeHtml(b.caption) + '</p>' : '';
+    case 'table': {
+      const rows = (r: typeof b.rows, tag: string) =>
+        r
+          .map(
+            (row) =>
+              '<tr>' +
+              row
+                .map(
+                  (cell) =>
+                    '<' +
+                    tag +
+                    ' colspan="' +
+                    (cell.colspan ?? 1) +
+                    '" rowspan="' +
+                    (cell.rowspan ?? 1) +
+                    '">' +
+                    styled(cell.text, cell.spans ?? []) +
+                    '</' +
+                    tag +
+                    '>',
+                )
+                .join('') +
+              '</tr>',
+          )
+          .join('');
+      return (
+        '<table>' +
+        (b.caption ? '<caption>' + escapeHtml(b.caption) + '</caption>' : '') +
+        '<tbody>' +
+        rows(b.header, 'th') +
+        rows(b.rows, 'td') +
+        '</tbody></table>'
+      );
+    }
+  }
+}
+
+let bundledFonts: string | undefined;
+function fonts(): string {
+  if (bundledFonts !== undefined) return bundledFonts;
+  const rules: string[] = [];
+  for (const weight of [400, 700])
+    for (const style of ['normal', 'italic']) {
+      const font = readFileSync(
+        require.resolve(
+          '@fontsource/open-sans/files/open-sans-latin-' + weight + '-' + style + '.woff2',
+        ),
+      );
+      rules.push(
+        "@font-face{font-family:'Open Sans';font-weight:" +
+          weight +
+          ';font-style:' +
+          style +
+          ';src:url(data:font/woff2;base64,' +
+          font.toString('base64') +
+          ") format('woff2')}",
+      );
+    }
+  const fallback = readFileSync(require.resolve('dejavu-fonts-ttf/ttf/DejaVuSans.ttf'));
+  rules.push(
+    "@font-face{font-family:'DejaVu Sans';src:url(data:font/ttf;base64," +
+      fallback.toString('base64') +
+      ") format('truetype')}",
+  );
+  return (bundledFonts = rules.join('\n'));
+}
+
+const printStyle = `
+@page { size:Letter; margin:0.9in 1in; @bottom-center{content:counter(page);font:8.5pt "DejaVu Sans",sans-serif;color:#9aa} }
+html{-webkit-print-color-adjust:exact;print-color-adjust:exact}
+body{font:10pt/1.6 "Open Sans","DejaVu Sans",sans-serif;color:#2b2f36;hyphens:manual;overflow-wrap:break-word}
+.hdr{font-size:8.5pt;color:#7a838d;border-bottom:1px solid #e3e7eb;padding-bottom:8px;margin-bottom:6px}
+h2,h3,h4{break-after:avoid} h2{font-size:12.5pt;font-weight:700;margin:26px 0 8px;color:#1b1f24}
+h3{font-size:10.8pt;font-weight:700;margin:18px 0 6px} h4{font-size:10.3pt;font-weight:700;margin:16px 0 6px}
+p{margin:0 0 9px;orphans:2;widows:2}.lp{text-indent:14px}
+.note{font-size:9pt;color:#5b6470;background:#f5f7f9;padding:6px 10px;border-radius:4px}
+.exc{margin:4px 0 10px}.ol{display:grid;grid-template-columns:30px 1fr;margin:2px 0 6px 6px}.ol>div{padding-bottom:7px}
+.level-2,.level-3{grid-template-columns:20px 1fr;margin:0 0 4px 44px}.level-3{margin-left:64px}
+.gap{color:#b5bcc4;text-align:center;letter-spacing:4px;margin:18px 0}
+table{width:100%;border-collapse:collapse;margin:6px 0 12px}caption{text-align:left;font-weight:bold;break-after:avoid}
+th,td{border:1px solid #bbc2c9;padding:3px 5px;vertical-align:top;text-align:left}th{background:#eff1f4}tr{break-inside:avoid}
+@media screen{body{max-width:6.5in;margin:32px auto;padding:0 24px}}
+`;
+
+export function treeToHtml(
+  tree: SectionTree,
+  opts: { viewer?: boolean; includeAdoptionTable?: boolean; embedFonts?: boolean } = {},
+): string {
+  const body = exportBlocks(tree, opts.includeAdoptionTable).map((b) => {
+    const indent = (b.type === 'heading' ? Math.max(0, b.depth - 1) : b.depth) * 18;
+    const attr = opts.viewer ? ' data-block-id="' + escapeHtml(b.id) + '"' : '';
+    return '<div' + attr + ' style="margin-left:' + indent + 'px">' + blockHtml(b) + '</div>';
+  });
+  const css = (opts.embedFonts === false ? '' : fonts()) + printStyle;
+  return (
+    '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'; font-src data:"><title>' +
+    escapeHtml(tree.meta.headerLine) +
+    '</title><style>' +
+    css +
+    '</style></head><body><div class="hdr">' +
+    escapeHtml(tree.meta.headerLine) +
+    '</div>' +
+    body.join('') +
+    '</body></html>'
+  );
+}

@@ -1,0 +1,189 @@
+import {
+  AlignmentType,
+  BorderStyle,
+  Document,
+  Footer,
+  Packer,
+  PageNumber,
+  Paragraph,
+  Table,
+  TableCell,
+  TableRow,
+  TextRun,
+  WidthType,
+  type IRunOptions,
+} from 'docx';
+import { type Block, type SectionTree, type Span, segments, exportBlocks } from './tree';
+
+const color = '2B2F36';
+function run(text: string, style: IRunOptions = {}): TextRun {
+  return new TextRun({ text, ...style });
+}
+function rich(text: string, spans: Span[], style: IRunOptions = {}): TextRun[] {
+  return segments(text, spans).map((s) =>
+    run(s.text, {
+      ...style,
+      bold: style.bold || s.marks.includes('b'),
+      italics: style.italics || s.marks.includes('i'),
+      superScript: s.marks.includes('sup'),
+      subScript: s.marks.includes('sub'),
+    }),
+  );
+}
+function wordBlock(b: Block): (Paragraph | Table)[] {
+  const left = b.depth * 270;
+  const indent = { left };
+  switch (b.type) {
+    case 'heading': {
+      const style = { bold: true, size: b.depth === 0 ? 25 : b.depth === 1 ? 22 : 21 };
+      return [
+        new Paragraph({
+          children: [
+            run([...(b.prefixTags ?? []), b.marker].join(' ') + ' ', style),
+            ...rich(b.text, b.spans, style),
+          ],
+          indent: { left: Math.max(0, left - 270) },
+          keepNext: true,
+          keepLines: true,
+          spacing: {
+            before: b.depth === 0 ? 390 : b.depth === 1 ? 270 : 240,
+            after: b.depth === 0 ? 120 : 90,
+          },
+          outlineLevel: Math.min(b.depth, 8),
+        }),
+      ];
+    }
+    case 'paragraph': {
+      const children =
+        b.variant === 'titled'
+          ? [run(b.marker! + ' '), run(b.title!, { italics: true }), run(b.titleTerminator! + ' ')]
+          : [];
+      return [
+        new Paragraph({
+          indent: { left, firstLine: b.variant === 'body' ? 0 : 210 },
+          children: [...children, ...rich(b.text, b.spans)],
+        }),
+      ];
+    }
+    case 'note': {
+      if (b.kind !== 'informational_note')
+        return [
+          new Paragraph({
+            indent,
+            children: rich(b.text, b.spans),
+            spacing: { before: 60, after: 150 },
+          }),
+        ];
+      return [
+        new Paragraph({
+          indent: { left: left + 150, right: 150 },
+          shading: { fill: 'F5F7F9' },
+          spacing: { before: 90, after: 90 },
+          children: rich(b.text, b.spans, { size: 18, color: '5B6470' }),
+        }),
+      ];
+    }
+    case 'list_item': {
+      const hanging = b.level === 1 ? 450 : 300;
+      const start = left + (b.level === 1 ? 90 : b.level === 2 ? 660 : 960) + hanging;
+      return [
+        new Paragraph({
+          indent: { left: start, hanging },
+          tabStops: [{ type: 'left', position: start }],
+          spacing: { before: 30, after: 105 },
+          children: [run(b.marker), new TextRun({ children: ['\t'] }), ...rich(b.text, b.spans)],
+        }),
+      ];
+    }
+    case 'gap':
+      return [
+        new Paragraph({
+          alignment: AlignmentType.CENTER,
+          spacing: { before: 270, after: 270 },
+          children: [run('· · ·', { color: 'B5BCC4' })],
+        }),
+      ];
+    case 'figure':
+      return b.caption ? [new Paragraph({ indent, children: [run(b.caption)] })] : [];
+    case 'table': {
+      const row = (cells: (typeof b.rows)[number], header: boolean) =>
+        new TableRow({
+          children: cells.map(
+            (c) =>
+              new TableCell({
+                columnSpan: c.colspan,
+                rowSpan: c.rowspan,
+                shading: header ? { fill: 'EFF1F4' } : undefined,
+                children: [
+                  new Paragraph({
+                    spacing: { after: 60 },
+                    children: rich(c.text, c.spans ?? [], { bold: header }),
+                  }),
+                ],
+              }),
+          ),
+        });
+      const border = { style: BorderStyle.SINGLE, size: 4, color: 'C1C7CC' };
+      return [
+        ...(b.caption
+          ? [new Paragraph({ children: [run(b.caption, { bold: true })], keepNext: true })]
+          : []),
+        new Table({
+          width: { type: WidthType.PERCENTAGE, size: 100 },
+          indent: { type: WidthType.DXA, size: left },
+          borders: {
+            top: border,
+            right: border,
+            bottom: border,
+            left: border,
+            insideHorizontal: border,
+            insideVertical: border,
+          },
+          rows: [...b.header.map((c) => row(c, true)), ...b.rows.map((c) => row(c, false))],
+        }),
+      ];
+    }
+  }
+}
+
+export async function renderDocx(tree: SectionTree, includeAdoptionTable = false): Promise<Buffer> {
+  const header = new Paragraph({
+    children: [run(tree.meta.headerLine, { size: 17, color: '7A838D' })],
+    border: { bottom: { style: BorderStyle.SINGLE, color: 'E3E7EB', size: 4, space: 6 } },
+    spacing: { after: 90 },
+  });
+  const doc = new Document({
+    title: tree.meta.headerLine,
+    creator: 'CodePull',
+    styles: {
+      default: {
+        document: {
+          run: { font: 'Open Sans', size: 20, color },
+          paragraph: { spacing: { line: 384, after: 135 } },
+        },
+      },
+    },
+    sections: [
+      {
+        properties: {
+          page: {
+            size: { width: 12240, height: 15840 },
+            margin: { left: 1440, right: 1440, top: 1296, bottom: 1296, footer: 520 },
+          },
+        },
+        footers: {
+          default: new Footer({
+            children: [
+              new Paragraph({
+                alignment: AlignmentType.CENTER,
+                children: [new TextRun({ children: [PageNumber.CURRENT], size: 17, color: '99AAAA' })],
+              }),
+            ],
+          }),
+        },
+        children: [header, ...exportBlocks(tree, includeAdoptionTable).flatMap(wordBlock)],
+      },
+    ],
+  });
+  return Packer.toBuffer(doc);
+}

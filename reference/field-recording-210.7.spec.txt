@@ -1,0 +1,37 @@
+HDR Field Recording Handbook 2025 · Chapter 2 Field packets · Specimen envelopes
+H2 210.7 Specimen envelopes
+P This fictional handbook follows a field team that collects sketches of door plates, weather vanes, and painted signs. A specimen envelope holds one sketch and the slip that explains where it was drawn. In this example the same envelope travels from a field bag to an archive drawer.
+H3 (A) Choose the envelope
+P Lay the folded sketch on an empty envelope before writing anything. Leave enough space around the edges to lift the paper without catching a corner. If the folded sketch reaches the seam, turn the envelope sideways or choose a wider envelope.
+LI (1) Put loose color swatches in a smaller paper sleeve. Write the sketch number on the sleeve while both are still on the table.
+LI (2) Keep photographs in their own sleeves. Record the photograph numbers on the sketch slip so a reader can reunite them after the envelopes enter different drawers.
+H3 (B) Write the identifier
+P The identifier belongs in the upper left corner of the envelope and on the back of the sketch. Section 200.2(2) describes the fictitious sequence used for this example. Use a pencil that leaves a line visible beside the paper grain.
+LI (1) Copy the identifier onto the observation slip. Read all three copies aloud to a partner before closing the flap.
+LI (2) If a slip has an older number, keep it legible and add a dated correction on a separate line. Keep the two records together through the next transfer.
+H3 (C) Describe the place
+P Start with something a second visitor could recognize, then add the direction of view. A drawing of a round sign on the west face of the station is easier to find than a drawing labelled merely “round sign.”
+P When two sites have the same street name, write the district beside the name. Section 211.1(B)(2)(a) gives a practice example. Add the time of day if a shadow or reflection obscured part of the object.
+NOTE Field note. A description may preserve a spelling that the collector doubts. The sample slip reads “Envelpoe label beside the blue gate.” Keep the recorded letters in the transcription and put any suggested correction in the catalogue.
+H3 (D) Record the view
+P Start the field slip with a short account of what is visible. A glazed plate might show a red edge, a pale center, and three old screw holes. Record those details before adding a guess about the plate’s original use.
+P Draw a small arrow on the back of the sketch to show which edge faced the ground. Use the margins for distance estimates and write the unit beside each estimate. Separate what the observer measured from what the observer recalled later.
+LI (1) Mark the location of any missing corner on the sketch.
+LI (2) Use a dotted outline where another object partly covered the view.
+H3 (E) Choose a date
+P Enter the date that the sketch was made. When the date comes from a later diary entry, add a short note identifying the diary. Keep that note with the envelope even if a second observer later supplies a more exact time.
+P Practice cards include citations written in several ways. One card prints “Section 1.2.3 of ISO 8601” as a parsing exercise. Another uses the internal pointer 220.3. Transcribe the labels as they appear so an editor can test the resulting index.
+H3 (F) Add a color key
+P Choose color names visible on the original sketch. When the light changes across a sign, mark both the bright side and the shaded side. A word such as copper can describe the color without settling what the plate was made of.
+LI (1) Place each sample mark next to the word that identifies it. Keep a thin blank line between neighboring colors so a later scan preserves the boundary.
+LI (2) Write the source of the light in the margin. A sketch made beside a shop lamp may look different when the paper reaches the sorting table the next morning.
+H3 (G) Record a transfer
+P The person receiving an envelope checks its number against the transfer sheet. Open the flap at the table and compare the slip with the sketch. Where one item is missing, leave a dated message naming the item and the last person who saw it.
+P The sample register links to 215.8(C)(1) for the transfer entry and to 301.4(A)(3)(a)(2) for the return entry. Keep these two references separate when copying the register so the reader can follow the envelope in either direction.
+NOTE Field note. A locator such as [12:4.2(1)] identifies a line on an earlier practice sheet. Its punctuation is part of the locator.
+H3 (H) File the envelope
+P Stand envelopes in identifier order behind a guide card. Write the first and last numbers on the guide in pencil so the range can be adjusted as the drawer fills. Allow room to lift a single envelope without shifting its neighbors.
+P An envelope may return to the field for another drawing. Leave a narrow placeholder at its former position and enter the borrower’s initials on the transfer sheet. Remove the placeholder after the returned sheet and envelope have been checked together.
+H3 (I) Close the record
+P Before a drawer closes, compare the day’s last transfer sheet with the guide card. If a number appears twice, take both envelopes to the sorting table. The original slips usually show which drawing was labelled first.
+P Keep a dated account of any correction in the drawer index. A future reader can use the account to recover the earlier identifier and to explain why a pencil correction appears on the envelope.

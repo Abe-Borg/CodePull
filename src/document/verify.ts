@@ -1,0 +1,277 @@
+import JSZip from 'jszip';
+import { DOMParser } from '@xmldom/xmldom';
+import {
+  type SectionTree,
+  type Block,
+  flattenBlock,
+  exportBlocks,
+  sectionMarker,
+  normalizeForCompare,
+} from './tree';
+
+export interface Identity {
+  jurisdiction: string;
+  codeId: string;
+  edition: string;
+  section: string;
+  textBasis?: 'jurisdiction_adopted' | 'model_via_unamended_page';
+}
+type CheckId = 'V1' | 'V2' | 'V3' | 'V4' | 'V5' | 'V6' | 'V7' | 'V8' | 'V9';
+export interface VerifyReport {
+  status: 'verified' | 'verified_with_warnings' | 'failed';
+  checks: Record<CheckId, { ok: boolean; skipped?: boolean; details?: unknown }>;
+  warnings: { code: string; message: string; blockId?: string }[];
+  stats: { rawLines: number; blocks: number; gaps: number; pdfPages: number; docxParagraphs?: number };
+  at: string;
+  verifierVersion: string;
+}
+export interface VerifyInput {
+  tree: SectionTree;
+  rawLines: string[];
+  identity?: Identity;
+  accountLabel: string;
+  appVersion: string;
+  boundaryConfirmed?: boolean;
+  includeAdoptionTable?: boolean;
+}
+export class VerificationError extends Error {
+  constructor(public readonly report: VerifyReport) {
+    super(
+      'Document verification failed (' +
+        Object.entries(report.checks)
+          .filter(([, v]) => !v.ok)
+          .map(([k]) => k)
+          .join(', ') +
+        ').',
+    );
+    this.name = 'VerificationError';
+  }
+}
+
+function ordinal(marker: string): { kind: string; value: number } | undefined {
+  const m = /^(?:\((\d+|[a-z])\)|([a-z])\.)$/i.exec(marker);
+  const value = m?.[1] ?? m?.[2];
+  if (!value) return;
+  return /^\d+$/.test(value)
+    ? { kind: 'number', value: Number(value) }
+    : {
+        kind: value === value.toLowerCase() ? 'letter' : 'capital',
+        value: value.toUpperCase().charCodeAt(0) - 64,
+      };
+}
+
+export function verifySource({
+  tree,
+  rawLines,
+  identity,
+  accountLabel,
+  appVersion,
+  boundaryConfirmed,
+}: VerifyInput): VerifyReport {
+  const expected = tree.blocks
+    .flatMap((b) => flattenBlock(b).map((s) => ({ id: b.id, text: normalizeForCompare(s) })))
+    .filter((line) => line.text);
+  const raw = rawLines.map(normalizeForCompare).filter(Boolean);
+  const firstMismatch = expected.findIndex((s, i) => s.text !== raw[i]);
+  const sourceOk = firstMismatch === -1 && raw.length === expected.length;
+  const warnings: VerifyReport['warnings'] = [];
+  if (!boundaryConfirmed)
+    warnings.push({
+      code: 'boundary_unconfirmed',
+      message: 'The end of the requested section needs human review.',
+    });
+  for (const hint of tree.meta.heuristicsUsed) warnings.push({ code: 'heuristic', message: hint });
+  const previous = new Map<number, ReturnType<typeof ordinal>>();
+  let gaps = 0;
+  for (const [i, b] of tree.blocks.entries()) {
+    if (b.type === 'heading') {
+      for (const d of previous.keys()) if (d > b.depth) previous.delete(d);
+      const old = previous.get(b.depth),
+        current = ordinal(b.marker);
+      if (current && current.value !== (old && old.kind === current.kind ? old.value + 1 : 1))
+        warnings.push({
+          code: 'marker_sequence',
+          message: 'Check the source heading sequence at ' + b.marker + '.',
+          blockId: b.id,
+        });
+      previous.set(b.depth, current);
+      const next = tree.blocks[i + 1];
+      if (next?.type === 'heading' && next.depth <= b.depth)
+        warnings.push({
+          code: 'heading_without_body',
+          message:
+            'Check whether this heading has any text before the next heading at the same or a higher level.',
+          blockId: b.id,
+        });
+    }
+    if (b.type === 'gap') {
+      gaps++;
+      warnings.push({ code: b.reason, message: b.detail ?? b.reason.replace(/_/g, ' '), blockId: b.id });
+    }
+    const parts = b.type === 'table' ? [...b.header, ...b.rows].flat() : 'spans' in b ? [b] : [];
+    if (
+      b.provenance?.markerSource === 'reconstructed' ||
+      parts.some((p) => p.spans?.some((s) => s.heuristic))
+    )
+      warnings.push({
+        code: 'reconstructed',
+        message: 'Check reconstructed source formatting.',
+        blockId: b.id,
+      });
+  }
+  const m = tree.meta;
+  const sameTarget =
+    !identity ||
+    (m.jurisdiction === identity.jurisdiction &&
+      m.codeId === identity.codeId &&
+      m.edition === identity.edition &&
+      sectionMarker(m.targetCanonical) === sectionMarker(identity.section));
+  const bannerOk =
+    identity?.textBasis !== 'model_via_unamended_page' ||
+    /^Adopts Without Amendments(?:\s|$)/i.test((m.adoptionBannerRaw ?? '').trim());
+  const provenance =
+    [
+      m.headerLine,
+      m.codeTitle,
+      m.jurisdiction,
+      m.codeId,
+      m.edition,
+      m.sourceUrl,
+      m.pulledAt,
+      m.extractorVersion,
+      accountLabel,
+      appVersion,
+    ].every((v) => typeof v === 'string' && v.trim()) && m.edition.toLowerCase() !== 'unknown';
+  // These exact control labels are never part of a source block. Matching full lines avoids rejecting normative references to them.
+  const chromeLine = raw.findIndex((line) =>
+    /^(?:copy link to clipboard|start (?:your |a )?free trial|share this section|add to project|sign in to continue|unlock premium features)$/i.test(
+      line,
+    ),
+  );
+  const checks: VerifyReport['checks'] = {
+    V1: {
+      ok: sourceOk,
+      ...(!sourceOk && {
+        details: {
+          firstMismatch,
+          blockId: expected[firstMismatch]?.id,
+          expectedCount: expected.length,
+          observedCount: raw.length,
+        },
+      }),
+    },
+    V2: { ok: true, skipped: true },
+    V3: { ok: true, skipped: true },
+    V4: { ok: true },
+    V5: { ok: sameTarget && bannerOk },
+    V6: { ok: provenance },
+    V7: { ok: true },
+    V8: { ok: chromeLine === -1, ...(chromeLine >= 0 && { details: { rawLine: chromeLine } }) },
+    V9: { ok: true, skipped: true },
+  };
+  return {
+    status: Object.values(checks).every((c) => c.ok)
+      ? warnings.length
+        ? 'verified_with_warnings'
+        : 'verified'
+      : 'failed',
+    checks,
+    warnings,
+    stats: { rawLines: raw.length, blocks: tree.blocks.length, gaps, pdfPages: 0 },
+    at: new Date().toISOString(),
+    verifierVersion: '1.1.0',
+  };
+}
+
+function expectedDocument(tree: SectionTree, includeAdoptionTable: boolean): string {
+  return normalizeForCompare(
+    [
+      tree.meta.headerLine,
+      ...exportBlocks(tree, includeAdoptionTable).flatMap((b: Block) =>
+        b.type === 'gap' ? ['· · ·'] : flattenBlock(b),
+      ),
+    ].join(' '),
+  );
+}
+function checkText(actual: string, expected: string) {
+  const normalized = normalizeForCompare(actual);
+  if (normalized === expected) return { ok: true };
+  let offset = 0;
+  while (offset < normalized.length && normalized[offset] === expected[offset]) offset++;
+  // Keep source text out of logs/reports. The mismatch points back into the source by offset.
+  return {
+    ok: false,
+    details: {
+      firstDifferentCharacter: offset,
+      actualCharacters: normalized.length,
+      expectedCharacters: expected.length,
+    },
+  };
+}
+
+export async function verifyPdf(bytes: Buffer, tree: SectionTree, includeAdoptionTable = false) {
+  const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs');
+  const task = pdfjs.getDocument({ data: new Uint8Array(bytes), useSystemFonts: false, verbosity: 0 });
+  const pdf = await task.promise;
+  const lines: string[] = [];
+  let footerOk = true;
+  try {
+    for (let number = 1; number <= pdf.numPages; number++) {
+      const page = await pdf.getPage(number);
+      const viewport = page.getViewport({ scale: 1 });
+      const text = await page.getTextContent();
+      let line = '',
+        footer = '';
+      for (const item of text.items) {
+        if (!('str' in item)) continue;
+        const y = viewport.height - item.transform[5];
+        // Page numbering is isolated in the bottom 0.9-inch margin. Never discard a numeric body line.
+        if (y > viewport.height - 61) footer += item.str;
+        else {
+          line += item.str;
+          if (item.hasEOL) {
+            lines.push(line);
+            line = '';
+          }
+        }
+      }
+      if (normalizeForCompare(footer) !== String(number)) footerOk = false;
+      if (line) lines.push(line);
+    }
+    const expected = expectedDocument(tree, includeAdoptionTable);
+    let actual = '';
+    for (const printed of lines.map(normalizeForCompare).filter(Boolean)) {
+      // A physical wrap can land inside a long identifier. Only physical breaks are optional.
+      // Intraline spaces, punctuation, and every glyph must still match in both directions.
+      if (actual && expected[actual.length] === ' ') actual += ' ';
+      actual += printed;
+    }
+    const result = checkText(actual, expected);
+    return {
+      ok: footerOk && result.ok,
+      details: { ...result.details, footerOk },
+      pageCount: pdf.numPages,
+    };
+  } finally {
+    await task.destroy();
+  }
+}
+
+export async function verifyDocx(bytes: Buffer, tree: SectionTree, includeAdoptionTable = false) {
+  const zip = await JSZip.loadAsync(bytes);
+  const xml = await zip.file('word/document.xml')?.async('string');
+  if (!xml) throw new Error('Missing Word document body.');
+  const ns = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
+  const doc = new DOMParser().parseFromString(xml, 'application/xml');
+  const paragraphs = Array.from(doc.getElementsByTagNameNS(ns, 'p')).map((p) =>
+    Array.from(p.getElementsByTagNameNS(ns, '*'))
+      .map((n) =>
+        n.localName === 't' ? n.textContent : n.localName === 'tab' || n.localName === 'br' ? ' ' : '',
+      )
+      .join(''),
+  );
+  return {
+    ...checkText(paragraphs.join(' '), expectedDocument(tree, includeAdoptionTable)),
+    paragraphCount: paragraphs.length,
+  };
+}
