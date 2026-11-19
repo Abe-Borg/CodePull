@@ -14,15 +14,14 @@ Two things are yours to settle first.
    real one. Run through [Validating against the live site](live-validation.md) with a section you
    know well before you trust a pull.
 
-### If you used version 0.1
+### If you used an earlier version
 
 Your accounts, plans, queue and library carry over: this version opens the same data folder, after
-copying the database to `app.db.bak-3` beside it. You are asked to accept the source-access notice
-again, because it now says that the app opens pages by itself; nothing touches the site until you
-do. Pulls that were waiting are still waiting, each on its own account, and run once you accept the
-notice, unless you had paused the queue. Requests you made to Claude in 0.1 are closed and
-not listed. The plans they drafted are kept. If 0.1 was waiting on a question, ask again from
-**New request**.
+copying the database to `app.db.bak-<n>` beside it. There is no source-access notice to accept any
+more, and no token limit: settings from earlier versions are read without them. Pulls that were
+waiting are still waiting, each on its own account, and run by themselves unless you had paused the
+queue. Requests you made to Claude in 0.1 are closed and not listed. The plans they drafted are kept.
+If 0.1 was waiting on a question, ask again from **New request**.
 
 ## The layout
 
@@ -37,6 +36,9 @@ The left side has six screens.
 | **Accounts** | Add your site accounts and sign in |
 | **Settings** | Claude, access to the site, pacing, the library, diagnostics |
 
+**New request** is the home screen. The CodePull name and icon at the top of the left side, and
+**Workspace** at the start of the path above each screen, both bring you back to it.
+
 The top bar shows your Claude usage for the month and the state of your default account. A coloured
 banner appears above any screen when something needs you: a sign-in, a paused queue, or a stop that
 holds every account.
@@ -46,17 +48,7 @@ workspace is changed by that, and the other screens keep working.
 
 ## Set up
 
-### 1. Accept the source-access notice
-
-Open **Settings → Source access**.
-
-- Read the notice, including UpCodes' own position on automated access, then tick **I have read this notice, and I may access and export the material I
-  pull**.
-- Choose **Save settings**.
-
-Until this is ticked, the app does not open the site.
-
-### 2. Add an account and sign in
+### 1. Add an account and sign in
 
 Open **Accounts**.
 
@@ -77,7 +69,7 @@ proof on the page. Open the site's user menu, leave it open, and choose **Done**
 You can add more than one account. Each gets its own window and its own pace. **Make default** picks
 the one that new requests start with.
 
-### 3. Add an Anthropic API key (optional)
+### 2. Add an Anthropic API key (optional)
 
 Open **Settings → Claude**, paste the key and choose **Save key**. The app asks Anthropic which models
 the key can use and lists them. Pick a **Model for requests** and a **Model for project plans**, or
@@ -161,7 +153,13 @@ the chapter number (or the appendix letter) as the section.
 
 The request shows what is happening, one line at a time, and how many steps and tokens it has used.
 **Stop** ends it. A pull that needs a new page waits for the pacing, so allow up to half a minute per
-page. You can leave: the pull keeps running in the queue.
+page. You can leave: the pull keeps running in the queue. Once the request has ended, **×** puts its
+panel away.
+
+A request has a limit on its steps (14 by default; 24 for a project plan). A step is one call to
+Claude: it reads what its tools found so far and decides what to do next. Tokens are not capped. At
+the step limit, or after 15 minutes of work, the request stops and asks whether to continue with
+another allowance of the same size. You can change the step limits in **Settings → Claude**.
 
 When it finishes you get a summary: what was pulled, from which code, edition and jurisdiction, when,
 and anything that was blocked. **Open pull** shows the section. **Edit and start again** puts the
@@ -169,6 +167,13 @@ request back in the box.
 
 If the section was already in the library, you get that copy and its pull date. Tick **Pull again even
 if the section is already in the library** under **Options** to fetch it fresh.
+
+### The lists under the form
+
+**Recent requests** and **Recent pulls** sit under the request form. Choose a list's title to fold
+it away; the app remembers. **×** on a row takes that entry off the list, and **Clear list** takes
+them all off. Nothing is deleted: a pull stays in the library, and a request keeps its plan, its
+pulls and its cost. A request still working, or waiting for your answer, stays listed until it ends.
 
 ## Read a pull
 
@@ -452,6 +457,19 @@ The account window appears without taking the focus while this happens, and hide
 A section found this way is saved with **Needs review** and a note: compare where it starts and ends
 with the page before relying on it. If Claude cannot find the section in 15 steps, the pull stops
 with Claude's one-line reason.
+
+## Starting over
+
+**Settings → Advanced** has two ways to start over.
+
+- **Delete all content** deletes every pull and document, every plan, the pull queue, every request
+  and the activity log. Your settings, API key, accounts, saved passwords and sign-ins stay, and so
+  do the code lists the app has read and this month's Claude usage. Pulls in progress stop first.
+  Type DELETE to confirm. The app keeps running.
+- **Wipe all data** removes everything, including the key, saved passwords and every account's
+  sign-in, then restarts the app. Type WIPE to confirm.
+
+Neither touches files you exported to other folders.
 
 ## Good habits
 

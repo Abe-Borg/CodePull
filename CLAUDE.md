@@ -48,8 +48,8 @@ These are tested by name (`rule_R…` in `test/`). A change that weakens one is 
     saved password, the site's own home or sign-in page (`permittedSignIn`). Tool arguments and
     request text never become a path or query: address parts are checked to be short names.
 12. A stop on an account is cleared only by the user's Resume. No page read clears it.
-13. A pause, a site-wide stop or a source-access notice not accepted stops every automated page
-    load, for the queue, sign-in and Claude alike (`pacedDriver` in `src/browser/driver.ts`). While the user
+13. A pause or a site-wide stop stops every automated page load, for the queue, sign-in and Claude
+    alike (`pacedDriver` in `src/browser/driver.ts`). While the user
     has an account's window open, no app code touches that account's page (`PullService.guarded`).
 
 ## Do not load the live site from an agent session
@@ -61,9 +61,9 @@ is learned from the owner's own session through the app's text-free page outline
 with invented words in `test/fixtures/site.cjs`.
 
 The app itself opens pages automatically: the owner decided on 19 November 2026 that this is the
-only way it works (`docs/adr/0006-access-modes.md`). The source-access notice states the site's
-position before the first page load. That decision is the owner's; it does not relax the rule above
-for development sessions.
+only way it works (`docs/adr/0006-access-modes.md`), and the same day removed the in-app
+source-access notice. The site's position is recorded in `docs/compliance/upcodes.md` and the README.
+Those decisions are the owner's; they do not relax the rule above for development sessions.
 
 ## This repository is public
 
@@ -81,6 +81,9 @@ original plan and any signed-in notes stay out of the repository (see `.gitignor
   `actions` list in `src/main/index.ts`, and `Workspace`. `test/security.test.ts` checks they agree.
   The screens test keeps its own copy of the action list (`test/review-renderer.electron.cjs`): add
   the name there too, or the screen gets "No handler registered".
+- **"Delete all content" must know every content table.** A new table that holds the user's pulls,
+  plans, jobs, requests or log lines is emptied in `Store.clearContent`; one that holds accounts,
+  sign-ins, settings or the catalog is not. `test/store.test.ts` lists what must be empty afterwards.
 - **Validate at the boundary.** Everything arriving from the screens or from Claude's tool arguments
   is parsed with zod before use.
 - **Models are discovered from the user's key.** Do not hard-code a model id in `src`. First

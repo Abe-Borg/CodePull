@@ -21,8 +21,14 @@ refs. It never receives an address, a cookie or, by default, a line of code text
   too. `excerpts`: `read_excerpt` may return a bounded passage from a pull already in the library.
 - **A plan is a draft.** `plan_pulls` validates every item against the catalog and returns the ones it
   rejects. `enqueue` refuses a plan the user has not approved.
-- **Budgets.** Turns, input tokens, output tokens and working time are capped per run. At a cap the run
-  pauses and asks. A run nobody is watching is stopped instead.
+- **Budgets.** Steps (model calls) and working time are capped per run. At a cap the run pauses and
+  asks. A run nobody is watching is stopped instead. Tokens are not capped: the owner removed the
+  input and output token limits on 19 November 2026. Each call's `max_tokens` is the model's own
+  output maximum as the Models API reports it (64,000 when it reports none; calls are streamed). The
+  step limit is what bounds a run's size and cost, together with the byte cap on every tool result
+  (`maxResultBytes`) and the 4 KB cap on site notes. A call that still reaches the model's output or
+  context limit ends the run with a message to split the request. Stored settings from earlier
+  versions are read without the token keys, and migration 0008 removes them.
 - **Transcripts are append-only.** Reasoning blocks are sent back unchanged, as the API requires. When
   the prompt or tools change under a stored run, its earlier reasoning is dropped once.
 - **Refusals.** For model families that support it, the request opts into Anthropic's server-side
