@@ -70,6 +70,8 @@ export interface Staged {
   includeAdoptionTable: boolean;
 }
 export class Library {
+  /** Folders being written that no library row refers to yet. The orphan sweep leaves them alone. */
+  private staging = new Set<string>();
   constructor(
     private store: Store,
     private root: string,
@@ -93,14 +95,21 @@ export class Library {
     const id = randomUUID(),
       folder = path.join(this.root, String(new Date().getFullYear()), id);
     const includeAdoptionTable = !!options.includeAdoptionTable;
-    const result = await writeVerifiedArtifacts({
-      ...c,
-      identity: target,
-      accountLabel: label,
-      appVersion: this.version,
-      outputDir: folder,
-      includeAdoptionTable,
-    });
+    this.staging.add(id);
+    let result: Awaited<ReturnType<typeof writeVerifiedArtifacts>>;
+    try {
+      result = await writeVerifiedArtifacts({
+        ...c,
+        identity: target,
+        accountLabel: label,
+        appVersion: this.version,
+        outputDir: folder,
+        includeAdoptionTable,
+      });
+    } catch (e) {
+      this.staging.delete(id);
+      throw e;
+    }
     try {
       const rawFile = path.join(folder, 'raw.txt');
       await fs.writeFile(rawFile, c.rawLines.join('\n'), 'utf8');
@@ -133,6 +142,7 @@ export class Library {
       };
     } catch (e) {
       await fs.rm(folder, { recursive: true, force: true });
+      this.staging.delete(id);
       throw e;
     }
   }
@@ -157,10 +167,12 @@ export class Library {
       });
       onCommit?.(staged.id);
     });
+    this.staging.delete(staged.id);
     return staged.id;
   }
   async discard(staged: Staged) {
     await fs.rm(staged.folder, { recursive: true, force: true });
+    this.staging.delete(staged.id);
   }
   async publish(
     c: Capture,
@@ -189,7 +201,7 @@ export class Library {
     for (const year of await fs.readdir(this.root).catch(() => [] as string[])) {
       if (!/^\d{4}$/.test(year)) continue;
       for (const name of await fs.readdir(path.join(this.root, year)).catch(() => [] as string[]))
-        if (!known.has(year + '/' + name))
+        if (!known.has(year + '/' + name) && !this.staging.has(name))
           await fs
             .rm(path.join(this.root, year, name), { recursive: true, force: true })
             .catch(() => {});

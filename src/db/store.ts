@@ -116,10 +116,10 @@ export class Store {
       );
       for (const job of interrupted) {
         if (Number(job.attempt) >= Number(job.max_attempts))
-          this.finish(String(job.id), 'failed', 'Interrupted capture. Retry manually to continue.');
+          this.finish(String(job.id), 'failed', 'Interrupted more than once. Retry to run it again.');
         else
           this.run(
-            "UPDATE queue_jobs SET status='queued',blocked_detail='Interrupted capture. Reopen the source and select the section again.',updated_at=? WHERE id=?",
+            "UPDATE queue_jobs SET status='queued',blocked_detail='Interrupted when the app closed. Waiting in the queue.',updated_at=? WHERE id=?",
             now(),
             String(job.id),
           );
