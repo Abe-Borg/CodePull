@@ -263,11 +263,37 @@ async function exercise() {
     await new Promise((resolve) => setTimeout(resolve, 600));
     assert.equal(visualCalls().length, looked, 'a stopped pull is not looked at again by itself');
 
+    // 4. An article, not a section: the reader checks the printed "Article 810" heading itself.
+    plan = [
+      async () => ({
+        name: 'open_link',
+        input: { mark: await markOn(`a[href="${fixture.chapter8b}"]`) },
+      }),
+      async () => ({ name: 'mark_start', input: { mark: await markOn('main h2.article') } }),
+      async () => ({
+        name: 'mark_end',
+        input: { mark: await markOn('main p:last-of-type'), include: true },
+      }),
+    ];
+    const article = await quick({
+      ...E,
+      section: '810',
+      scope: 'article',
+      textBasis: 'jurisdiction_adopted',
+    });
+    const articleJob = await finished(article);
+    const articleTree = JSON.parse(String(store.pullRow(articleJob.pullId).tree_json));
+    assert.deepEqual(
+      articleTree.blocks.filter((b) => b.type === 'heading').map((b) => b.marker),
+      ['Article 810', '810.4', '810.5', '810.6'],
+    );
+    assert.deepEqual(articleTree.meta.heuristicsUsed, ['visual_section_boundary']);
+
     console.log(
       'Passed the screenshot fallback: off by default and named on a stop it could help, numbered marks, ' +
         'a refused non-link and purchase link, a paced load of a linked chapter, a wrong start corrected ' +
         'by the reader, the text read from the page and saved for review, one screenshot per request, ' +
-        'the window hidden again, the cost counted, and giving up once.',
+        'the window hidden again, the cost counted, giving up once, and an article found the same way.',
     );
   } finally {
     await ws.stop().catch(() => {});

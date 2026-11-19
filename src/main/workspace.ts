@@ -423,18 +423,9 @@ export class Workspace implements Omit<Bridge, 'subscribe'> {
             selectTo: async (mark, include) =>
               (await ctx.driver.evaluate<{ ok: boolean }>(accountId, selectToMark, [mark, include])).ok,
             capture: async () => {
+              // The reader checks that the selection starts at the requested unit, for every scope,
+              // exactly as for a capture by hand.
               const read = await this.adapter.captureSelection(ctx, t);
-              const first = read.tree.blocks.find((b) => b.type === 'heading')?.marker ?? '';
-              const wanted =
-                job.target.scope === 'section' ? first === t.section : t.section.startsWith(first);
-              if (!first || !wanted)
-                throw Error(
-                  'The selection starts at ' +
-                    (first ? '§ ' + first : 'no numbered heading') +
-                    ', not at § ' +
-                    t.section +
-                    '.',
-                );
               // Claude chose where it starts and ends. That is for a person to check.
               read.tree.meta.heuristicsUsed = ['visual_section_boundary'];
               return read;

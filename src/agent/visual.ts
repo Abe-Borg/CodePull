@@ -1,7 +1,7 @@
 import type Anthropic from '@anthropic-ai/sdk';
 import type { PageMark } from '../extract/marks';
 import type { RunUsage } from '../shared/bridge';
-import type { CaptureTarget, SourceCapture } from '../sites/adapter';
+import { BlockedError, type CaptureTarget, type SourceCapture } from '../sites/adapter';
 import { addUsage } from './budget';
 import { sanitizeUntrusted, scanOutbound } from './safety';
 import type { Pricing } from './services';
@@ -29,7 +29,11 @@ export interface VisualPage {
   scroll(direction: 'down' | 'up'): Promise<boolean>;
   pinStart(mark: number): Promise<boolean>;
   selectTo(mark: number, include: boolean): Promise<boolean>;
-  /** Read the selection exactly as a capture by hand is read. Throws when it cannot be read. */
+  /**
+   * Read the selection exactly as a capture by hand is read. The reader refusing the selection is a
+   * `BlockedError` with reason `layout_changed` or `user_action_required`, which Claude may adjust;
+   * any other error is a stop and ends the look.
+   */
   capture(): Promise<SourceCapture>;
 }
 export interface VisualDeps {
@@ -278,7 +282,10 @@ export async function lookForSection(deps: VisualDeps): Promise<SourceCapture> {
         try {
           return await page.capture();
         } catch (error) {
-          // The reader refused the selection. Say why, in its own words, and let Claude adjust.
+          // Only the reader refusing this selection is Claude's to adjust. A stop on the site, a
+          // pause, the user taking the window or a lost connection ends the look at once, so the
+          // queue stops the account, signs in again or waits, exactly as for any other pull.
+          if (!selectionRefused(error) || deps.signal?.aborted) throw error;
           result =
             'CodePull could not read that selection: ' +
             sanitizeUntrusted(error instanceof Error ? error.message : 'unknown', 200);
@@ -302,6 +309,13 @@ export async function lookForSection(deps: VisualDeps): Promise<SourceCapture> {
   }
 }
 
+/** The reader refused the selection itself: a boundary Claude can move. Never a stop. */
+function selectionRefused(error: unknown): boolean {
+  return (
+    error instanceof BlockedError &&
+    (error.reason === 'layout_changed' || error.reason === 'user_action_required')
+  );
+}
 function withoutImages(m: Message): Message {
   return { ...m, content: m.content.map((b) => (b.type === 'image' ? { type: 'text', text: '' } : b)) };
 }
