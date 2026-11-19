@@ -96,6 +96,11 @@ export class ElectronViewDriver {
       false,
     ).catch(() => {});
   }
+  /** Show a line of status in the account window's toolbar. */
+  announce(accountId: string, text: string) {
+    const a = this.views.get(accountId);
+    if (a) void this.setToolbar(a, text);
+  }
   private interactive(a: AccountView) {
     return !a.host.isDestroyed() && a.host.isVisible();
   }

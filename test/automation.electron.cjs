@@ -53,6 +53,7 @@ async function exercise() {
     clock,
     notify: (title, body) => notices.push([title, body]),
     assetsDir: path.join(project, 'assets'),
+    signInPollMs: 100,
   });
   const until = async (label, check, timeoutMs = 40_000) => {
     const end = Date.now() + timeoutMs;
@@ -129,8 +130,16 @@ async function exercise() {
     assert.equal(a.state.requests.length, 0);
     await ws.job('cancel', jobFor(await ws.state(), waiting).id);
 
-    // Sign in by hand, once. The app only watches for the result.
+    // Sign in by hand, once. The app only watches for the result and says when it sees it.
     await ws.account('open', A.id);
+    await until('sign-in to be noticed', (s) => s.accounts.find((x) => x.id === A.id).status === 'ok');
+    assert.ok(store.logs().some((row) => row.event === 'session.confirmed'));
+    assert.equal(
+      await ws.driver.evaluate(A.id, () => document.querySelectorAll('input').length),
+      0,
+      'watching reads the page and never types into it',
+    );
+    assert.equal(a.state.requests.filter((p) => p.startsWith('/viewer/')).length, 0);
     await ws.account('done', A.id);
     assert.equal((await ws.state()).accounts.find((x) => x.id === A.id).status, 'ok');
 
@@ -438,6 +447,36 @@ async function exercise() {
     const captured = jobFor(await ws.state(), byHand);
     assert.equal(captured.status, 'complete');
     assert.deepEqual(tree(captured.pullId).meta.heuristicsUsed, ['user_selected_section_boundary']);
+    // With nothing highlighted, the requested section is read from the page the user opened.
+    const handsFree = await quick(A.id, target(E, '700.16'), {
+      forceRefresh: true,
+      sourceUrl: fixture.origin + fixture.chapter7,
+    });
+    const openJob = jobFor(await ws.state(), handsFree);
+    await ws.job('open', openJob.id);
+    await ws.driver.evaluate(A.id, () => (getSelection().removeAllRanges(), true));
+    const loadsOpen = a.state.requests.length;
+    await ws.job('capture', openJob.id);
+    const readJob = jobFor(await ws.state(), handsFree);
+    assert.equal(readJob.status, 'complete');
+    assert.equal(a.state.requests.length, loadsOpen, 'capturing loads nothing');
+    assert.deepEqual(
+      tree(readJob.pullId)
+        .blocks.filter((x) => x.type === 'heading')
+        .map((x) => x.marker),
+      ['700.16'],
+    );
+    assert.ok(!tree(readJob.pullId).meta.heuristicsUsed.includes('user_selected_section_boundary'));
+    // A section that the open page does not print is not guessed at.
+    const wrongPage = await quick(A.id, target(E, '695.5'), {
+      forceRefresh: true,
+      sourceUrl: fixture.origin + fixture.chapter7,
+    });
+    const misplaced = jobFor(await ws.state(), wrongPage);
+    await ws.job('open', misplaced.id);
+    await assert.rejects(ws.job('capture', misplaced.id), /not printed on the open page/);
+    assert.equal(jobFor(await ws.state(), wrongPage).blockedReason, 'user_action_required');
+    await ws.job('cancel', misplaced.id);
     await ws.account('done', A.id);
     await ws.settings({ automationMode: 'automated' });
 

@@ -13,6 +13,7 @@ import {
 } from '../../extract/page';
 import {
   BlockedError,
+  NoSelection,
   SectionNotFound,
   type BlockedSignal,
   type CaptureTarget,
@@ -337,7 +338,10 @@ export const upcodes: SiteAdapter = Object.freeze({
         error instanceof Error ? error.message : 'The viewer could not read the selection.',
       );
     }
-    if ('error' in data) throw new BlockedError('user_action_required', data.message);
+    if ('error' in data) {
+      if (data.error === 'no_selection') throw new NoSelection(data.message);
+      throw new BlockedError('user_action_required', data.message);
+    }
     await driver.renderedMarkers(accountId, data);
     if (driver.currentUrl(accountId) !== url || driver.isLoading(accountId))
       throw new BlockedError(

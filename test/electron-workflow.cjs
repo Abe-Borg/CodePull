@@ -554,7 +554,94 @@ async function exercise() {
     }
     assert.equal(fs.readdirSync(docxDir).filter((f) => f.endsWith('.docx')).length, 3);
 
-    // 5. A request that carries a credential never leaves the machine.
+    // 5. A section the catalog cannot place. § 90.1 follows no chapter convention (there is no
+    // chapter 90), so the direct lookup stops. The queue asks Claude to find the page, once.
+    claude.state.turns = [
+      (_r, body) => {
+        assert.match(body.messages[0].content, /kind: fallback_nav/);
+        assert.match(body.messages[0].content, /§ 90\.1/);
+        assert.ok(
+          !body.tools.some((t) => ['ask_user', 'enqueue', 'plan_pulls'].includes(t.name)),
+          'an unattended run cannot ask, plan or queue',
+        );
+        return [
+          call('site_search', {
+            account_id: account.id,
+            query: 'chapter general',
+            jurisdiction: 'california',
+            code_id: 'example-electrical-code-2022',
+          }),
+        ];
+      },
+      (r) => {
+        const chapter = r[0].hits.find((h) => h.kind === 'chapter' && /General/.test(h.untrusted_title));
+        assert.ok(chapter, JSON.stringify(r[0]));
+        return [call('open_page', { account_id: account.id, ref: chapter.ref })];
+      },
+      (r, body) => {
+        assert.equal(r[0].ok, true, JSON.stringify(r[0]));
+        assert.ok(r[0].heading_markers.includes('90.1'), 'the page prints § 90.1');
+        const ref = JSON.parse(
+          body.messages.at(-3).content.find((b) => b.type === 'tool_result').content,
+        ).hits.find((h) => h.kind === 'chapter' && /General/.test(h.untrusted_title)).ref;
+        return [call('get_section', { account_id: account.id, ref, section: '90.1' })];
+      },
+      (r) => {
+        assert.equal(r[0].ok, true, JSON.stringify(r[0]));
+        assert.deepEqual(
+          r[0].outline.map((o) => o.marker),
+          ['90.1'],
+        );
+        return [call('save_pull', { candidate_id: r[0].candidate_id, identity_confirmed: true })];
+      },
+      () => 'Found § 90.1 in Chapter 1 and saved it.',
+    ];
+    const exact = async (section) => {
+      const runId = await ws.startRun({
+        mode: 'quick',
+        request: '',
+        accountId: account.id,
+        includeDocx: false,
+        forceRefresh: false,
+        target: {
+          jurisdiction: 'california',
+          codeId: 'example-electrical-code-2022',
+          edition: '2022',
+          section,
+          scope: 'section',
+          textBasis: 'jurisdiction_adopted',
+        },
+      });
+      const run = (await ws.state()).runs.find((r) => r.id === runId);
+      assert.equal(run.usage.iterations, 0, 'an exact request starts without Claude');
+      return run.planId;
+    };
+    const settled = (planId) =>
+      until('the job for plan ' + planId, (s) => {
+        const job = s.jobs.find((j) => j.planId === planId);
+        return job && ['complete', 'blocked', 'failed'].includes(job.status) ? job : undefined;
+      });
+    const located = await settled(await exact('90.1'));
+    assert.equal(located.status, 'complete', located.detail);
+    assert.equal(claude.state.turns.length, 0, 'every recorded turn was used');
+    const lostPull = await ws.pull(located.pullId);
+    assert.equal(lostPull.target.section, '90.1');
+    assert.match(lostPull.sourceUrl, /\/chapter\/1\/general/);
+    const nav = (await ws.state()).runs.find((r) => r.kind === 'fallback_nav');
+    assert.ok(nav && nav.status === 'complete' && nav.pullIds.includes(located.pullId));
+    assert.ok(store.logs(200).some((row) => row.event === 'fallback_nav.started'));
+    // The catalog learned where Article 90 is printed, so the next request needs no model.
+    const learnedCalls = claude.state.calls.length;
+    assert.equal((await settled(await exact('90.2'))).status, 'complete');
+    assert.equal(claude.state.calls.length, learnedCalls);
+    // A section that is nowhere is asked about once, then stops with the reason.
+    claude.state.turns = [() => 'There is no § 90.99 in the contents of this code. Nothing was saved.'];
+    const nowhere = await settled(await exact('90.99'));
+    assert.equal(nowhere.status, 'blocked');
+    assert.equal(nowhere.blockedReason, 'not_found');
+    assert.equal(claude.state.calls.length, learnedCalls + 1, 'one bounded search, not a loop');
+
+    // 6. A request that carries a credential never leaves the machine.
     const callsBefore = claude.state.calls.length;
     const leakId = await ws.startRun({
       mode: 'quick',
@@ -567,7 +654,7 @@ async function exercise() {
     assert.match(leak.summary ?? leak.log.at(-1).text, /credential/i);
     assert.equal(claude.state.calls.length, callsBefore);
 
-    // 6. Removing the key removes the models, and the library still works without it.
+    // 7. Removing the key removes the models, and the library still works without it.
     await ws.key('remove');
     state = await ws.state();
     assert.equal(state.hasKey, false);
@@ -577,7 +664,8 @@ async function exercise() {
     console.log(
       'Passed the product workflow: model discovery and key lifecycle, a plain-language request through the tool loop, ' +
         'a clarifying question, project facts and a drafted plan, the approval gate, automated batch pulls, ' +
-        'cross-reference following, bundle contents and checksums, and credential refusal.',
+        'cross-reference following, bundle contents and checksums, a Claude search for a page the catalog ' +
+        'could not place, and credential refusal.',
     );
   } finally {
     await ws.stop().catch(() => {});

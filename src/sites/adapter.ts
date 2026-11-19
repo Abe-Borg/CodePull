@@ -53,6 +53,13 @@ export class BlockedError extends Error {
     this.name = 'BlockedError';
   }
 }
+/** Assisted capture found nothing highlighted. The caller may read the section from the open page instead. */
+export class NoSelection extends BlockedError {
+  constructor(message: string) {
+    super('user_action_required', message);
+    this.name = 'NoSelection';
+  }
+}
 /** The requested heading is not printed on the loaded page. The caller may try another address. */
 export class SectionNotFound extends Error {
   constructor(

@@ -720,6 +720,15 @@ export class Store {
       id,
     );
   }
+  /** Small resumable facts about a job, e.g. that a search for its page was already tried. */
+  jobCheckpoint(id: string, patch?: Record<string, unknown>): Record<string, unknown> {
+    const row = this.one('SELECT checkpoint_json FROM queue_jobs WHERE id=?', id);
+    const current = row ? obj<Record<string, unknown>>(row, 'checkpoint_json', {}) : {};
+    if (!patch) return current;
+    const next = { ...current, ...patch };
+    this.run('UPDATE queue_jobs SET checkpoint_json=? WHERE id=?', JSON.stringify(next), id);
+    return next;
+  }
   jobNote(id: string, note: string | undefined) {
     this.run('UPDATE queue_jobs SET note=? WHERE id=?', note ?? null, id);
   }
@@ -727,7 +736,7 @@ export class Store {
   retryJob(id: string) {
     this.tx(() => {
       this.run(
-        "UPDATE queue_jobs SET status='queued',attempt=0,blocked_reason=NULL,not_before=NULL,finished_at=NULL,updated_at=?,blocked_detail='Waiting in the queue.' WHERE id=?",
+        "UPDATE queue_jobs SET status='queued',attempt=0,blocked_reason=NULL,not_before=NULL,finished_at=NULL,checkpoint_json='{}',updated_at=?,blocked_detail='Waiting in the queue.' WHERE id=?",
         now(),
         id,
       );

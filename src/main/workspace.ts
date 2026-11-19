@@ -20,7 +20,7 @@ import { ElectronViewDriver, pacedDriver, type SitePolicy } from '../browser/dri
 import { Pacing, systemClock, type Clock } from '../browser/pacing';
 import { partitionFor } from '../browser/policy';
 import { expandReferences, knownReferences } from '../db/xrefs';
-import { Store, now } from '../db/store';
+import { Store, exactKey, now } from '../db/store';
 import { derivePartialSection } from '../document/partial';
 import { loadReference, sampleFile, validateTree, VerificationError } from '../document';
 import { readOutline } from '../extract/page';
@@ -31,6 +31,7 @@ import type {
   Bridge,
   CatalogCode,
   CatalogJurisdiction,
+  Job,
   Model,
   Plan,
   PlanItem,
@@ -46,7 +47,13 @@ import {
   runRequest,
   settingsPatch,
 } from '../shared/validation';
-import { BlockedError, type PageCtx, type SiteAdapter } from '../sites/adapter';
+import {
+  BlockedError,
+  NoSelection,
+  SectionNotFound,
+  type PageCtx,
+  type SiteAdapter,
+} from '../sites/adapter';
 import { Catalog } from '../sites/catalog';
 import { getSiteAdapter } from '../sites/registry';
 import { createAgentServices } from './agent-services';
@@ -64,6 +71,8 @@ export interface WorkspaceOptions {
   assetsDir?: string;
   /** Tests pass a recorded Anthropic client. */
   clientFactory?: (key: string) => unknown;
+  /** How often an open account window is checked for a completed sign-in. */
+  signInPollMs?: number;
 }
 
 export class Workspace implements Omit<Bridge, 'subscribe'> {
@@ -84,6 +93,7 @@ export class Workspace implements Omit<Bridge, 'subscribe'> {
   private manual = new Set<string>();
   /** Accounts whose window the user opened. The queue leaves them alone until Done. */
   private browsing = new Set<string>();
+  private watching = new Set<string>();
   private timer?: NodeJS.Timeout;
   private lastHealthCheck = 0;
   constructor(
@@ -128,6 +138,12 @@ export class Workspace implements Omit<Bridge, 'subscribe'> {
       log: (component, event, data, refs) => this.log(component, event, data, refs),
       sanitize: sanitizeError,
       now: () => clock.now(),
+      started: (accountId) => {
+        // Only on request: the user asked to watch pulls as they happen.
+        if (store.settings().showBrowser)
+          void this.driver.show(accountId, label(accountId), undefined, false).catch(() => {});
+      },
+      findPage: (job, signal) => this.findPage(job, signal),
     });
     this.agent = createAgentServices({
       store,
@@ -198,6 +214,87 @@ export class Workspace implements Omit<Bridge, 'subscribe'> {
         })
         .catch(() => {});
     }
+  }
+  /**
+   * A bounded Claude run for a section the catalog could not place: search the code's contents,
+   * confirm the page, pull and save. Returns the saved pull when it is the unit that was asked for.
+   */
+  private async findPage(job: Job, signal: AbortSignal): Promise<string | undefined> {
+    const settings = this.store.settings();
+    if (!settings.acceptedTerms || !(await this.apiKey())) return;
+    if (!this.store.models().some((m) => m.id === settings.model)) return;
+    const t = job.target;
+    const { runId, done } = this.runtime.start({
+      kind: 'fallback_nav',
+      userText:
+        `Find and pull one section. The software could not place § ${t.section} of the code ` +
+        `"${t.codeId}" (edition ${t.edition}, jurisdiction "${t.jurisdiction}") from its own catalog. ` +
+        `Search that code's contents with site_search, confirm the chapter with open_page, then call ` +
+        `get_section naming section ${t.section} and save_pull. Text basis: ${t.textBasis}. ` +
+        `If the section is not on the site, say so and stop.`,
+      options: { accountId: job.accountId, includeDocx: false, forceRefresh: true },
+      model: settings.model,
+    });
+    this.log('queue', 'fallback_nav.started', {}, { jobId: job.id, runId });
+    const halt = () => this.runtime.stop(runId);
+    signal.addEventListener('abort', halt, { once: true });
+    if (signal.aborted) halt();
+    try {
+      const run = await done;
+      // Nobody is watching this run, so a question about its limits is answered with "stop".
+      if (run.status === 'awaiting_user') this.runtime.stop(runId);
+      for (const pullId of run.result.pullIds) {
+        const row = this.store.one("SELECT * FROM pulls WHERE id=? AND status='active'", pullId);
+        if (
+          row &&
+          exactKey(this.store.summary(row).target) === exactKey(t) &&
+          (t.textBasis !== 'model_via_unamended_page' || row.is_model_text)
+        )
+          return pullId;
+      }
+    } finally {
+      signal.removeEventListener('abort', halt);
+      this.agent.forgetRun(runId);
+    }
+    return;
+  }
+  /**
+   * While the user has an account window open, read the session every two seconds and say when
+   * sign-in is confirmed. Only the code site's own pages are read: a third-party sign-in page is
+   * left alone.
+   */
+  private watchSignIn(accountId: string) {
+    if (this.watching.has(accountId)) return;
+    this.watching.add(accountId);
+    let confirmed = 0;
+    const timer = setInterval(() => {
+      if (!this.browsing.has(accountId) || !this.driver.has(accountId)) {
+        this.watching.delete(accountId);
+        return clearInterval(timer);
+      }
+      let host = '';
+      try {
+        host = new URL(this.driver.currentUrl(accountId)).hostname;
+      } catch {
+        // No page yet.
+      }
+      if (!this.adapter.allowedHosts.includes(host) || this.driver.isLoading(accountId)) {
+        confirmed = 0;
+        return;
+      }
+      void this.adapter
+        .checkSession(this.ctx(accountId))
+        .then((s) => {
+          confirmed = s.state === 'signed_in' ? confirmed + 1 : 0;
+          if (confirmed !== 2 || !this.browsing.has(accountId)) return;
+          this.store.session(accountId, s.state, s.reason);
+          this.driver.announce(accountId, 'Signed in. Choose Done to return to CodePull.');
+          this.log('site', 'session.confirmed', {}, { accountId });
+          this.changed();
+        })
+        .catch(() => {});
+    }, this.options.signInPollMs ?? 2000);
+    timer.unref?.();
   }
   private notify(title: string, body: string) {
     this.log('app', 'notice', { title });
@@ -623,6 +720,7 @@ export class Workspace implements Omit<Bridge, 'subscribe'> {
           this.browsing.delete(a.id);
           throw e;
         }
+        this.watchSignIn(a.id);
         break;
       case 'done':
         this.driver.hide(a.id);
@@ -729,19 +827,52 @@ export class Workspace implements Omit<Bridge, 'subscribe'> {
     this.manual.add(a.id);
     this.changed();
     try {
-      const capture = await this.pulls.exclusive(a.id, () =>
-        this.adapter.captureSelection(
-          { ...this.ctx(a.id), driver: pacedDriver(this.driver, this.pacing, () => a.label) },
-          captureTarget(j.target),
-          this.driver.confirmedBanner(a.id),
-        ),
-      );
+      const capture = await this.pulls.exclusive(a.id, async () => {
+        const ctx = this.ctx(a.id);
+        try {
+          return await this.adapter.captureSelection(
+            ctx,
+            captureTarget(j.target),
+            this.driver.confirmedBanner(a.id),
+          );
+        } catch (error) {
+          // Nothing highlighted: read the requested section from the page the user opened.
+          const open = this.adapter.parseViewerURL(this.driver.currentUrl(a.id));
+          if (!(error instanceof NoSelection) || !open?.chapter) throw error;
+          try {
+            return await this.adapter.extractSection(
+              ctx,
+              {
+                finalUrl: this.driver.currentUrl(a.id),
+                chapterUrl: open.chapterUrl,
+                loadedAt: now(),
+                reused: true,
+              },
+              captureTarget(j.target),
+            );
+          } catch (inner) {
+            if (inner instanceof SectionNotFound)
+              throw new BlockedError(
+                'user_action_required',
+                '§ ' +
+                  j.target.section +
+                  ' is not printed on the open page. Open its chapter, or highlight the section, then capture again.',
+              );
+            throw inner;
+          }
+        }
+      });
       if (this.store.job(j.id).status === 'cancelled') return;
       this.store.moveJob(j.id, 'extracting', 'checking', 'Verifying the source, PDF and Word document.');
       this.changed();
-      await this.libraryService.publish(capture, j.target, a.id, a.label, false, (pullId) => {
+      // The page may print no separate heading for a deep subsection; the enclosing unit is what was read.
+      const effective: Target = capture.narrowedSection
+        ? { ...j.target, section: capture.narrowedSection }
+        : j.target;
+      await this.libraryService.publish(capture, effective, a.id, a.label, false, (pullId) => {
         if (this.store.job(j.id).status === 'cancelled') throw Error('Capture cancelled.');
         this.store.finish(j.id, 'complete', 'Capture saved.', null, pullId);
+        if (capture.note) this.store.jobNote(j.id, capture.note);
         for (const linked of this.store.all('SELECT item_id FROM job_items WHERE job_id=?', j.id))
           expandReferences(this.store, String(linked.item_id), capture.tree);
       });

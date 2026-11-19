@@ -461,8 +461,21 @@ export function createAgentServices(deps: AgentServiceDeps) {
                 textBasis: 'jurisdiction_adopted',
               };
         const title = h.kind === 'section' ? (h.section ?? '') + ' ' + h.title : h.title;
+        // The chapter a hit was found on is tried first when something on it is pulled.
+        const page =
+          h.chapter &&
+          adapter.resolveUrl(
+            {
+              jurisdiction: h.jurisdiction,
+              codeId: h.codeId,
+              edition,
+              section: h.chapter.n,
+              scope: { kind: 'chapter' },
+            },
+            { chapters: [h.chapter], outlines: [] },
+          )[0]?.chapterUrl;
         return {
-          ref: issue({ target, title: title.trim() }),
+          ref: issue({ target, title: title.trim(), sourceUrl: page }),
           kind: h.kind,
           jurisdiction: h.jurisdiction,
           code_id: h.codeId,
@@ -483,11 +496,8 @@ export function createAgentServices(deps: AgentServiceDeps) {
         target = {
           ...target,
           section: parsed.data,
-          scope: parsed.data.includes('(')
-            ? 'subsection'
-            : target.scope === 'subsection'
-              ? 'section'
-              : target.scope,
+          // A ref may name a whole chapter or article. Naming a section inside it narrows the pull.
+          scope: parsed.data.includes('(') ? 'subsection' : 'section',
         };
       }
       const custom = args.scope?.kind === 'custom';

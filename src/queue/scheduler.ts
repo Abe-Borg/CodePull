@@ -32,6 +32,13 @@ export interface SchedulerDeps {
     refs?: { accountId?: string; jobId?: string },
   ) => void;
   sanitize: (error: unknown) => string;
+  /** Called when an account begins a job, e.g. to show its window to a user who asked to watch. */
+  started?: (accountId: string) => void;
+  /**
+   * A bounded Claude run that looks for a section the catalog could not place. Resolves to the
+   * saved pull, or to nothing. Asked at most once per job.
+   */
+  findPage?: (job: Job, signal: AbortSignal) => Promise<string | undefined>;
   now?: () => number;
   setTimer?: (fn: () => void, ms: number) => unknown;
   clearTimer?: (handle: unknown) => void;
@@ -172,6 +179,7 @@ export class Scheduler {
       if (!store.moveJob(job.id, 'queued', 'searching', 'Finding the page.', true)) continue;
       const controller = new AbortController();
       this.working.set(accountId, { controller, jobId: job.id });
+      this.deps.started?.(accountId);
       this.deps.changed();
       const cancelled = () => store.job(job.id).status === 'cancelled';
       let stage: Job['status'] = 'searching';
@@ -241,6 +249,49 @@ export class Scheduler {
             : error instanceof VerificationError
               ? 'verification_failed'
               : undefined;
+        if (reason === 'not_found' && this.deps.findPage && !store.jobCheckpoint(job.id).searched) {
+          // The catalog and the numbering convention both missed. Let Claude search the contents once.
+          store.jobCheckpoint(job.id, { searched: true });
+          store.run(
+            'UPDATE queue_jobs SET blocked_detail=?,updated_at=? WHERE id=?',
+            'Asking Claude to find the page.',
+            this.iso(),
+            job.id,
+          );
+          this.deps.changed();
+          const found = await this.deps.findPage(job, controller.signal).catch(() => undefined);
+          if (cancelled()) continue;
+          if (found) {
+            store.tx(() => {
+              store.finish(
+                job.id,
+                'complete',
+                completedPullDetail(store.summary(store.pullRow(found)), false),
+                null,
+                found,
+              );
+              const tree = JSON.parse(String(store.pullRow(found).tree_json));
+              for (const linked of store.all('SELECT item_id FROM job_items WHERE job_id=?', job.id))
+                expandReferences(store, String(linked.item_id), tree);
+            });
+            this.deps.log(
+              'queue',
+              'job.complete',
+              { via: 'fallback_nav' },
+              { accountId, jobId: job.id },
+            );
+            this.deps.changed();
+            continue;
+          }
+          if (controller.signal.aborted) {
+            // The user took the account window. Search again when this job next runs.
+            store.jobCheckpoint(job.id, { searched: false });
+            store.requeue(job.id, 'Waiting in the queue.', undefined, true);
+            this.deps.changed();
+            if (this.stopped) return;
+            continue;
+          }
+        }
         if (reason) {
           store.tx(() => {
             store.finish(job.id, 'blocked', message + ' ' + action[reason], reason);

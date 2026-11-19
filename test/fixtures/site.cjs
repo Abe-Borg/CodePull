@@ -4,6 +4,7 @@
 const origin = 'https://up.codes';
 const electrical = '/viewer/california/example-electrical-code-2022';
 const fire = '/viewer/colorado/example-fire-code-2024';
+const chapter1 = electrical + '/chapter/1/general';
 const chapter6 = electrical + '/chapter/6/special-equipment';
 const chapter7 = electrical + '/chapter/7/special-conditions';
 const chapter9 = fire + '/chapter/9/fire-protection';
@@ -35,7 +36,7 @@ const codesColorado = page(
 const electricalRoot = page(
   'Example Electrical Code 2022 | UpCodes',
   `${chrome('Example Electrical Code 2022')}<main><h1>Example Electrical Code 2022</h1><nav><ol>
-   <li><a href="${electrical}/chapter/1/general">Chapter 1 General</a></li>
+   <li><a href="${chapter1}">Chapter 1 General</a></li>
    <li><a href="${chapter6}">Chapter 6 Special Equipment</a>
      <a href="${chapter6}#695.3">695.3 Placeholder Sources</a></li>
    <li><a href="${chapter7}">Chapter 7 Special Conditions</a></li></ol></nav></main>${footer}`,
@@ -100,6 +101,16 @@ const chapterSix = page(
   </main><aside><h2>Related</h2><p>Code Compare</p></aside>${footer}`,
   listStyles,
 );
+// An article whose number follows no chapter convention: nothing says § 90.1 is printed in Chapter 1.
+const chapterOne = page(
+  'Chapter 1 General | Example Electrical Code 2022 | UpCodes',
+  `${chrome('Example Electrical Code 2022')}<div><span>Adopts With Amendments</span></div><main>
+   <h1>Chapter 1 General</h1><h2 class="article">Article 90 Introduction</h2>
+   <h2 id="90.1">90.1 Sample Purpose</h2><p>The purpose of this sample code is the placeholder safeguarding of persons.</p>
+   <h2 id="90.2">90.2 Sample Scope</h2><p>This sample code covers the placeholder installations described in 90.1.</p>
+   <h2 class="article">Article 110 General Sample Requirements</h2>
+   <h2 id="110.1">110.1 Scope</h2><p>This sample article covers general placeholder requirements.</p></main>${footer}`,
+);
 const chapterSeven = page(
   'Chapter 7 Special Conditions | Example Electrical Code 2022 | UpCodes',
   `${chrome('Example Electrical Code 2022')}<div><span>Adopts With Amendments</span></div><main>
@@ -159,6 +170,7 @@ function createSite() {
     '/codes/colorado': codesColorado,
     [electrical]: electricalRoot,
     [fire]: fireRoot,
+    [chapter1]: chapterOne,
     [chapter6]: chapterSix,
     [chapter7]: chapterSeven,
     [chapter9]: chapterNine,
@@ -182,4 +194,4 @@ function createSite() {
   }
   return { state, handle };
 }
-module.exports = { origin, electrical, fire, chapter6, chapter7, chapter9, createSite };
+module.exports = { origin, electrical, fire, chapter1, chapter6, chapter7, chapter9, createSite };
