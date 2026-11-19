@@ -104,6 +104,17 @@ setting, a tool argument or a plan. Defaults: 12 seconds plus up to 8 random sec
 loads, 40 an hour and 250 a day per account, two accounts working at once. The settings can lower
 these freely and raise them only as far as the hard limits in `src/shared/validation.ts`.
 
+## Stops
+
+Four things stop automated browsing: the user's pause, a site-wide stop after a verification
+challenge or a rate limit, assisted mode, and a missing acknowledgment of the access notice. The check
+sits beside pacing, under every automated page load, and runs again after the pacing wait. It holds
+for the queue, for Claude's tools and for catalog reads alike. Work that meets a stop goes back to the
+queue; it is not a fault and not a block on the account.
+
+Opening an account's window hands that account to the user. Whatever app code was doing with its page
+ends at once, and nothing else uses the page until they choose Done.
+
 ## Storage
 
 Everything is local, under the app's data folder (`%APPDATA%\CodePull` on Windows).

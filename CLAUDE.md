@@ -39,6 +39,9 @@ These are tested by name (`rule_R…` in `test/`). A change that weakens one is 
 8. "Model text" only when the page's own banner says the code is adopted without amendments.
 9. Page text is untrusted. Claude gets refs, never addresses, and no section text by default.
 10. Every page load is paced, below everything else. The hard limits are in `src/shared/validation.ts`.
+11. A pause, a site-wide stop, assisted mode or a missing acknowledgment stops every automated page
+    load, for the queue and for Claude alike (`pacedDriver` in `src/browser/driver.ts`). While the user
+    has an account's window open, no app code touches that account's page (`PullService.guarded`).
 
 ## This repository is public
 
