@@ -8,6 +8,14 @@
  */
 import type { Cell, Span } from '../document/tree';
 
+/** Where a block sits on the page, so its region can be kept as a picture for review. */
+export interface Anchor {
+  path: string;
+  tag: string;
+  width: number;
+  height: number;
+}
+
 export interface VisibleLine {
   kind: 'text';
   text: string;
@@ -24,6 +32,8 @@ export interface VisibleLine {
   markerMarks?: Span['marks'];
   renderedMarkerPath?: string;
   markerMissing?: boolean;
+  /** Only for blocks a check may flag: headings, bold run-ins and items whose marker is missing. */
+  anchor?: Anchor;
 }
 export interface VisibleTable {
   kind: 'table';
@@ -31,6 +41,7 @@ export interface VisibleTable {
   header: Cell[][];
   rows: Cell[][];
   raw: string[];
+  anchor?: Anchor;
 }
 export interface VisibleGap {
   kind: 'gap';
@@ -39,6 +50,7 @@ export interface VisibleGap {
   table?: boolean;
   /** A picture the main process may capture: where it is, its tag and its printed size. */
   capture?: { path: string; tag: string; width: number; height: number; equation: boolean };
+  anchor?: Anchor;
   /** Filled in by the main process when the picture was captured. The gap becomes an image. */
   image?: {
     sha256: string;
@@ -447,6 +459,15 @@ export function domKit() {
     right = Math.min(r.right, right + 3);
     bottom = Math.min(r.bottom, bottom + 3);
     return { left, top, width: right - left, height: bottom - top };
+  }
+  function anchorOf(el: Element): Anchor {
+    const r = drawnBox(el);
+    return {
+      path: elementPath(el),
+      tag: el.localName,
+      width: Math.round(r.width * 100) / 100,
+      height: Math.round(r.height * 100) / 100,
+    };
   }
   function elementPath(element: Element) {
     const parts: string[] = [];
@@ -1161,6 +1182,8 @@ export function domKit() {
     return blocks.map((b) =>
       b.kind === 'text'
         ? {
+            // Paths cost room on a long chapter: only blocks a check may flag carry one.
+            ...((b.heading || b.boldPrefix > 0 || b.markerMissing) && { anchor: anchorOf(b.el) }),
             kind: 'text' as const,
             text: b.text,
             raw: b.text,
@@ -1181,6 +1204,7 @@ export function domKit() {
               header: b.header,
               rows: b.rows,
               raw: b.raw,
+              anchor: anchorOf(b.el),
             }
           : {
               kind: 'gap' as const,
@@ -1188,6 +1212,7 @@ export function domKit() {
               figure: b.figure,
               table: b.table,
               capture: b.capture,
+              anchor: anchorOf(b.el),
             },
     );
   }

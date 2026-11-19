@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { blockedByStatus } from '../../browser/policy';
 import { findCrossReferences } from '../../document/references';
+import { flaggedBlocks } from '../../document/verify';
 import { buildCapture } from '../../extract/build-tree';
 import {
   harvestLinks,
@@ -25,6 +26,7 @@ import {
   type PageMeta,
   type ResolvedUrl,
   type SiteAdapter,
+  type SourceCapture,
   type TypeSaved,
   type TocChapter,
 } from '../adapter';
@@ -105,6 +107,23 @@ const withImages = <T extends { tree: { blocks: { type: string }[] } }>(
   images: Record<string, Buffer>,
 ): T & { images?: Record<string, Buffer> } =>
   Object.keys(images).length ? { ...capture, images } : capture;
+
+/**
+ * For review: a picture of the source region of each block a check will flag, taken now, while the
+ * page is open. An empty capture just means no picture. The page must not have changed meanwhile.
+ */
+async function cropFlagged(ctx: PageCtx, capture: SourceCapture, url: string): Promise<SourceCapture> {
+  const { anchors, ...rest } = capture;
+  const flagged = flaggedBlocks(capture.tree, capture.rawLines, capture.boundaryConfirmed);
+  if (!flagged.length) return rest;
+  const targets = flagged.flatMap((id) => (anchors?.[id] ? [{ key: id, ...anchors[id]! }] : []));
+  const shots = targets.length
+    ? await ctx.driver.captureElements(ctx.accountId, targets, ctx.signal).catch(() => new Map())
+    : new Map();
+  const crops: Record<string, Buffer> = {};
+  if (ctx.driver.currentUrl(ctx.accountId) === url) for (const [id, shot] of shots) crops[id] = shot.png;
+  return { ...rest, review: { flagged: flagged.length, crops } };
+}
 type Link = { path: string; label: string };
 
 function locateSpec(target: CaptureTarget): LocateSpec {
@@ -497,7 +516,11 @@ export const upcodes: SiteAdapter = Object.freeze({
       signals: data.signals,
       reused: opened.reused,
     });
-    return withImages(buildCapture(source, target, data, ADAPTER_VERSION), images);
+    return cropFlagged(
+      ctx,
+      withImages(buildCapture(source, target, data, ADAPTER_VERSION), images),
+      url,
+    );
   },
 
   async captureSelection(ctx: PageCtx, target: CaptureTarget, confirmedBanner?: string) {
@@ -541,6 +564,10 @@ export const upcodes: SiteAdapter = Object.freeze({
       );
     if (Buffer.byteLength(JSON.stringify(data)) > 5_000_000)
       throw new BlockedError('layout_changed', 'The selected section exceeds the capture size limit.');
-    return withImages(buildCapture(parseViewerURL(url), target, data, ADAPTER_VERSION), images);
+    return cropFlagged(
+      ctx,
+      withImages(buildCapture(parseViewerURL(url), target, data, ADAPTER_VERSION), images),
+      url,
+    );
   },
 } satisfies SiteAdapter & { isViewer(url: string): boolean; adoptionLabel(text: string): boolean });

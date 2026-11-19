@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { Store, now, type Artifact } from '../db/store';
 import {
+  flaggedBlocks,
   flattenBlock,
   findCrossReferences,
   validateTree,
@@ -62,6 +63,8 @@ export interface Capture {
   adoptionTable?: unknown;
   /** The pictures of the tree's image blocks, by sha256. */
   images?: Record<string, Buffer>;
+  /** Pictures of the flagged blocks' source regions, for review in the app only. */
+  review?: { flagged: number; crops: Record<string, Buffer> };
 }
 /** A verified capture whose documents are written but which is not yet in the library. */
 export interface Staged {
@@ -108,6 +111,22 @@ export class Library {
     return out;
   }
   /**
+   * The pictures of a pull's flagged source regions, kept for review, by block ID. Local only: they
+   * are shown in the viewer and are never exported, bundled or sent anywhere.
+   */
+  crops(id: string, tree: SectionTree): Record<string, Buffer> {
+    const folder = path.join(path.dirname(this.file(id, 'tree_json')), 'review');
+    const out: Record<string, Buffer> = {};
+    for (const b of tree.blocks) {
+      try {
+        out[b.id] = readFileSync(path.join(folder, b.id + '.png'));
+      } catch {
+        // No picture for this block.
+      }
+    }
+    return out;
+  }
+  /**
    * Verify the capture against its source lines, render the PDF and Word documents, and verify
    * those too. Throws VerificationError when any check fails; nothing is kept in that case.
    */
@@ -132,6 +151,10 @@ export class Library {
         appVersion: this.version,
         outputDir: folder,
         includeAdoptionTable,
+        review: c.review && {
+          flagged: c.review.flagged,
+          kept: Object.keys(c.review.crops).length,
+        },
       });
     } catch (e) {
       this.staging.delete(id);
@@ -140,6 +163,13 @@ export class Library {
     try {
       const rawFile = path.join(folder, 'raw.txt');
       await fs.writeFile(rawFile, c.rawLines.join('\n'), 'utf8');
+      // Pictures of the source for review stay here, beside the tree. No export reads this folder.
+      const crops = Object.entries(c.review?.crops ?? {}).filter(([blockId]) =>
+        /^[\w-]{1,40}$/.test(blockId),
+      );
+      if (crops.length) await fs.mkdir(path.join(folder, 'review'));
+      for (const [blockId, png] of crops)
+        await fs.writeFile(path.join(folder, 'review', blockId + '.png'), png, { mode: 0o600 });
       const files: Record<string, string> = {
         pdf: result.pdfPath,
         docx: result.docxPath,
@@ -306,7 +336,11 @@ export class Library {
       ...p,
       blocks,
       derivedFrom: r.derived_from ? String(r.derived_from) : undefined,
-      html: treeToHtml(tree, { viewer: true, images: this.images(id, tree) }),
+      html: treeToHtml(tree, {
+        viewer: true,
+        images: this.images(id, tree),
+        crops: this.crops(id, tree),
+      }),
       checks,
       banner: tree.meta.adoptionBannerRaw ?? '',
       versions: history,
@@ -329,20 +363,26 @@ export class Library {
       String(new Date().getFullYear()),
       id + '-render-' + randomUUID(),
     );
+    const rawLines = JSON.parse(
+      await fs.readFile(
+        path.join(path.dirname(this.file(id, 'tree_json')), 'source-lines.json'),
+        'utf8',
+      ),
+    ) as string[];
+    const boundaryConfirmed = !report.warnings.some((w) => w.code === 'boundary_unconfirmed');
     const result = await writeVerifiedArtifacts({
       tree,
       images: this.images(id, tree),
-      rawLines: JSON.parse(
-        await fs.readFile(
-          path.join(path.dirname(this.file(id, 'tree_json')), 'source-lines.json'),
-          'utf8',
-        ),
-      ) as string[],
+      review: {
+        flagged: flaggedBlocks(tree, rawLines, boundaryConfirmed).length,
+        kept: Object.keys(this.crops(id, tree)).length,
+      },
+      rawLines,
       outputDir: folder,
       accountLabel: p.accountLabel,
       appVersion: this.version,
       identity: p.target,
-      boundaryConfirmed: !report.warnings.some((w) => w.code === 'boundary_unconfirmed'),
+      boundaryConfirmed,
       includeAdoptionTable: options.includeAdoptionTable,
     });
     try {

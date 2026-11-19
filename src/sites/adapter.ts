@@ -24,6 +24,14 @@ export interface SourceCapture {
   adoptionTable?: Extract<Block, { type: 'table' }>;
   /** The pictures of the tree's image blocks, by sha256. Kept beside the tree, never in it. */
   images?: Record<string, Buffer>;
+  /** Where flaggable blocks sit on the page, by block ID. Used at capture time only. */
+  anchors?: Record<string, import('../extract/page').Anchor>;
+  /**
+   * For review: the blocks a check flags, and a picture of the source region of each that could
+   * be taken, by block ID. Kept in the local library only: never in a document, a bundle or
+   * anything sent to Claude.
+   */
+  review?: { flagged: number; crops: Record<string, Buffer> };
 }
 /** One element of the page to keep as a picture: where it is and how big the reader saw it. */
 export interface CaptureRequest {

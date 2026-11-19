@@ -295,9 +295,17 @@ const figureSection = `
     c.strokeStyle = '#245'; c.lineWidth = 3; c.strokeRect(10, 10, 220, 70); c.beginPath(); c.moveTo(20, 70); c.lineTo(120, 20); c.lineTo(220, 70); c.stroke(); })();</script>
   <img width="200" height="80" src="${white}" alt="">
   <p>Sample figures not shown shall be approved.</p>`;
+// Blocks a check flags: a heading with no text before the next, and embedded content that is
+// not text. Their source regions are kept as pictures for review.
+const reviewSection = `
+  <h2 id="201.11">201.11 Sample Review</h2>
+  <section><h3>(A) Sample Heading Alone</h3></section>
+  <section><h3>(B) Sample Following Heading</h3><p>Sample text under the following heading.</p></section>
+  <iframe width="260" height="90" srcdoc="<p>Sample embedded viewer</p>"></iframe>
+  <p>Sample closing text for the review samples.</p>`;
 const mechanicalTwo = mechanicalPage(
   'Chapter 2 Formatting Samples',
-  `<h1>Chapter 2 Formatting Samples</h1>${formattingSections}${chromeSection}${tableSection}${figureSection}
+  `<h1>Chapter 2 Formatting Samples</h1>${formattingSections}${chromeSection}${tableSection}${figureSection}${reviewSection}
    <h2 id="201.99">201.99 Sample Closing</h2><p>This placeholder section closes the samples.</p>`,
   formattingStyles,
 );

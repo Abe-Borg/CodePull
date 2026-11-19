@@ -221,6 +221,8 @@ export function treeToHtml(
     includeAdoptionTable?: boolean;
     embedFonts?: boolean;
     images?: TreeImages;
+    /** Viewer only: pictures of flagged blocks' source regions, shown beside each block. */
+    crops?: Readonly<Record<string, Buffer>>;
   } = {},
 ): string {
   const blocks = exportBlocks(tree, opts.includeAdoptionTable);
@@ -228,7 +230,7 @@ export function treeToHtml(
     const indent = (b.type === 'heading' ? Math.max(0, b.depth - 1) : b.depth) * 18;
     const attr = opts.viewer ? ' data-block-id="' + escapeHtml(b.id) + '"' : '';
     const keep = i < blocks.length - 1 && keepsWithNext(b) ? ' class="kn"' : '';
-    return (
+    const html =
       '<div' +
       attr +
       keep +
@@ -236,10 +238,25 @@ export function treeToHtml(
       indent +
       'px">' +
       blockHtml(b, opts.images) +
-      '</div>'
-    );
+      '</div>';
+    // In the viewer a flagged block sits beside a picture of the page it came from.
+    const crop = opts.viewer ? opts.crops?.[b.id] : undefined;
+    return crop
+      ? '<div class="review"><div class="mine">' +
+          html +
+          '</div><figure class="source"><img alt="The source page at this block" src="data:image/png;base64,' +
+          crop.toString('base64') +
+          '"><figcaption>On the source page</figcaption></figure></div>'
+      : html;
   });
-  const css = (opts.embedFonts === false ? '' : fonts()) + printStyle;
+  const reviewStyle =
+    opts.viewer && opts.crops && Object.keys(opts.crops).length
+      ? '@media screen{body{max-width:10in}}.review{display:flex;gap:14px;align-items:flex-start;' +
+        'border-left:3px solid #d8a13a;padding-left:8px;margin:4px 0}.review .mine{flex:1;min-width:0}' +
+        '.source{flex:0 0 42%;margin:0;border:1px dashed #c9b27c;padding:4px;background:#fffdf6}' +
+        '.source img{display:block;max-width:100%;height:auto}.source figcaption{font-size:8pt;color:#7a6a3c}'
+      : '';
+  const css = (opts.embedFonts === false ? '' : fonts()) + printStyle + reviewStyle;
   return (
     '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'; font-src data:; img-src data:"><title>' +
     escapeHtml(tree.meta.headerLine) +

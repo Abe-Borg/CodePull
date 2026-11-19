@@ -8,7 +8,7 @@ import {
   type Span,
 } from '../document/tree';
 import { reviewHints } from '../document/hints';
-import type { DomCapture, VisibleLine } from './page';
+import type { Anchor, DomCapture, VisibleLine } from './page';
 import {
   BlockedError,
   type CaptureTarget,
@@ -219,12 +219,20 @@ export function buildCapture(
     levels[levels.length - 1]!.last = ordinal;
     return levels.length - 1;
   };
-  const nextBase = () => ({
-    id: 'b' + String(blocks.length + 1).padStart(4, '0'),
-    depth,
-    domRef: { index: rawLines.length },
-  });
+  // Where each flaggable block sits on the page: the first block made from a line that has one.
+  const anchors: Record<string, Anchor> = {};
+  let current: DomCapture['lines'][number] | undefined;
+  const anchored = new Set<object>();
+  const nextBase = () => {
+    const id = 'b' + String(blocks.length + 1).padStart(4, '0');
+    if (current?.anchor && !anchored.has(current)) {
+      anchors[id] = current.anchor;
+      anchored.add(current);
+    }
+    return { id, depth, domRef: { index: rawLines.length } };
+  };
   for (const line of data.lines) {
+    current = line;
     if (line.kind === 'gap' && line.image && line.capture) {
       // A picture the page drew, kept as it is. It adds no source line: it holds no text.
       blocks.push({
@@ -523,6 +531,7 @@ export function buildCapture(
     narrowedSection,
     outline: data.outline,
     adoptionTable,
+    anchors,
   };
 }
 export type { VisibleLine };

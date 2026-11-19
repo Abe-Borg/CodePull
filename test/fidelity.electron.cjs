@@ -196,6 +196,10 @@ async function pull(chapter, section, extra = {}, context = ctx) {
   const capture = await adapter.extractSection(context, opened, target);
   const result = await writeVerifiedArtifacts({
     ...capture,
+    review: capture.review && {
+      flagged: capture.review.flagged,
+      kept: Object.keys(capture.review.crops).length,
+    },
     identity: target,
     accountLabel: 'Fixture account',
     appVersion: 'test',
@@ -851,6 +855,72 @@ check(
     store.close?.();
   },
 );
+
+// ───────── 8. Review aid: the source beside a flagged block ─────────
+
+check(
+  'review: each flagged block keeps a picture of its source region, in the library and the viewer only',
+  async () => {
+    const { capture, tree, pdf, docx, result } = await pull(site.mech2, '201.11');
+    const alone = tree.blocks.find((b) => b.type === 'heading' && b.marker === '(A)');
+    const gap = tree.blocks.find((b) => b.type === 'gap');
+    assert.equal(gap.reason, 'extraction_unsupported_node');
+    assert.equal(capture.review.flagged, 2);
+    assert.deepEqual(Object.keys(capture.review.crops).sort(), [alone.id, gap.id].sort());
+    for (const png of Object.values(capture.review.crops))
+      assert.equal(png.subarray(1, 4).toString(), 'PNG', 'a picture of the page');
+    assert.deepEqual(result.report.checks.V9, { ok: true, details: { flagged: 2, kept: 2 } });
+    // The documents hold code text only: no picture of the source.
+    assert.equal(
+      pdf.reduce((n, p) => n + p.images, 0),
+      0,
+    );
+    assert.ok(!docx.xml.includes('<w:drawing>'));
+    const store = new Store(
+      path.join(work, 'review.db'),
+      path.join(__dirname, '..', 'src', 'db', 'migrations'),
+    );
+    const library = new Library(store, path.join(work, 'review-library'), 'test');
+    const target = { ...M, section: '201.11', scope: 'section', textBasis: 'jurisdiction_adopted' };
+    const id = library.commit(await library.stage(capture, target, null, 'Fixture account', false));
+    const folder = path.dirname(library.file(id, 'tree_json'));
+    for (const blockId of [alone.id, gap.id])
+      assert.ok(fs.existsSync(path.join(folder, 'review', blockId + '.png')), 'kept beside the tree');
+    const detail = library.detail(id);
+    assert.equal(
+      (detail.html.match(/<div class="review">/g) ?? []).length,
+      2,
+      'beside each flagged block',
+    );
+    assert.match(
+      detail.checks.find((c) => c.id === 'V9').detail,
+      /^2 of 2 flagged blocks have a picture/,
+    );
+    const sidecar = JSON.stringify(library.sidecar(id));
+    assert.ok(!sidecar.includes('iVBORw0KGgo'), '.pull.json carries no picture');
+    const out = fs.mkdtempSync(path.join(work, 'export-'));
+    await library.exportPull(id, 'pdf', out);
+    assert.deepEqual(
+      fs
+        .readdirSync(out)
+        .map((f) => path.extname(f))
+        .sort(),
+      ['.json', '.pdf'],
+      'an export carries the document and its provenance only',
+    );
+  },
+);
+
+check('review: when the window draws nothing, a flagged block simply has no picture', async () => {
+  const hidden = { ...ctx, driver: { ...ctx.driver, captureElements: async () => new Map() } };
+  const { capture, result } = await pull(site.mech2, '201.11', {}, hidden);
+  assert.deepEqual(capture.review, { flagged: 2, crops: {} });
+  assert.deepEqual(result.report.checks.V9, {
+    ok: true,
+    skipped: true,
+    details: { flagged: 2, kept: 0 },
+  });
+});
 
 // ───────── 6. Site chrome inside a section ─────────
 

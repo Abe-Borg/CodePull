@@ -7,6 +7,7 @@ import { renderDocx } from './word';
 import { type SectionTree, validateTree } from './tree';
 import {
   VerificationError,
+  type ReviewPictures,
   type DocumentLayout,
   type VerifyInput,
   verifyDocx,
@@ -166,7 +167,7 @@ function missingPictures(tree: SectionTree, images: TreeImages = {}): string[] {
 }
 
 export async function writeVerifiedArtifacts(
-  input: VerifyInput & { outputDir: string; images?: TreeImages },
+  input: VerifyInput & { outputDir: string; images?: TreeImages; review?: ReviewPictures },
 ) {
   const tree = validateTree(input.tree);
   const report = verifySource({ ...input, tree });
@@ -177,6 +178,12 @@ export async function writeVerifiedArtifacts(
     report.status = 'failed';
   }
   if (report.status === 'failed') throw new VerificationError(report);
+  // V9: pictures of the flagged blocks' source regions, kept in the library for the reviewer.
+  // Only the two counts enter the report; the pictures never do.
+  if (input.review?.flagged) {
+    const details = { flagged: input.review.flagged, kept: input.review.kept };
+    report.checks.V9 = details.kept ? { ok: true, details } : { ok: true, skipped: true, details };
+  }
   const images = input.images ?? {};
   const destination = path.resolve(input.outputDir);
   await mkdir(path.dirname(destination), { recursive: true });

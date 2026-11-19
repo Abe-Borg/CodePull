@@ -39,6 +39,11 @@ export interface VerifyReport {
 export interface DocumentLayout {
   tables: Record<string, { scale: number; landscape: boolean }>;
 }
+/** Pictures of the source kept for review (check V9): how many blocks were flagged and kept. */
+export interface ReviewPictures {
+  flagged: number;
+  kept: number;
+}
 export interface VerifyInput {
   tree: SectionTree;
   rawLines: string[];
@@ -72,6 +77,21 @@ function ordinal(marker: string): { kind: string; value: number } | undefined {
         kind: value === value.toLowerCase() ? 'letter' : 'capital',
         value: value.toUpperCase().charCodeAt(0) - 64,
       };
+}
+
+/**
+ * The blocks a person must compare with the source: every gap, and every block a warning points
+ * at. They are the ones whose source region is kept as a picture for review.
+ */
+export function flaggedBlocks(tree: SectionTree, rawLines: string[], boundaryConfirmed?: boolean) {
+  const { warnings } = verifySource({
+    tree,
+    rawLines,
+    boundaryConfirmed,
+    accountLabel: 'review',
+    appVersion: 'review',
+  });
+  return [...new Set(warnings.flatMap((w) => (w.blockId ? [w.blockId] : [])))];
 }
 
 export function verifySource({
