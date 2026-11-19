@@ -54,6 +54,8 @@ async function exercise() {
     notify: (title, body) => notices.push([title, body]),
     assetsDir: path.join(project, 'assets'),
     signInPollMs: 100,
+    // CI machines may have no keyring. The operating system's encryption is still used.
+    passwordEncryption: async () => true,
   });
   const until = async (label, check, timeoutMs = 40_000) => {
     const end = Date.now() + timeoutMs;
@@ -104,13 +106,9 @@ async function exercise() {
   };
   try {
     ws.start();
+    // Nothing touches the site before the source-access notice is accepted.
+    assert.equal((await ws.state()).settings.acceptedTerms, false);
     await ws.settings({ acceptedTerms: true });
-    // Nothing is opened automatically until the user chooses that, knowing the site's position.
-    assert.equal((await ws.state()).settings.automationMode, 'assistive');
-    await assert.rejects(ws.settings({ automationMode: 'automated' }), /needs your acknowledgment/);
-    assert.equal((await ws.state()).settings.automationMode, 'assistive');
-    await ws.settings({ automationAcknowledged: true, automationMode: 'automated' });
-    assert.equal((await ws.state()).settings.automationMode, 'automated');
     await ws.account('add', '', 'Account A');
     await ws.account('add', '', 'Account B');
     const [A, B] = (await ws.state()).accounts;
@@ -366,6 +364,108 @@ async function exercise() {
     await ws.account('done', A.id);
     await finished(stuck);
 
+    // 6b. A saved password: when the site signs the account out, CodePull signs in again on the
+    // site's own form and the pull carries on. The user is not needed. Each pull below is on the
+    // other chapter from the one before, so it loads a page and meets the sign-out.
+    const secret = a.state.account.password;
+    const email = a.state.account.email;
+    const signBackIn = async (job) => {
+      // What the user does after a stop: sign in by hand, then let the pull run.
+      await ws.job('retry', jobFor(await ws.state(), job).id);
+      a.state.expired = false;
+      await ws.account('open', A.id);
+      await ws.driver.show(A.id, 'Account A', fixture.origin + '/home');
+      await ws.account('done', A.id);
+      await finished(job);
+    };
+    await assert.rejects(
+      ws.sitePassword(A.id, { username: ' ', password: secret }),
+      /Enter the address/,
+    );
+    assert.equal((await ws.state()).accounts.find((x) => x.id === A.id).hasSavedPassword, false);
+    await ws.sitePassword(A.id, { username: email, password: secret });
+    assert.equal((await ws.state()).accounts.find((x) => x.id === A.id).hasSavedPassword, true);
+    a.state.expired = true;
+    const signedOut = await quick(A.id, target(E, '700.12'), { forceRefresh: true });
+    await finished(signedOut);
+    assert.deepEqual(a.state.signIns, ['accepted']);
+    state = await ws.state();
+    assert.notEqual(state.accounts.find((x) => x.id === A.id).status, 'expired');
+    assert.ok(state.accounts.find((x) => x.id === A.id).autoSignedInAt);
+    for (const never of ['/sign-up', '/forgot', '/pricing'])
+      assert.ok(!a.state.requests.includes(never), never + ' was opened while signing in');
+    // A second sign-out soon after is not answered with another sign-in: something is wrong.
+    a.state.expired = true;
+    const soonAfter = await quick(A.id, target(E, '695.3'), { forceRefresh: true });
+    const tooSoon = await finished(soonAfter, 'blocked');
+    assert.equal(tooSoon.blockedReason, 'session_expired');
+    assert.match(tooSoon.detail, /within half an hour/);
+    assert.deepEqual(a.state.signIns, ['accepted']);
+    assert.equal((await ws.state()).accounts.find((x) => x.id === A.id).status, 'expired');
+    await signBackIn(soonAfter);
+    // A password the site refuses stops the account once. It is not tried again.
+    await ws.sitePassword(A.id, { username: email, password: 'not the password' });
+    a.state.expired = true;
+    const badPassword = await quick(A.id, target(E, '700.16'), { forceRefresh: true });
+    const wrong = await finished(badPassword, 'blocked');
+    assert.equal(wrong.blockedReason, 'session_expired');
+    assert.match(wrong.detail, /did not accept the saved password/);
+    assert.deepEqual(a.state.signIns, ['accepted', 'refused']);
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    assert.deepEqual(a.state.signIns, ['accepted', 'refused'], 'a refused password is not retried');
+    await signBackIn(badPassword);
+    // A verification code is the user's to answer. CodePull stops there.
+    await ws.sitePassword(A.id, { username: email, password: secret });
+    a.state.askCode = true;
+    a.state.expired = true;
+    const coded = await quick(A.id, target(E, '695.5'), { forceRefresh: true });
+    const asked = await finished(coded, 'blocked');
+    assert.match(asked.detail, /verification code/);
+    assert.deepEqual(a.state.signIns, ['accepted', 'refused', 'code']);
+    a.state.askCode = false;
+    await signBackIn(coded);
+    // The password is nowhere but in its encrypted file: not in the database, the log, or any
+    // other file CodePull or its browser wrote.
+    const holders = [];
+    const locked = [];
+    const walk = (dir) => {
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) {
+          walk(full);
+          continue;
+        }
+        let bytes;
+        try {
+          bytes = fs.readFileSync(full);
+        } catch (error) {
+          // On Windows, Chromium keeps some of its own profile files locked while it runs.
+          if (!['EBUSY', 'EPERM', 'EACCES'].includes(error.code)) throw error;
+          locked.push(path.relative(workDir, full));
+          continue;
+        }
+        if (bytes.includes(secret)) holders.push(path.relative(workDir, full));
+      }
+    };
+    walk(workDir);
+    assert.deepEqual(holders, [], 'the saved password was found in plain text');
+    // Every file CodePull writes itself was read. Only the browser profile may hold locked files.
+    const profile = path.relative(workDir, path.join(workDir, 'browser-profile'));
+    assert.deepEqual(
+      locked.filter((file) => !file.startsWith(profile + path.sep)),
+      [],
+      'a file CodePull writes could not be read',
+    );
+    assert.ok(!JSON.stringify(store.logs()).includes(email), 'the sign-in name reached the log');
+    assert.equal(
+      Number(store.one('SELECT has_saved_password n FROM accounts WHERE id=?', A.id).n),
+      1,
+      'only the fact that a password is saved is in the database',
+    );
+    await ws.sitePassword(A.id, null);
+    assert.equal((await ws.state()).accounts.find((x) => x.id === A.id).hasSavedPassword, false);
+    assert.ok(!fs.existsSync(path.join(workDir, 'site-passwords', A.id + '.bin')));
+
     // 7. A rate limit stops the whole site until the user resumes.
     a.state.limited = true;
     const limited = await quick(A.id, target(E, '700.16'), { forceRefresh: true });
@@ -573,8 +673,9 @@ async function exercise() {
     assert.ok(outline.includes('"heading":true'));
     for (const word of ['placeholder', 'Sample', 'sample']) assert.ok(!outline.includes(word), word);
 
-    // 12. Assisted mode: nothing navigates by itself. The user selects, the same checks apply.
-    await ws.settings({ automationMode: 'assistive' });
+    // 12. Capture by hand, the recovery for a pull that could not be read. With the queue paused
+    // nothing navigates by itself; the user selects, and the same checks apply.
+    await ws.pause(true);
     const loadsBefore = a.state.requests.length;
     const byHand = await quick(A.id, target(E, '700.12'), {
       forceRefresh: true,
@@ -631,7 +732,7 @@ async function exercise() {
     assert.equal(jobFor(await ws.state(), wrongPage).blockedReason, 'user_action_required');
     await ws.job('cancel', misplaced.id);
     await ws.account('done', A.id);
-    await ws.settings({ automationMode: 'automated' });
+    await ws.pause(false);
 
     // 13. A capture interrupted by a crash returns to the queue for the same account.
     const interrupted = await quick(A.id, target(E, '700.16'), { forceRefresh: true });
@@ -655,11 +756,11 @@ async function exercise() {
     console.log(
       'Passed automated pulls: exact address, learned and conventional chapter lookup, contents read, chapter reuse, pacing limits, ' +
         'run-in and semantic headings, lists, titled paragraphs, amendments, narrowed subsection, model-text banner, library reuse, ' +
-        'expired session without account switching, a site-wide stop that holds for every automated load, handing an account to the user, ' +
+        'expired session without account switching, signing in again with a saved password (and stopping on a refused password, a verification code or a repeat sign-out), a site-wide stop that holds for every automated load, handing an account to the user, ' +
         'reuse of a loaded chapter at the page-load limit, a stop that only Resume clears, a human check served as "denied", ' +
         'a server fault retried, an account stopped after three unreadable pulls, a watch window that loads nothing, ' +
         'network retry, not-found stop, manual reassignment, ' +
-        'forbidden addresses, text-free diagnostics, assisted capture and crash recovery.',
+        'forbidden addresses, text-free diagnostics, capture by hand and crash recovery.',
     );
   } finally {
     await ws.stop().catch(() => {});

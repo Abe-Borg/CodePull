@@ -3,8 +3,6 @@ import type { CrossReference } from '../document/references';
 import type { OutlineEntry } from '../extract/page';
 import type { BlockReason, TextBasis } from '../shared/bridge';
 
-export type AccessMode = 'assistive' | 'automated';
-
 export interface CaptureTarget {
   jurisdiction: string;
   codeId: string;
@@ -53,7 +51,7 @@ export class BlockedError extends Error {
     this.name = 'BlockedError';
   }
 }
-/** Assisted capture found nothing highlighted. The caller may read the section from the open page instead. */
+/** Capture by hand found nothing highlighted. The caller may read the section from the open page instead. */
 export class NoSelection extends BlockedError {
   constructor(message: string) {
     super('user_action_required', message);
@@ -183,7 +181,17 @@ export interface SiteDriver {
   settle(accountId: string, signal?: AbortSignal): Promise<void>;
   /** What is showing is not a readable page. The next read of it must load it afresh. */
   invalidate(accountId: string): void;
+  /** Paced load of the site's home or sign-in page, to sign in with the saved password. */
+  openSignIn(
+    accountId: string,
+    url: string,
+    opts?: { timeoutMs?: number; signal?: AbortSignal },
+  ): Promise<{ status: number; url: string }>;
+  /** Wait as for a page load, before an action on the page that loads one, such as submitting. */
+  pace(accountId: string, signal?: AbortSignal): Promise<void>;
 }
+/** Puts the saved username or password into the field that holds the focus. Main process only. */
+export type TypeSaved = (field: 'username' | 'password') => Promise<void>;
 export interface PageCtx {
   driver: SiteDriver;
   accountId: string;
@@ -199,7 +207,6 @@ export interface SiteAdapter {
   readonly version: string;
   /** Release switch. A disabled adapter is never offered or driven. */
   readonly enabled: boolean;
-  readonly supportedModes: readonly AccessMode[];
   readonly allowedHosts: readonly string[];
   /** Extra hosts allowed only while the user is signing in by hand. */
   readonly loginAllowedHosts: readonly string[];
@@ -211,6 +218,8 @@ export interface SiteAdapter {
   permittedNavigation(url: string, interactive?: boolean): boolean;
   /** The pages app code may load by itself: codes, chapters and code lists. Nothing else. */
   permittedAutomated(url: string): boolean;
+  /** Where a sign-in with the saved password may start. */
+  permittedSignIn(url: string): boolean;
   /** Why the site sent an automated load to an address that was refused. */
   refusedDestination(url: string): BlockReason;
   parseViewerURL(url: string): ViewerIdentity | null;
@@ -224,6 +233,13 @@ export interface SiteAdapter {
   readToc(ctx: PageCtx, code: { jurisdiction: string; codeId: string }): Promise<TocChapter[]>;
   /** Read-only. Never submits a form. */
   checkSession(ctx: PageCtx): Promise<SessionState>;
+  /**
+   * Sign in with the saved password, on the site's own form. The adapter never holds either value:
+   * it focuses a field and `type` fills it from the main process. Every page load is paced.
+   * Resolves once the site shows a signed-in session. Throws BlockedError when it does not, and on
+   * a human check, a verification code or a third-party sign-in, none of which it attempts.
+   */
+  signIn(ctx: PageCtx, type: TypeSaved): Promise<void>;
   detectBlocked(ctx: PageCtx): Promise<BlockedSignal | null>;
   /** True when this chapter is loaded in the account's view and fresh enough to read as it is. */
   isLoaded(ctx: PageCtx, url: ResolvedUrl): boolean;
@@ -236,7 +252,7 @@ export interface SiteAdapter {
   extractPageMeta(ctx: PageCtx, opened: OpenedPage, edition: string): Promise<PageMeta>;
   /** DOM to verified-ready tree. Throws SectionNotFound when the heading is not on the page. */
   extractSection(ctx: PageCtx, opened: OpenedPage, target: CaptureTarget): Promise<SourceCapture>;
-  /** Assisted mode: read what the user highlighted in the visible account window. */
+  /** Capture by hand: read what the user highlighted in the visible account window. */
   captureSelection(
     ctx: PageCtx,
     target: CaptureTarget,

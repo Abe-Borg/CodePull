@@ -64,7 +64,19 @@ The hard rules are tested by name. Search the tests for `rule_R` to see each one
 7. **Save.** A pull that passes is staged, then committed to the library in one transaction with its
    files, checksums, source address, date, account label and versions.
 
-The same steps serve the queue, Claude's `get_section` tool and the assisted "capture" button.
+The same steps serve the queue, Claude's `get_section` tool and the "capture by hand" recovery.
+
+When step 1 or 3 fails with `not_found` or `layout_changed`, two bounded fallbacks may run once per
+job: a text-based Claude search for the page (`fallback_nav`, for `not_found`), then, if the user
+allowed it, the screenshot fallback (`Workspace.lookAtPage`, [decision 8](adr/0008-screenshot-fallback.md)).
+In the screenshot fallback Claude only points at numbered marks; app code opens checked links through
+the paced driver and reads the section between the two pointed-to blocks with the same reader as a
+capture by hand. The pull is saved with a review hint.
+
+When step 2 finds the account signed out and the user saved a password, the queue signs in once on
+the site's own form (`signIn` in the site module, typed by `ElectronViewDriver.typeInto`;
+[decision 4](adr/0004-secrets.md)) and runs the pull again. A refused password, a verification code,
+a human check, a third-party sign-in or a second sign-out within half an hour stops the account.
 
 ## Where Claude fits
 
@@ -82,21 +94,21 @@ implements on top of the pull service, catalog, library and store.
 
 Four kinds of run exist: `request` (one plain-language request), `project_plan` (facts and a draft
 plan; cannot pull), `fallback_nav` (find one page the catalog could not place; cannot ask) and
-`xref_expand` (reserved; the queue follows cross-references deterministically today).
+`xref_expand` (reserved; the queue follows cross-references deterministically today). The screenshot
+fallback (`src/agent/visual.ts`) is not a tool-loop run: it has its own five pointing tools, no
+access to the library or the catalog, and is recorded as a `fallback_nav` run for its cost.
 
 ## The queue
 
-`src/queue/scheduler.ts` runs approved jobs when automated mode is on. The app starts in assisted
-mode, where the queue opens nothing and each pull waits for the user to capture it; automated mode is
-turned on in Settings with an acknowledgment (see [decision 6](adr/0006-access-modes.md)). A job
-belongs to one account
-for its whole life. There is no code path that moves work to another account; only the user can do
+`src/queue/scheduler.ts` runs approved jobs once the user has accepted the source-access notice
+(see [decision 6](adr/0006-access-modes.md)). A job belongs to one account for its whole life. There is no code path that moves work to another account; only the user can do
 that, one job at a time, and it is logged.
 
 - State changes are compare-and-swap updates, so a crash or a double start cannot corrupt a job.
 - Jobs that share a loaded chapter run back to back without another page load.
 - A stop (sign-in needed, paywall, challenge, rate limit) pauses the account. A challenge or a rate
-  limit pauses every account on the site until the user resumes.
+  limit pauses every account on the site until the user resumes. A sign-in needed is first answered
+  once with the saved password, if there is one.
 - Only network faults and server errors are retried, after 30 seconds and then 2 minutes. After three
   failed page loads in a row an account's waiting pulls rest for ten minutes.
 - Three pulls in a row that could not be read stop the account. Only Resume starts it again.
@@ -106,7 +118,10 @@ that, one job at a time, and it is logged.
 ## What app code may load
 
 App code loads three kinds of page and nothing else: a code, one of its chapters, and a
-jurisdiction's list of codes (`permittedAutomated` in `src/sites/upcodes/urls.ts`). Address parts
+jurisdiction's list of codes (`permittedAutomated` in `src/sites/upcodes/urls.ts`). To sign in with a
+saved password it may also load the site's home page or its own sign-in page, with no query string
+(`permittedSignIn`), and follow the site's own sign-in link and form; a third-party provider is never
+opened by app code. Address parts
 that come from a tool argument or a request are checked to be short names before they are used, so
 none of them can become a path or a query. A person browsing in an account window may go further,
 but never to a purchase, trial or sign-up page.
@@ -120,8 +135,8 @@ these freely and raise them only as far as the hard limits in `src/shared/valida
 
 ## Stops
 
-Four things stop automated browsing: the user's pause, a site-wide stop after a verification
-challenge or a rate limit, assisted mode, and a missing acknowledgment of the access notice. The check
+Three things stop automated browsing: the user's pause, a site-wide stop after a verification
+challenge or a rate limit, and a source-access notice not accepted (or withdrawn). The check
 sits beside pacing, under every automated page load, and runs again after the pacing wait. It holds
 for the queue, for Claude's tools and for catalog reads alike. Work that meets a stop goes back to the
 queue; it is not a fault and not a block on the account.
@@ -138,6 +153,7 @@ Everything is local, under the app's data folder (`%APPDATA%\CodePull` on Window
 | Plans, jobs, pulls, catalog, runs, logs | `app.db` (SQLite, with full-text search over pulled text) |
 | Documents and trees | `artifacts/` |
 | Anthropic API key | `anthropic-key.bin`, encrypted by the operating system |
+| Saved site passwords | `site-passwords/<account id>.bin`, encrypted by the operating system; not kept without encryption |
 | Site sessions | one Chromium profile per account, `Partitions/acct-<id>` |
 
 The database and documents are not encrypted beyond what the operating system provides. They hold
@@ -156,17 +172,17 @@ Each screen has its own, so the others keep working.
 
 | Folder | Responsibility |
 |---|---|
-| `src/main` | Start-up, IPC allowlist, the Workspace, library, logging, request resolver |
+| `src/main` | Start-up, IPC allowlist, the Workspace, library and bundles, saved site passwords, logging, request resolver |
 | `src/ui` | Screens. No network access, no Node access |
 | `src/shared` | Types and validation shared by both sides |
 | `src/db` | SQLite store, migrations, cross-reference expansion |
 | `src/browser` | Account windows, navigation policy, pacing |
 | `src/sites` | The site adapter contract, the registry, the catalog, and the UpCodes module |
-| `src/extract` | The page reader and the tree builder |
-| `src/document` | Tree schema, HTML, PDF, Word, verification, cross-reference parsing |
+| `src/extract` | The page reader, the tree builder, and the screenshot fallback's marks |
+| `src/document` | Tree schema, HTML, PDF, Word, verification, cross-reference parsing, the combined bundle PDF |
 | `src/pull` | The pull procedure |
 | `src/queue` | The scheduler |
-| `src/agent` | Claude client, prompts, tools, budgets, safety checks, runtime |
+| `src/agent` | Claude client, prompts, tools, budgets, safety checks, runtime, the screenshot navigator |
 | `assets` | System prompt, site notes, model preferences, price list, icons |
 
 Decisions and their reasons are in [docs/adr](adr).

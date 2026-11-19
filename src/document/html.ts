@@ -114,6 +114,10 @@ function blockHtml(b: Block): string {
 }
 
 let bundledFonts: string | undefined;
+/** The fonts every CodePull document embeds, as CSS. */
+export function documentFonts(): string {
+  return fonts();
+}
 function fonts(): string {
   if (bundledFonts !== undefined) return bundledFonts;
   const rules: string[] = [];

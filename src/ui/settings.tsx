@@ -11,7 +11,7 @@ import {
   Wrench,
 } from 'lucide-react';
 import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from 'react';
-import type { AutomationMode, Budgets, Pacing, Settings, TextSharing } from '../shared/bridge';
+import type { Budgets, Pacing, Settings, TextSharing } from '../shared/bridge';
 import { Badge, Busy, Confirm, Modal, Notice, PageTitle } from './components';
 import { useWorkspace } from './context';
 import { money } from './format';
@@ -22,8 +22,7 @@ interface Form {
   model: string;
   plannerModel: string;
   textSharing: TextSharing;
-  automationMode: AutomationMode;
-  automationAcknowledged: boolean;
+  visualFallback: boolean;
   acceptedTerms: boolean;
   showBrowser: boolean;
   includeAdoptionTable: boolean;
@@ -42,8 +41,7 @@ const toForm = (s: Settings): Form => ({
   model: s.model,
   plannerModel: s.plannerModel,
   textSharing: s.textSharing,
-  automationMode: s.automationMode,
-  automationAcknowledged: s.automationAcknowledged,
+  visualFallback: s.visualFallback,
   acceptedTerms: s.acceptedTerms,
   showBrowser: s.showBrowser,
   includeAdoptionTable: s.includeAdoptionTable,
@@ -272,8 +270,6 @@ export function SettingsPage() {
     ) as unknown as Budgets;
     const stalenessDays = read('stalenessDays', form.stalenessDays, libraryLimits.stalenessDays);
     const keepVersions = read('keepVersions', form.keepVersions, libraryLimits.keepVersions);
-    if (form.automationMode === 'automated' && !form.automationAcknowledged)
-      problems.automationAcknowledged = 'Tick this to use automated access, or choose Assisted.';
     setErrors(problems);
     if (Object.keys(problems).length) {
       requestAnimationFrame(() =>
@@ -286,8 +282,7 @@ export function SettingsPage() {
         model: form.model,
         plannerModel: form.plannerModel,
         textSharing: form.textSharing,
-        automationMode: form.automationMode,
-        automationAcknowledged: form.automationAcknowledged,
+        visualFallback: form.visualFallback,
         acceptedTerms: form.acceptedTerms,
         showBrowser: form.showBrowser,
         includeAdoptionTable: form.includeAdoptionTable,
@@ -325,9 +320,7 @@ export function SettingsPage() {
   });
   const limitNote = (limit: Limit, unit: string) =>
     `${range(limit)} ${unit} · default ${limit.initial.toLocaleString()}`;
-  // The acknowledgment is a choice, not a number out of range: it is reported in its own words.
-  const { automationAcknowledged: needsAcknowledgment, ...numberErrors } = errors;
-  const problemCount = Object.keys(numberErrors).length;
+  const problemCount = Object.keys(errors).length;
   return (
     <>
       <PageTitle
@@ -450,6 +443,23 @@ export function SettingsPage() {
               Your request and your project notes are always sent when you use Claude. Whole sections are
               never sent at any setting.
             </p>
+            <label className="checkline">
+              <input
+                type="checkbox"
+                name="visualFallback"
+                checked={form.visualFallback}
+                onChange={(e) => set({ visualFallback: e.target.checked })}
+              />
+              <span>
+                Let Claude look at the page when CodePull cannot find a section on it
+                <small>
+                  When the page reader cannot place a section or its chapter, CodePull sends Claude
+                  screenshots of the page with numbered marks, and Claude points to the right place. The
+                  screenshots show code text, so they go to the Anthropic API. They are never saved. The
+                  section&rsquo;s text is still read from the page, never from Claude.
+                </small>
+              </span>
+            </label>
             <div className="rule" />
             <h3>Limits for one piece of work</h3>
             <p className="hint">
@@ -498,63 +508,22 @@ export function SettingsPage() {
             />
           </div>
           <div className="panel-body stack">
-            <fieldset className="choice-group">
-              <legend>How CodePull reads UpCodes</legend>
-              <Choice
-                name="automationMode"
-                value="assistive"
-                current={form.automationMode}
-                title="Assisted"
-                change={(automationMode) => set({ automationMode })}
-              >
-                CodePull opens nothing by itself. You open each page in the account window. CodePull
-                reads the section from the page you opened, checks it and saves it.
-              </Choice>
-              <Choice
-                name="automationMode"
-                value="automated"
-                current={form.automationMode}
-                title="Automated"
-                change={(automationMode) => set({ automationMode })}
-              >
-                CodePull opens each page for you in your own signed-in session, reads the section, checks
-                it and saves it. It keeps to the pacing below and stops whenever the site asks for
-                sign-in, a human check or a subscription.
-              </Choice>
-            </fieldset>
-            {form.automationMode === 'automated' && (
-              <div className="notice-text notice-caution" role="note">
-                <strong>UpCodes asks automated tools not to access its site.</strong> Its robots.txt
-                turns away every automated agent except a few named crawlers (read on 19 November 2026).
-                Automated access may be against your subscription terms and could put your account at
-                risk. Turn it on only if UpCodes has told you it is acceptable for your account, or you
-                accept that risk.
-                <label className="checkline">
-                  <input
-                    type="checkbox"
-                    name="automationAcknowledged"
-                    checked={form.automationAcknowledged}
-                    aria-invalid={errors.automationAcknowledged ? true : undefined}
-                    onChange={(e) =>
-                      setNumber('automationAcknowledged', { automationAcknowledged: e.target.checked })
-                    }
-                  />
-                  I have read this. I have UpCodes’ permission for automated access, or I accept the
-                  risk.
-                </label>
-                {errors.automationAcknowledged && (
-                  <span className="field-error" role="alert">
-                    {errors.automationAcknowledged}
-                  </span>
-                )}
-              </div>
-            )}
+            <p className="hint">
+              CodePull opens each page for you in your own signed-in session, reads the section, checks
+              it and saves it. It keeps to the pacing below and stops whenever the site asks for sign-in,
+              a human check or a subscription.
+            </p>
             <div className="notice-text">
               <strong>Source-access notice.</strong> Use your own subscription and follow the source’s
               terms. CodePull works only inside your signed-in session. It never buys, starts a trial or
               signs up for anything, and never moves a pull to another account by itself. When you use
               Claude, your request, your project notes and the page details allowed by the text-sharing
               setting above are sent to the Anthropic API.
+              <br />
+              <br />
+              UpCodes&rsquo; robots.txt asks automated tools not to access its site (read on 19 November
+              2026). CodePull opens pages automatically, so check that your subscription allows it. Your
+              account is yours to risk.
             </div>
             <label className="checkline">
               <input
@@ -671,11 +640,9 @@ export function SettingsPage() {
             {problemCount
               ? (problemCount === 1 ? '1 value is' : problemCount + ' values are') +
                 ' outside the limits. Nothing was saved.'
-              : needsAcknowledgment
-                ? 'Automated access needs your acknowledgment. Nothing was saved.'
-                : dirty
-                  ? 'You have unsaved changes.'
-                  : 'Everything is saved.'}
+              : dirty
+                ? 'You have unsaved changes.'
+                : 'Everything is saved.'}
           </span>
           <div className="actions">
             {dirty && (

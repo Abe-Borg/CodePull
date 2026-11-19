@@ -77,6 +77,22 @@ export function permittedAutomated(value: string): boolean {
     return false;
   }
 }
+/**
+ * Where a sign-in with the saved password may start: the site's home page or its own sign-in page,
+ * with no query string. Third-party sign-in providers are never automated.
+ */
+export function permittedSignIn(value: string): boolean {
+  try {
+    const url = new URL(value);
+    return (
+      onSite(url) &&
+      !url.search &&
+      /^\/(?:(?:user\/)?(?:log[-_]?in|sign[-_]?in)\/?)?$/i.test(url.pathname)
+    );
+  } catch {
+    return false;
+  }
+}
 /** Why the site sent an automated load somewhere it may not go. */
 export function refusedDestination(
   value: string,

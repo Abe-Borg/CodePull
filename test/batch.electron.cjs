@@ -9,6 +9,7 @@ const fs = require('node:fs');
 const { Store } = require('../dist/db/store');
 const { Workspace } = require('../dist/main/workspace');
 const fixture = require('./fixtures/site.cjs');
+const { PDFDocument } = require('pdf-lib');
 
 const workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'codepull-batch-'));
 app.setPath('userData', path.join(workDir, 'browser-profile'));
@@ -87,8 +88,6 @@ async function exercise() {
     open();
     await ws.settings({
       acceptedTerms: true,
-      automationAcknowledged: true,
-      automationMode: 'automated',
     });
     await ws.account('add', '', 'Batch account');
     await ws.account('add', '', 'Idle account');
@@ -132,7 +131,7 @@ async function exercise() {
     await ws.approve((await ws.state()).plans.find((p) => p.id === planId));
     assert.equal((await ws.state()).jobs.filter((j) => j.planId === planId).length, 20);
 
-    // Pause, and the switch to assisted mode, stop work at once. The pull in flight returns to the
+    // Pause, and withdrawing the source-access notice, stop work at once. The pull in flight returns to the
     // queue, and nothing loads or completes while stopped.
     const stopsAtOnce = async (label, stop, resume) => {
       await stop();
@@ -156,9 +155,9 @@ async function exercise() {
       () => ws.pause(false),
     );
     await stopsAtOnce(
-      'assisted mode',
-      () => ws.settings({ automationMode: 'assistive' }),
-      () => ws.settings({ automationMode: 'automated' }),
+      'notice withdrawn',
+      () => ws.settings({ acceptedTerms: false }),
+      () => ws.settings({ acceptedTerms: true }),
     );
 
     // First interruption: close the app once a few pulls are in.
@@ -251,10 +250,29 @@ async function exercise() {
       ],
       [20, 20, 0, 0],
     );
+    // One combined PDF: a contents page, then all twenty documents page for page, in plan order.
+    const combinedFile = path.join(bundle, 'COMBINED-with-contents.pdf');
+    const combined = await PDFDocument.load(fs.readFileSync(combinedFile));
+    const ordered = manifest.combined.sections.map((s) => s.pullId);
+    assert.equal(ordered.length, 20);
+    let pages = manifest.combined.contentsPages;
+    for (const [i, pullId] of ordered.entries()) {
+      assert.equal(manifest.combined.sections[i].startsOnPage, pages + 1);
+      const own = fs
+        .readdirSync(path.join(bundle, 'pdf'))
+        .find((f) => f.endsWith('_' + pullId.slice(0, 6) + '.pdf'));
+      pages += (await PDFDocument.load(fs.readFileSync(path.join(bundle, 'pdf', own)))).getPageCount();
+    }
+    assert.equal(combined.getPageCount(), pages);
+    assert.equal(manifest.combined.pages, pages);
+    assert.match(
+      fs.readFileSync(path.join(bundle, 'INDEX.md'), 'utf8'),
+      /COMBINED-with-contents\.pdf holds every PDF above/,
+    );
     console.log(
       `Passed the batch run: 20 sections on one account in ${viewer.length} paced page loads, ` +
-        'paused and switched to assisted mode mid-run, closed twice mid-run, every job finished once, ' +
-        'nothing half-saved, bundle delivered.',
+        'paused and the notice withdrawn mid-run, closed twice mid-run, every job finished once, ' +
+        'nothing half-saved, bundle delivered with a combined PDF of all twenty.',
     );
   } finally {
     await ws?.stop().catch(() => {});

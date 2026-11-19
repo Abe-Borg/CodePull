@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import { Store, now, type Artifact } from '../db/store';
 import {
@@ -8,15 +9,19 @@ import {
   validateTree,
   treeToHtml,
   writeVerifiedArtifacts,
+  printPage,
   type SectionTree,
   type VerifyReport,
 } from '../document';
 import type { Plan, PlanItem, PullDetail, Target } from '../shared/bridge';
 import type { BundleIndex } from './zip-bundle';
 import { describeVerification } from '../document/review';
+import { combinePdfs, verifyCombined, type CombinedPart } from '../document/combine';
 import { localDateStamp, reviewLabel } from '../shared/pull-status';
 import { quotedIn } from '../shared/quotes';
 const sha = (b: Buffer) => createHash('sha256').update(b).digest('hex');
+/** Every section document of a bundle in one file, after a contents page CodePull made. */
+export const COMBINED = 'COMBINED-with-contents.pdf';
 const listed = (tree: SectionTree, kind: 'extract' | 'external') =>
   [
     ...new Set(
@@ -390,6 +395,18 @@ export class Library {
       ),
     };
   }
+  /** How a pull is named on the combined PDF's contents page: words its document already prints. */
+  private contentsEntry(id: string): { heading: string; code: string } {
+    const row = this.store.pullRow(id);
+    const tree = validateTree(JSON.parse(String(row.tree_json)));
+    const first = tree.blocks.find((b) => b.type === 'heading');
+    const marker = first?.type === 'heading' ? first.marker : String(row.target_canonical);
+    const text = first?.type === 'heading' ? first.text.trim() : '';
+    return {
+      heading: ('§ ' + marker + ' ' + text).trim(),
+      code: String(row.header_line),
+    };
+  }
   private async verifiedBytes(id: string, kind: 'pdf' | 'docx') {
     const file = this.file(id, kind),
       bytes = await fs.readFile(file);
@@ -613,6 +630,7 @@ export class Library {
         for (const ref of detail.externalReferences ?? [])
           report.unfollowed.push(line(ref + ': another document. Not pulled automatically.'));
       });
+      const parts: (CombinedPart & { pullId: string })[] = [];
       for (const item of included) {
         const job = jobs.find((j) => j.itemId === item.id);
         const p = job?.pullId
@@ -621,11 +639,26 @@ export class Library {
         if (!p || copied.has(String(p.id))) continue;
         const pullId = String(p.id);
         const filename = this.filename(pullId) + '_' + pullId.slice(0, 6);
-        await write('pdf/' + filename + '.pdf', await this.verifiedBytes(pullId, 'pdf'));
+        const pdf = await this.verifiedBytes(pullId, 'pdf');
+        await write('pdf/' + filename + '.pdf', pdf);
+        parts.push({ pullId, pdf, ...this.contentsEntry(pullId) });
         await write('pdf/' + filename + '.pull.json', JSON.stringify(this.sidecar(pullId), null, 2));
         if (plan.includeDocx)
           await write('docx/' + filename + '.docx', await this.verifiedBytes(pullId, 'docx'));
         copied.add(pullId);
+      }
+      // Every section document in one file, after a contents page CodePull makes. The section
+      // pages are the verified ones, unchanged; the file is checked page for page against them.
+      let combined: Awaited<ReturnType<typeof combinePdfs>> | undefined;
+      if (parts.length) {
+        const scratch = await fs.mkdtemp(path.join(os.tmpdir(), 'codepull-contents-'));
+        try {
+          combined = await combinePdfs(parts, (html) => printPage(html, scratch));
+        } finally {
+          await fs.rm(scratch, { recursive: true, force: true });
+        }
+        await verifyCombined(combined, parts);
+        await write(COMBINED, combined.bytes);
       }
       const table = rows.map((r) => '| ' + r.map(md).join(' | ') + ' |');
       table.splice(1, 0, '|' + rows[0]!.map(() => '---').join('|') + '|');
@@ -635,7 +668,12 @@ export class Library {
           md(plan.title) +
           '\n\nThe documents in this bundle hold code text only. Reasons, dates and sources are recorded here.\n\n' +
           table.join('\n') +
-          '\n',
+          '\n' +
+          (combined
+            ? '\n' +
+              COMBINED +
+              ' holds every PDF above in this order, page for page, after a contents page CodePull made. Each section keeps its own page numbers.\n'
+            : ''),
       );
       await write('INDEX.csv', csv(rows));
       const part = (title: string, lines: string[], todo?: string) =>
@@ -731,6 +769,17 @@ export class Library {
           notPulled: report.pending.length,
           needsReview: report.review.length,
         },
+        combined: combined
+          ? {
+              file: COMBINED,
+              pages: combined.pages,
+              contentsPages: combined.contentsPages,
+              sections: parts.map((part, i) => ({
+                pullId: part.pullId,
+                startsOnPage: combined!.starts[i],
+              })),
+            }
+          : null,
         items: entries,
       };
       await write('manifest.json', JSON.stringify(manifest, null, 2));

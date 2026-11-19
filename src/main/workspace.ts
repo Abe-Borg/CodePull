@@ -52,6 +52,7 @@ import {
   Halted,
   NoSelection,
   SectionNotFound,
+  TakenByUser,
   type PageCtx,
   type SiteAdapter,
 } from '../sites/adapter';
@@ -59,12 +60,27 @@ import { Catalog } from '../sites/catalog';
 import { getSiteAdapter } from '../sites/registry';
 import { createAgentServices } from './agent-services';
 import { Library } from './library';
+import { SitePasswords } from './site-passwords';
+import { clientFor } from '../agent/client';
+import { lookForSection, VISUAL_LIMITS } from '../agent/visual';
+import {
+  clearMarks,
+  drawMarks,
+  pinStart,
+  scrollPage,
+  selectToMark,
+  type PageMark,
+} from '../extract/marks';
+import { codeRootUrl } from '../sites/upcodes/urls';
 import { createLog, scrubText, type AppLog } from './log';
 import { parseExact } from './resolver';
 import { zipBundle } from './zip-bundle';
 
 const SITE = 'upcodes';
 const requiredLabel = z.string().trim().min(1).max(100);
+/** The same page without its fragment: a fragment never changes which page is loaded. */
+const withoutFragment = (value: string) => value.split('#')[0] ?? '';
+
 export interface WorkspaceOptions {
   /** Time source for pacing. Tests pass a virtual clock. */
   clock?: Clock;
@@ -74,6 +90,11 @@ export interface WorkspaceOptions {
   clientFactory?: (key: string) => unknown;
   /** How often an open account window is checked for a completed sign-in. */
   signInPollMs?: number;
+  /**
+   * Whether the operating system can encrypt saved site passwords. Tests on a machine with no
+   * keyring say yes, so the feature can be exercised; the app asks the operating system.
+   */
+  passwordEncryption?: () => Promise<boolean>;
 }
 
 export class Workspace implements Omit<Bridge, 'subscribe'> {
@@ -90,6 +111,9 @@ export class Workspace implements Omit<Bridge, 'subscribe'> {
   private agent: ReturnType<typeof createAgentServices>;
   private memoryKey: string | undefined;
   private keyFile: string;
+  readonly sitePasswords: SitePasswords;
+  /** When each account was last signed in with its saved password. */
+  private signedInAt = new Map<string, number>();
   private sampleTask: Promise<string> | null = null;
   private manual = new Set<string>();
   /** Accounts whose window the user opened. The queue leaves them alone until Done. */
@@ -107,6 +131,10 @@ export class Workspace implements Omit<Bridge, 'subscribe'> {
     private options: WorkspaceOptions = {},
   ) {
     this.keyFile = path.join(dataDir, 'anthropic-key.bin');
+    this.sitePasswords = new SitePasswords(
+      path.join(dataDir, 'site-passwords'),
+      options.passwordEncryption ?? (() => this.encryption()),
+    );
     this.log = createLog(store);
     this.adapter = getSiteAdapter(SITE);
     this.libraryService = new Library(store, path.join(dataDir, 'artifacts'), app.getVersion());
@@ -159,6 +187,9 @@ export class Workspace implements Omit<Bridge, 'subscribe'> {
           .catch(() => {});
       },
       findPage: (job, signal) => this.findPage(job, signal),
+      lookAtPage: (job, signal) => this.lookAtPage(job, signal),
+      visualFallback: () => store.settings().visualFallback,
+      signIn: (accountId, signal) => this.signInAgain(accountId, signal),
     });
     this.agent = createAgentServices({
       store,
@@ -181,7 +212,8 @@ export class Workspace implements Omit<Bridge, 'subscribe'> {
       apiKey: () => this.apiKey(),
       siteNotes: () => this.assets.siteNotes,
       pricing: () => this.assets.pricing,
-      secrets: () => [],
+      // A saved site sign-in can never be part of a request to Claude.
+      secrets: () => this.sitePasswords.values(),
       changed,
       clientFactory: options.clientFactory as never,
       assets: this.assets,
@@ -200,6 +232,7 @@ export class Workspace implements Omit<Bridge, 'subscribe'> {
   /** Begin background work: recover interrupted state and start the queue. */
   start() {
     void this.libraryService.sweepOrphans().catch(() => {});
+    void this.sitePasswords.load(this.store.accounts().map((a) => a.id)).catch(() => {});
     this.runtime.recover();
     this.scheduler.wake();
     this.timer = setInterval(() => this.housekeeping(), 60_000);
@@ -292,6 +325,147 @@ export class Workspace implements Omit<Bridge, 'subscribe'> {
     return;
   }
   /**
+   * The screenshot fallback, when the user allowed it: Claude looks at the page and points to
+   * where the section starts and ends; CodePull reads the text from the page between those points,
+   * checks it like any capture, and saves it marked for review. Returns the saved pull, or nothing
+   * when the fallback is off or cannot run. Throws why it did not find the section.
+   */
+  private async lookAtPage(job: Job, signal: AbortSignal): Promise<string | undefined> {
+    const settings = this.store.settings();
+    if (!settings.visualFallback || !settings.acceptedTerms) return;
+    const key = await this.apiKey();
+    if (!key || !this.store.models().some((m) => m.id === settings.model)) return;
+    const accountId = job.accountId;
+    const account = this.store.account(accountId);
+    const t = captureTarget(job.target);
+    const open = this.adapter.parseViewerURL(this.driver.currentUrl(accountId));
+    const start =
+      open && open.jurisdiction === t.jurisdiction && open.codeId === t.codeId
+        ? open.chapterUrl
+        : (this.adapter.resolveUrl(t, this.siteCatalog.view(SITE, t.jurisdiction, t.codeId))[0]
+            ?.chapterUrl ?? codeRootUrl(t.jurisdiction, t.codeId));
+    const at = now();
+    const run: RunRecord = {
+      id: randomUUID(),
+      kind: 'fallback_nav',
+      status: 'running',
+      request: 'Look at the page for § ' + t.section + ' of ' + t.codeId + ' ' + t.edition,
+      model: settings.model,
+      messages: [],
+      log: [{ at, text: 'Claude is looking at the page for § ' + t.section + '.' }],
+      result: { pullIds: [], jobIds: [job.id] },
+      options: { accountId, includeDocx: false, forceRefresh: true },
+      usage: { iterations: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0, estCostUsd: 0 },
+      promptHash: 'visual',
+      createdAt: at,
+      updatedAt: at,
+    };
+    this.store.runs.create(run);
+    const save = (status: RunRecord['status'], summary?: string) => {
+      run.status = status;
+      run.summary = summary;
+      run.updatedAt = now();
+      this.store.runs.save(run);
+      this.changed();
+    };
+    this.log('queue', 'visual.started', {}, { jobId: job.id, accountId });
+    const note = 'CodePull is looking at this page with Claude to find § ' + t.section + '.';
+    const settle = () => new Promise((resolve) => setTimeout(resolve, 400));
+    try {
+      const capture = await this.pulls.onPage(accountId, signal, async (ctx) => {
+        const load = async (url: string) => {
+          const loaded = await ctx.driver.open(accountId, url, { signal: ctx.signal });
+          const stop = await this.adapter.detectBlocked(ctx);
+          if (stop) throw new BlockedError(stop.reason, stop.detail);
+          if (loaded.status >= 400)
+            throw new BlockedError('not_found', 'The page Claude looked for did not load.');
+          await settle();
+        };
+        if (withoutFragment(this.driver.currentUrl(accountId)) !== start) await load(start);
+        return lookForSection({
+          client:
+            (this.options.clientFactory as ((k: string) => never) | undefined)?.(key) ?? clientFor(key),
+          model: settings.model,
+          secrets: [key, ...this.sitePasswords.values()],
+          pricing: this.assets.pricing,
+          target: t,
+          codeName: t.codeId + ' ' + t.edition + ' (' + t.jurisdiction + ')',
+          permitted: (href) => this.adapter.permittedAutomated(withoutFragment(href)),
+          signal: ctx.signal,
+          progress: (line) => {
+            run.log.push({ at: now(), text: line });
+            save('running');
+          },
+          usage: (total) => {
+            run.usage = total;
+            save('running');
+          },
+          page: {
+            marks: () => ctx.driver.evaluate<PageMark[]>(accountId, drawMarks, [VISUAL_LIMITS.marks]),
+            screenshot: () => this.driver.look(accountId, note),
+            clearMarks: async () => {
+              await ctx.driver.evaluate(accountId, clearMarks).catch(() => {});
+            },
+            open: async (href) => {
+              const url = withoutFragment(href);
+              if (!this.adapter.permittedAutomated(url)) return false;
+              await load(url);
+              return true;
+            },
+            scroll: async (direction) => {
+              const { moved } = await ctx.driver.evaluate<{ moved: boolean }>(accountId, scrollPage, [
+                direction,
+              ]);
+              await settle();
+              return moved;
+            },
+            pinStart: (mark) => ctx.driver.evaluate<boolean>(accountId, pinStart, [mark]),
+            selectTo: async (mark, include) =>
+              (await ctx.driver.evaluate<{ ok: boolean }>(accountId, selectToMark, [mark, include])).ok,
+            capture: async () => {
+              // The reader checks that the selection starts at the requested unit, for every scope,
+              // exactly as for a capture by hand.
+              const read = await this.adapter.captureSelection(ctx, t);
+              // Claude chose where it starts and ends. That is for a person to check.
+              read.tree.meta.heuristicsUsed = ['visual_section_boundary'];
+              return read;
+            },
+          },
+        });
+      });
+      this.pulls.learn(SITE, this.adapter, this.driver.currentUrl(accountId), capture);
+      const effective: Target = capture.narrowedSection
+        ? { ...job.target, section: capture.narrowedSection }
+        : job.target;
+      const pullId = await this.libraryService.publish(
+        capture,
+        effective,
+        accountId,
+        account.label,
+        false,
+      );
+      run.result.pullIds = [pullId];
+      run.log.push({
+        at: now(),
+        text: 'Read § ' + t.section + ' from the page and saved it for review.',
+      });
+      save(
+        'complete',
+        '§ ' + t.section + ' was found on a screenshot, read from the page and saved for review.',
+      );
+      this.log('queue', 'visual.complete', {}, { jobId: job.id, accountId });
+      return pullId;
+    } catch (error) {
+      const cut = error instanceof Halted || error instanceof TakenByUser || signal.aborted;
+      run.log.push({ at: now(), text: cut ? 'Stopped.' : sanitizeError(error) });
+      save(cut ? 'cancelled' : 'failed', cut ? undefined : sanitizeError(error));
+      this.log('queue', 'visual.failed', { cut }, { jobId: job.id, accountId });
+      throw error;
+    } finally {
+      this.driver.stopLooking(accountId);
+    }
+  }
+  /**
    * While the user has an account window open, read the session every two seconds and say when
    * sign-in is confirmed. Only the code site's own pages are read: a third-party sign-in page is
    * left alone.
@@ -347,9 +521,29 @@ export class Workspace implements Omit<Bridge, 'subscribe'> {
     };
   }
   /** Record a stop state on the account. Shared by the queue's rules and Claude's tools. */
-  private applyBlock(accountId: string, error: BlockedError) {
+  private applyBlock(accountId: string, error: BlockedError, signInFirst = true) {
     const account = this.store.accounts().find((a) => a.id === accountId);
     if (!account) return;
+    if (signInFirst && error.reason === 'session_expired' && this.sitePasswords.has(accountId)) {
+      // Claude's tool hit the sign-out. Sign in with the saved password; stop only if that fails.
+      this.log('site', 'blocked', { reason: error.reason }, { accountId }, 'warn');
+      void this.signInAgain(accountId)
+        .then(() => this.scheduler.wake())
+        .catch((failure) => {
+          if (failure instanceof Halted || failure instanceof TakenByUser) return;
+          this.applyBlock(
+            accountId,
+            failure instanceof BlockedError && failure.reason !== 'session_expired'
+              ? failure
+              : new BlockedError(
+                  'session_expired',
+                  'Signing in with the saved password did not work. ' + sanitizeError(failure),
+                ),
+            false,
+          );
+        });
+      return;
+    }
     if (['session_expired', 'paywall', 'challenge', 'rate_limited'].includes(error.reason)) {
       this.store.setAccountStatus(accountId, error.reason === 'session_expired' ? 'expired' : 'blocked');
       this.notify(
@@ -406,6 +600,9 @@ export class Workspace implements Omit<Bridge, 'subscribe'> {
         windowOpen: this.driver.isWindowVisible(a.id),
         working: this.scheduler.isWorking(a.id),
         pace: this.pacing.snapshot(a.id),
+        autoSignedInAt: this.signedInAt.has(a.id)
+          ? new Date(this.signedInAt.get(a.id)!).toISOString()
+          : undefined,
       })),
       jobs: this.store.jobs(),
       plans: this.store.plans(),
@@ -424,7 +621,6 @@ export class Workspace implements Omit<Bridge, 'subscribe'> {
       sampleAvailable: true,
       runs: this.store.runs.list(12).map((r) => this.runView(r)),
       automation: {
-        mode: settings.automationMode,
         sitePaused: this.scheduler.sitePaused,
         activeWorkers: this.scheduler.activeWorkers(),
         adapterVersion: this.adapter.version,
@@ -478,23 +674,10 @@ export class Workspace implements Omit<Bridge, 'subscribe'> {
     const models = this.store.models();
     for (const model of [values.model, values.plannerModel])
       if (model && !models.some((m) => m.id === model)) throw Error('Select a model your key can use.');
-    // The site asks automated tools to stay away. Automated access is the user's informed choice.
-    if (
-      values.automationMode === 'automated' &&
-      !(values.automationAcknowledged ?? this.store.settings().automationAcknowledged)
-    )
-      throw Error(
-        'Automated access needs your acknowledgment first. Read the note under Automated in Settings and tick it.',
-      );
     this.store.set('preferences', mergeSettings(this.store.settings(), values));
     this.log('app', 'settings.saved', { keys: Object.keys(values) });
-    // Turning automation off is a stop, not a wind-down: the pull in flight returns to the queue.
-    if (
-      values.automationMode === 'assistive' ||
-      values.acceptedTerms === false ||
-      values.automationAcknowledged === false
-    )
-      this.haltWorkers();
+    // Withdrawing the notice is a stop, not a wind-down: the pull in flight returns to the queue.
+    if (values.acceptedTerms === false) this.haltWorkers();
     if (values.showBrowser !== undefined) this.unwatched.clear();
     this.scheduler.wake();
     this.changed();
@@ -510,8 +693,6 @@ export class Workspace implements Omit<Bridge, 'subscribe'> {
   private halted(): string | undefined {
     const s = this.store.settings();
     if (!s.acceptedTerms) return 'Review and accept the source-access notice in Settings first.';
-    if (s.automationMode !== 'automated')
-      return 'Assisted mode is on: CodePull does not open pages by itself.';
     if (this.scheduler.sitePaused)
       return 'Pulling is paused for every account: the site asked for a human check or asked CodePull to slow down. The user must resume it.';
     if (this.store.get('paused', false)) return 'Pulling is paused. The user must resume the queue.';
@@ -644,9 +825,7 @@ export class Workspace implements Omit<Bridge, 'subscribe'> {
             at,
             text: cached.length
               ? 'Already in the library. No page was loaded.'
-              : this.store.settings().automationMode === 'automated'
-                ? 'Queued. The pull runs at a human pace.'
-                : 'Queued for capture by hand in the pull queue.',
+              : 'Queued. The pull runs at a human pace.',
           },
         ],
         summary: cached.length
@@ -751,6 +930,81 @@ export class Workspace implements Omit<Bridge, 'subscribe'> {
     this.scheduler.wake();
     this.changed();
   }
+  /**
+   * Save the account's site sign-in, or forget it. It is typed into the site's own sign-in form
+   * when the site signs the account out, and nowhere else.
+   */
+  async sitePassword(accountId: string, credentials: { username: string; password: string } | null) {
+    const a = this.store.account(id.parse(accountId));
+    if (credentials === null) {
+      this.sitePasswords.remove(a.id);
+      this.store.setSavedPassword(a.id, false);
+      this.log('app', 'site_password.removed', {}, { accountId: a.id });
+    } else {
+      const value = z
+        .object({
+          username: z
+            .string()
+            .trim()
+            .min(1, 'Enter the address or user name you sign in with.')
+            .max(320),
+          password: z.string().min(1, 'Enter the password.').max(512),
+        })
+        .strict()
+        .parse(credentials);
+      await this.sitePasswords.save(a.id, value);
+      this.store.setSavedPassword(a.id, true);
+      this.signedInAt.delete(a.id);
+      this.log('app', 'site_password.saved', {}, { accountId: a.id });
+    }
+    this.changed();
+  }
+  /**
+   * The site signed an account out during a pull. With a saved password, sign in once on the
+   * site's own form and let the pull run again. False when there is no saved password.
+   */
+  private async signInAgain(accountId: string, signal?: AbortSignal): Promise<boolean> {
+    if (!this.sitePasswords.has(accountId)) return false;
+    const last = this.signedInAt.get(accountId);
+    if (last && Date.now() - last < 30 * 60_000)
+      throw new BlockedError(
+        'session_expired',
+        this.adapter.displayName +
+          ' signed this account out again within half an hour of CodePull signing it in. Sign in by hand to check the account.',
+      );
+    const credentials = await this.sitePasswords.read(accountId);
+    if (!credentials)
+      throw new BlockedError(
+        'session_expired',
+        'The saved password cannot be read on this computer. Save it again in Accounts.',
+      );
+    this.log('site', 'sign_in.started', {}, { accountId });
+    try {
+      await this.pulls.signIn(accountId, signal, (field) =>
+        this.driver.typeInto(
+          accountId,
+          field,
+          field === 'password' ? credentials.password : credentials.username,
+        ),
+      );
+    } catch (error) {
+      this.driver.invalidate(accountId);
+      this.log(
+        'site',
+        'sign_in.failed',
+        { reason: error instanceof BlockedError ? error.reason : 'error' },
+        { accountId },
+        'warn',
+      );
+      throw error;
+    }
+    this.signedInAt.set(accountId, Date.now());
+    this.driver.invalidate(accountId);
+    this.store.session(accountId, 'signed_in', 'Signed in with the saved password.');
+    this.log('site', 'sign_in.done', {}, { accountId });
+    this.changed();
+    return true;
+  }
   /** The user finished with an account window: confirm the session and let the queue continue. */
   private async accountDone(accountId: string) {
     this.browsing.delete(accountId);
@@ -839,6 +1093,7 @@ export class Workspace implements Omit<Bridge, 'subscribe'> {
         this.store.session(a.id, 'unknown', 'Browser data cleared. Sign in again.');
         break;
       case 'remove':
+        this.sitePasswords.remove(a.id);
         this.store.removeAccount(a.id);
         this.browsing.delete(a.id);
         this.pacing.forget(a.id);
@@ -1310,6 +1565,7 @@ export class Workspace implements Omit<Bridge, 'subscribe'> {
     this.store.db.close();
     rmSync(this.keyFile, { force: true });
     this.memoryKey = undefined;
+    this.sitePasswords.removeAll();
     await fs.rm(path.join(this.dataDir, 'artifacts'), { recursive: true, force: true });
     for (const name of await fs.readdir(this.dataDir).catch(() => [] as string[]))
       if (/^app\.db/.test(name)) await fs.rm(path.join(this.dataDir, name), { force: true });

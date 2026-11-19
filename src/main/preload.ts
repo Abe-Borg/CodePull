@@ -13,6 +13,7 @@ const bridge: Bridge = {
   approve: (p) => invoke('approve', p),
   account: (action, id, label) => invoke('account', action, id, label),
   job: (action, id, accountId) => invoke('job', action, id, accountId),
+  sitePassword: (id, credentials) => invoke('sitePassword', id, credentials),
   pause: (p) => invoke('pause', p),
   derivePartial: (id, retained, reason) => invoke('derivePartial', id, retained, reason),
   importSample: () => invoke('importSample'),

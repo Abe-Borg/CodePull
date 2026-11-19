@@ -92,3 +92,79 @@ test('no code is built from strings, and nothing opens an external program', () 
     assert.ok(!/child_process/.test(text), file);
   }
 });
+
+test('rule_R5: a saved site password is typed by the main process and kept nowhere else', () => {
+  // The page programs that drive the sign-in form take a field name, never a value.
+  const programs = read('src/sites/upcodes/sign-in.ts');
+  for (const name of ['signInState', 'focusSignInField', 'focusedField', 'submitSignIn', 'openSignIn'])
+    assert.match(
+      programs,
+      new RegExp(
+        'export function ' + name + '\\(_kit: unknown(?:, field: .username. \\| .password.)?\\)',
+      ),
+      name,
+    );
+  assert.ok(
+    !/password\s*:\s*string|username\s*:\s*string/.test(programs),
+    'a page program takes a credential',
+  );
+  // The value reaches the page only as typed input, after the driver checked where the focus is.
+  const driver = read('src/browser/driver.ts');
+  const typing = driver.slice(
+    driver.indexOf('async typeInto('),
+    driver.indexOf('currentUrl(accountId: string)'),
+  );
+  assert.ok(typing.includes('wc.insertText(value)'));
+  assert.ok(typing.includes('focusedField'), 'typing does not check the focused field');
+  assert.ok(typing.includes('allowedHosts'), 'typing does not check that the page is the site');
+  assert.ok(
+    !/evaluate[^;]*value|executeJavaScript/.test(typing),
+    'the value is passed into a page program',
+  );
+  // The adapter is handed a function that types, not the credentials.
+  const adapter = read('src/sites/adapter.ts');
+  assert.match(adapter, /signIn\(ctx: PageCtx, type: TypeSaved\): Promise<void>/);
+  // Only the fact that a password is saved is written to the database.
+  const store = read('src/db/store.ts');
+  const code = store.replace(/\/\*[\s\S]*?\*\/|\/\/.*$/gm, '');
+  assert.ok(
+    !/password/i.test(code.replace(/has_saved_password|setSavedPassword|hasSavedPassword/g, '')),
+    'the store handles a password value',
+  );
+  // Saved passwords are encrypted by the operating system, with no plaintext fallback.
+  const vault = read('src/main/site-passwords.ts');
+  assert.ok(vault.includes('safeStorage.encryptStringAsync'));
+  assert.ok(vault.includes('will not keep one'));
+  const writes = vault.match(/writeFileSync\([^,]+,\s*[^,]+/g) ?? [];
+  assert.ok(writes.length > 0);
+  for (const write of writes)
+    assert.match(write, /safeStorage\.encryptStringAsync\(/, 'a password is written unencrypted');
+  // And they are among the values no request to Claude may carry.
+  assert.ok(read('src/main/workspace.ts').includes('secrets: () => this.sitePasswords.values()'));
+});
+
+test('rule_R9: the screenshot fallback can only point, and app code checks every page it opens', () => {
+  const marks = read('src/extract/marks.ts');
+  // The page programs return numbers, kinds and link addresses: never the page's words.
+  assert.ok(!/innerText|\.data\b/.test(marks), 'a mark program reads page text');
+  assert.match(marks, /marks\.push\(\{ n: marks\.length \+ 1, kind: 'link', href: a\.href \}\)/);
+  assert.match(marks, /marks\.push\(\{ n: marks\.length \+ 1, kind: 'block' \}\)/);
+  const visual = read('src/agent/visual.ts');
+  // Claude's tools are pointing tools. None takes an address, a path or text to type.
+  const names = [...visual.matchAll(/name: '([a-z_]+)',\n\s+description/g)].map((m) => m[1]);
+  assert.deepEqual(names.sort(), ['give_up', 'mark_end', 'mark_start', 'open_link', 'scroll']);
+  assert.ok(!/(?:url|href|path|address|text)\s*:\s*\{\s*type: 'string'/.test(visual));
+  assert.ok(visual.includes('deps.permitted(chosen.href)'));
+  assert.match(visual, /actions: 15/);
+  // The workspace opens a pointed-to link only if app code may open that page by itself, paced.
+  const ws = read('src/main/workspace.ts');
+  const look = ws.slice(ws.indexOf('private async lookAtPage('), ws.indexOf('private watchSignIn('));
+  assert.ok(look.includes('if (!this.adapter.permittedAutomated(url)) return false;'));
+  assert.ok(look.includes('ctx.driver.open(accountId, url'), 'a load bypasses the paced driver');
+  assert.ok(look.includes('if (!settings.visualFallback || !settings.acceptedTerms) return;'));
+  // The section is read from the page by the same reader as a capture by hand, never from Claude.
+  assert.ok(look.includes('this.adapter.captureSelection(ctx, t)'));
+  assert.ok(look.includes("read.tree.meta.heuristicsUsed = ['visual_section_boundary']"));
+  // Screenshots are kept in memory only.
+  assert.ok(!/writeFile|createWriteStream/.test(look + visual));
+});

@@ -1,6 +1,8 @@
 /** Capture assumptions that send a pull to human review, with the sentence shown beside each. */
 export const reviewHints: Record<string, string> = {
   user_selected_section_boundary: 'Check the selected start and end against the source headings.',
+  visual_section_boundary:
+    'Claude pointed to where this section starts and ends on a screenshot of the page. The text was read from the page. Check the start and end against the source headings.',
   multiple_heading_candidates:
     'More than one heading on the page matched this section. Check that the right one was captured.',
   out_of_order_heading:

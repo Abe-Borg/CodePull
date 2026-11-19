@@ -40,6 +40,8 @@ refs. It never receives an address, a cookie or, by default, a line of code text
 
 ## Not built
 
-A screenshot-driven fallback (computer use) for pages the reader cannot handle, and model triage of
-cross-references. Both are described as optional or later work in the plan. The queue follows
+Model triage of cross-references, described as optional in the plan. The queue follows
 cross-references by rule, within the plan's caps.
+
+The screenshot fallback for pages the reader cannot handle is a separate, bounded loop with its own
+pointing tools: see [decision 8](0008-screenshot-fallback.md).

@@ -24,9 +24,11 @@ import {
   type PageMeta,
   type ResolvedUrl,
   type SiteAdapter,
+  type TypeSaved,
   type TocChapter,
 } from '../adapter';
 import { inspectSession } from './session';
+import { focusSignInField, openSignIn, signInState, submitSignIn } from './sign-in';
 import {
   ADAPTER_VERSION,
   HOME,
@@ -40,6 +42,7 @@ import {
   parseViewerURL,
   permittedAutomated,
   permittedNavigation,
+  permittedSignIn,
   refusedDestination,
   resolveUrl,
   splitSection,
@@ -143,6 +146,110 @@ async function judgeLoad(ctx: PageCtx, status: number) {
     throw new NetworkError(NAME + ' answered with a server error (' + status + '). Trying again later.');
 }
 /** Load an index or contents page. Throws on every stop state. */
+type SignInView = ReturnType<typeof signInState>;
+type Health = ReturnType<typeof inspectSession>;
+const verificationAsked = () =>
+  new BlockedError(
+    'user_action_required',
+    NAME + ' asked for a verification code. CodePull does not answer those. Sign in by hand.',
+  );
+/**
+ * Sign in with the saved password on the site's own form, at the paced rate. A human check, a
+ * verification code or a third-party provider ends it: CodePull attempts none of them.
+ */
+async function signIn(ctx: PageCtx, type: TypeSaved): Promise<void> {
+  const { driver, accountId, signal } = ctx;
+  const view = () => driver.evaluate<SignInView>(accountId, signInState).catch(() => undefined);
+  const health = () => driver.evaluate<Health>(accountId, inspectSession).catch(() => undefined);
+  const settled = (until: (v: SignInView) => boolean, timeoutMs = 20_000) =>
+    driver.waitFor<SignInView>(accountId, signInState, [], until, { timeoutMs, pollMs: 400, signal });
+  const stopIfBlocked = (h: Health | undefined) => {
+    if (h && 'blocked' in h && h.blocked) throw new BlockedError(h.blocked, h.reason);
+  };
+  const fill = async (field: 'username' | 'password') => {
+    if (!(await driver.evaluate<boolean>(accountId, focusSignInField, [field])))
+      throw new BlockedError('session_expired', NAME + "'s sign-in form changed. Sign in by hand.");
+    await type(field);
+  };
+  const submit = async () => {
+    // Submitting loads a page: it waits its turn like any other load.
+    await driver.pace(accountId, signal);
+    if (!(await driver.evaluate<boolean>(accountId, submitSignIn)))
+      throw new BlockedError('session_expired', NAME + "'s sign-in form has no sign-in button.");
+  };
+
+  let form = await view();
+  if (!form?.password && !form?.username) {
+    // Start from the site's home page and follow its own sign-in link.
+    const loaded = await driver.openSignIn(accountId, HOME, { signal });
+    await judgeLoad(ctx, loaded.status);
+    const now = await health();
+    stopIfBlocked(now);
+    if (now?.state === 'signed_in') return;
+    form = await view();
+    if (!form?.password && !form?.username && !form?.code) {
+      await driver.pace(accountId, signal);
+      if (!(await driver.evaluate<boolean>(accountId, openSignIn)))
+        throw new BlockedError(
+          'session_expired',
+          'CodePull could not find the sign-in link on ' + NAME + '. Sign in by hand.',
+        );
+      form = await settled((v) => v.password || v.username || v.code);
+      stopIfBlocked(await health());
+      if (!form)
+        throw new BlockedError(
+          'session_expired',
+          NAME +
+            ' did not show its own sign-in form. If this account signs in through Google, Microsoft or Apple, sign in by hand.',
+        );
+    }
+  }
+  if (form.code) throw verificationAsked();
+  if (form.username) await fill('username');
+  if (!form.password) {
+    // The address first, then the password on the next step.
+    await submit();
+    form = await settled((v) => v.password || v.code);
+    stopIfBlocked(await health());
+    if (form?.code) throw verificationAsked();
+    if (!form?.password)
+      throw new BlockedError(
+        'session_expired',
+        NAME +
+          ' did not ask for a password. If this account signs in through Google, Microsoft or Apple, sign in by hand.',
+      );
+  }
+  await fill('password');
+  await submit();
+  // The site answers with a new page: no form (signed in), a code field, or the form again, empty.
+  const answer = await settled((v) => v.code || !v.password || !v.passwordFilled, 30_000);
+  if (answer?.code) throw verificationAsked();
+  if (answer?.password) {
+    // An empty form again. Give a slow page a moment before calling the password refused.
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+    const again = await view();
+    if (again?.code) throw verificationAsked();
+    if (again?.password && !again.passwordFilled && (await health())?.state !== 'signed_in')
+      throw new BlockedError(
+        'session_expired',
+        NAME + ' did not accept the saved password. Save it again in Accounts, or sign in by hand.',
+      );
+  }
+  const outcome = await driver.waitFor<Health>(
+    accountId,
+    inspectSession,
+    [],
+    (h) => h.state === 'signed_in' || ('blocked' in h && !!h.blocked),
+    { timeoutMs: 15_000, pollMs: 500, signal },
+  );
+  stopIfBlocked(outcome);
+  if (outcome?.state === 'signed_in') return;
+  throw new BlockedError(
+    'session_expired',
+    NAME + ' did not confirm the sign-in. Sign in by hand in the account window.',
+  );
+}
+
 async function openPlain(ctx: PageCtx, url: string) {
   const result = await ctx.driver.open(ctx.accountId, url, { signal: ctx.signal });
   await judgeLoad(ctx, result.status);
@@ -154,7 +261,6 @@ export const upcodes: SiteAdapter = Object.freeze({
   displayName: NAME,
   version: ADAPTER_VERSION,
   enabled: true,
-  supportedModes: Object.freeze(['automated', 'assistive'] as const),
   allowedHosts,
   loginAllowedHosts,
   forbiddenUrlPatterns: Object.freeze([forbidden]),
@@ -163,6 +269,7 @@ export const upcodes: SiteAdapter = Object.freeze({
   homeUrl: HOME,
   permittedNavigation,
   permittedAutomated,
+  permittedSignIn,
   refusedDestination,
   parseViewerURL,
   isViewer,
@@ -242,6 +349,7 @@ export const upcodes: SiteAdapter = Object.freeze({
     }
   },
   detectBlocked,
+  signIn,
 
   isLoaded(ctx: PageCtx, resolved: ResolvedUrl): boolean {
     const { driver, accountId } = ctx;

@@ -67,9 +67,9 @@ test('the model list is whatever the key offers, and a role falls back to the sh
 });
 test('rule_R15_pacing_enforced_below_agent: saved settings are clamped to the hard limits', (t) => {
   const { db } = workspace(t);
-  assert.equal(db.settings().automationMode, 'assistive', 'nothing is opened automatically by default');
-  assert.equal(db.settings().automationAcknowledged, false);
+  assert.equal(db.settings().acceptedTerms, false, 'nothing touches the site before the notice');
   assert.equal(db.settings().textSharing, 'outline');
+  assert.equal(db.settings().visualFallback, false, 'no screenshot goes to Claude by default');
   assert.deepEqual(db.settings().pacing, {
     minDelaySec: 12,
     jitterSec: 8,
@@ -88,7 +88,7 @@ test('rule_R15_pacing_enforced_below_agent: saved settings are clamped to the ha
       activeWorkers: 50,
     },
     budgets: { maxPlanItems: 500, requestIterations: 1000 },
-    automationMode: 'turbo',
+    visualFallback: 'yes',
     stalenessDays: 30,
   });
   const s = db.settings();
@@ -104,13 +104,17 @@ test('rule_R15_pacing_enforced_below_agent: saved settings are clamped to the ha
   );
   assert.equal(s.budgets.maxPlanItems, 60);
   assert.equal(s.budgets.requestIterations, 40);
-  assert.equal(s.automationMode, 'assistive');
+  assert.equal(s.visualFallback, false, 'a stored value of the wrong kind is not a yes');
   assert.equal(s.stalenessDays, 30);
-  // Automated access stored without the acknowledgment is not automated access.
-  db.set('preferences', { automationMode: 'automated' });
-  assert.equal(db.settings().automationMode, 'assistive');
-  db.set('preferences', { automationMode: 'automated', automationAcknowledged: true });
-  assert.equal(db.settings().automationMode, 'automated');
+  // Settings from the version with an access-mode switch are read without it.
+  db.set('preferences', {
+    automationMode: 'assistive',
+    automationAcknowledged: false,
+    stalenessDays: 9,
+  });
+  assert.equal(db.settings().stalenessDays, 9);
+  assert.ok(!('automationMode' in db.settings()));
+  assert.throws(() => settingsPatch.parse({ automationMode: 'automated' }));
   assert.throws(() => settingsPatch.parse({ pacing: { minDelaySec: 5 } }));
   assert.throws(() => settingsPatch.parse({ pacing: { maxPerHour: 121 } }));
   assert.throws(() => settingsPatch.parse({ budgets: { maxPlanItems: 61 } }));

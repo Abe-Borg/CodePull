@@ -165,7 +165,6 @@ export function QueuePage() {
   const [move, setMove] = useState<Job | null>(null);
   // Stopped pulls the user chose to capture by hand.
   const [byHand, setByHand] = useState<ReadonlySet<string>>(new Set());
-  const automated = state.automation.mode === 'automated';
   const held = state.paused || state.automation.sitePaused;
   const accounts = new Map(state.accounts.map((a) => [a.id, a]));
   const match = filters.find(([id]) => id === status)?.[2];
@@ -174,9 +173,7 @@ export function QueuePage() {
   );
   const openByAccount = (id: string) =>
     state.jobs.filter((j) => j.accountId === id && isOpen(j.status)).length;
-  const paced = automated
-    ? state.accounts.filter((a) => a.working || a.pace?.nextLoadAt || openByAccount(a.id) > 0)
-    : [];
+  const paced = state.accounts.filter((a) => a.working || a.pace?.nextLoadAt || openByAccount(a.id) > 0);
   const projects = state.plans
     .filter((p) => p.mode === 'project' && p.status !== 'draft')
     .map((p) => ({ plan: p, jobs: state.jobs.filter((j) => j.planId === p.id) }))
@@ -192,11 +189,7 @@ export function QueuePage() {
     <>
       <PageTitle
         title="Pull queue"
-        subtitle={
-          automated
-            ? 'CodePull pulls each section in your own UpCodes session, at a human pace, and stops as soon as the site asks for anything.'
-            : 'You open each source page and highlight the section. CodePull checks and saves what you selected.'
-        }
+        subtitle="CodePull pulls each section in your own UpCodes session, at a human pace, and stops as soon as the site asks for anything."
         action={
           <button
             className="button"
@@ -215,12 +208,6 @@ export function QueuePage() {
             <button className="plain-link" onClick={() => navigate('Settings')}>
               Review it in Settings <ArrowRight size={12} />
             </button>
-          </Notice>
-        )}
-        {!automated && (
-          <Notice live={false}>
-            Assisted access is on, so CodePull opens no page by itself. For each pull below: open its
-            source page, highlight the section in the account window, then capture your selection.
           </Notice>
         )}
         {paced.length > 0 && (
@@ -334,12 +321,10 @@ export function QueuePage() {
               const waitingForUser = stopped || j.status === 'queued';
               const needsSignIn =
                 !!owner && (owner.status === 'expired' || owner.status === 'needs_login');
-              const hand =
-                waitingForUser && j.target.scope !== 'custom' && (!automated || byHand.has(j.id));
+              const hand = waitingForUser && j.target.scope !== 'custom' && byHand.has(j.id);
               // An account whose sign-in the site did not confirm may or may not be able to pull.
               // When nothing else explains the wait, show what the last check said.
               const unsure =
-                automated &&
                 !held &&
                 state.settings.acceptedTerms &&
                 j.status === 'queued' &&
@@ -381,11 +366,7 @@ export function QueuePage() {
                     · {dateTime(j.updatedAt)}
                   </div>
                   <p className="hint job-detail">
-                    {!automated &&
-                    j.status === 'queued' &&
-                    (!j.detail || j.detail === 'Waiting in the queue.')
-                      ? 'Waiting for you to capture it by hand.'
-                      : j.detail || (j.status === 'queued' ? 'Waiting in the queue.' : '')}
+                    {j.detail || (j.status === 'queued' ? 'Waiting in the queue.' : '')}
                   </p>
                   {j.reason && j.reason !== 'Requested section' && (
                     <p className="hint">Why: {plainReason(j.reason)}</p>
@@ -499,21 +480,22 @@ export function QueuePage() {
                           <ArrowRightLeft size={14} />
                           Re-assign to…
                         </button>
-                        {automated && j.target.scope !== 'custom' && (
-                          <button
-                            className="button"
-                            aria-expanded={byHand.has(j.id)}
-                            onClick={() => {
-                              const next = new Set(byHand);
-                              if (!next.delete(j.id)) next.add(j.id);
-                              setByHand(next);
-                            }}
-                          >
-                            <Hand size={14} />
-                            Capture by hand
-                          </button>
-                        )}
                       </>
+                    )}
+                    {/* The recovery for a pull CodePull could not read, or one held by a pause. */}
+                    {(stopped || (held && j.status === 'queued')) && j.target.scope !== 'custom' && (
+                      <button
+                        className="button"
+                        aria-expanded={byHand.has(j.id)}
+                        onClick={() => {
+                          const next = new Set(byHand);
+                          if (!next.delete(j.id)) next.add(j.id);
+                          setByHand(next);
+                        }}
+                      >
+                        <Hand size={14} />
+                        Capture by hand
+                      </button>
                     )}
                     {j.status === 'complete' && j.pull && (
                       <button className="button" onClick={() => void openPull(j.pull!.id)}>

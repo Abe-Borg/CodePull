@@ -41,7 +41,8 @@ Split it the way the UpCodes module is split.
 | `openSection` | Navigate through `ctx.driver` (which paces every load), wait for the page to render, and throw `BlockedError` on a stop state. Reuse a chapter that is already loaded |
 | `extractPageMeta` | Identity of the loaded page: code, edition, title, adoption statement, heading outline |
 | `extractSection` | The section as a tree plus the raw lines. Throw `SectionNotFound` with the page outline when the heading is not printed there |
-| `captureSelection` | Assisted mode: the same result from what the user highlighted |
+| `captureSelection` | The same result from a selection: what the user highlighted when capturing by hand, or the two blocks Claude pointed to in the screenshot fallback |
+| `permittedSignIn`, `signIn` | Where a sign-in with the saved password may start (the site's own home or sign-in page, no query), and the sign-in itself: focus fields, call `type(field)` to have the main process fill them, submit, and confirm the session. Page programs take field names, never values. Stop on a code, a human check or a third-party provider |
 | `findCrossReferences` | Section references in a tree, for the plan's cross-reference caps |
 
 ### Rules an adapter must not break

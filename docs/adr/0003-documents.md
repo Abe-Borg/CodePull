@@ -39,6 +39,23 @@ beside every export, never inside the document.
 
 A failed check blocks the save. A warning marks the pull "needs review".
 
+## The combined bundle PDF
+
+A bundle also holds `COMBINED-with-contents.pdf`, added on 19 November 2026. It is not a new
+rendering: it is a contents page CodePull makes, followed by every section's verified PDF, page for
+page and unchanged, in plan order, bookmarked by section (`src/document/combine.ts`, using pdf-lib).
+
+- The contents page lists only what the documents already print: each section's number and heading,
+  the code's header line, and the page of the combined file the section starts on. It holds no reason,
+  date or source, so the rule for documents above still holds for every page of the file.
+- Each section keeps the page numbers it was verified with. Restamping them would change verified
+  pages.
+- After merging, the text of every page is compared with the same page of its section's PDF, and the
+  page count with the sum. A difference fails the export. The file is listed in the manifest and the
+  bundle inventory, with where each section starts.
+- The name says what it is: a combined file with a contents page that CodePull made, not a single
+  pulled document.
+
 ## Open point
 
 Body text under a depth-2 heading is indented 36 px, following the plan's formula (18 px per level).

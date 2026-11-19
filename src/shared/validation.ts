@@ -139,11 +139,9 @@ export const defaultSettings: Settings = {
   autoRefreshStale: false,
   keepVersions: 3,
   acceptedTerms: false,
-  // The site's robots.txt disallows automated agents. Opening pages automatically is therefore
-  // something the user turns on knowingly, never the starting state.
-  automationMode: 'assistive',
-  automationAcknowledged: false,
   textSharing: 'outline',
+  // Screenshots carry code text to Claude, so they are never sent until the user allows it (R9).
+  visualFallback: false,
   pacing: initial(pacingLimits),
   budgets: initial(budgetLimits),
   showBrowser: false,
@@ -157,9 +155,8 @@ export const settingsPatch = z
     autoRefreshStale: z.boolean(),
     keepVersions: z.number().int().min(1).max(50),
     acceptedTerms: z.boolean(),
-    automationMode: z.enum(['automated', 'assistive']),
-    automationAcknowledged: z.boolean(),
     textSharing: z.enum(['none', 'outline', 'excerpts']),
+    visualFallback: z.boolean(),
     pacing: bounded(pacingLimits),
     budgets: bounded(budgetLimits),
     showBrowser: z.boolean(),
@@ -197,8 +194,6 @@ export function readSettings(saved: unknown): Settings {
   };
   clamp(result.pacing as unknown as Record<string, number>, pacingLimits, record.pacing);
   clamp(result.budgets as unknown as Record<string, number>, budgetLimits, record.budgets);
-  // Automated access exists only together with the acknowledgment, however the two were stored.
-  if (!result.automationAcknowledged) result.automationMode = 'assistive';
   return result;
 }
 export function mergeSettings(current: Settings, patch: SettingsPatch): Settings {

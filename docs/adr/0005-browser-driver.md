@@ -5,8 +5,13 @@
 ## Decision
 
 Each account has one `WebContentsView` in its own persistent profile, hosted in a small window with a
-toolbar. The same view serves sign-in by hand, assisted capture and automated pulls. App code reaches
-the page only by running app-owned functions in an isolated world.
+toolbar. The same view serves sign-in by hand, capture by hand, automated pulls, the automatic
+sign-in with a saved password, and the screenshot fallback. App code reaches the page only by running
+app-owned functions in an isolated world, and, for a saved password only, by typing into the focused
+field after checking it (`typeInto`).
+
+A hidden window paints nothing, so a screenshot is taken with the window shown without focus
+(`look`), then hidden again (`stopLooking`).
 
 ## Why
 
