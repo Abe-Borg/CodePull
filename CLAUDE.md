@@ -102,7 +102,9 @@ original plan and any signed-in notes stay out of the repository (see `.gitignor
 - **Screenshot fallback:** Claude's tools there are pointing tools only (`src/agent/visual.ts`). Any
   page it leads to is checked with `permittedAutomated` and loaded through the paced driver; the text
   is read by `captureSelection`. A hidden window paints nothing, so `driver.look` shows it without
-  focus and `stopLooking` hides it.
+  focus and `stopLooking` hides it. Requests use `tool_choice: auto` with strict tools, because
+  current models refuse a forced choice. Thinking goes back unchanged, except thinking from before
+  the newest screenshot: replacing an older screenshot edits that turn (`outgoing`, decision 8).
 - **Documents are reproducible.** The same tree must give the same PDF and Word bytes: reissue decides
   what changed by checksum. Never put a time, a random ID or a path into a rendered file;
   `src/document/stable.ts` removes the two times Chromium and the Word writer add.

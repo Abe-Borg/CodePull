@@ -63,6 +63,10 @@ test('the model list comes from the Models API, not from a fixed list', async ()
         info('model-gone', { lifecycle: 'retired' }),
         info('model-small', { max_tokens: 64_000, capabilities: { effort: { supported: false } } }),
         info('model-bare', { display_name: '', max_tokens: null, capabilities: null }),
+        info('model-strict', {
+          capabilities: { effort: { supported: true }, structured_outputs: { supported: true } },
+        }),
+        info('model-loose', { capabilities: { structured_outputs: { supported: false } } }),
         info('model-new'),
         info('any-future-family-9'),
       ],
@@ -73,6 +77,14 @@ test('the model list comes from the Models API, not from a fixed list', async ()
     { id: 'model-new', name: 'MODEL-NEW', maxOutputTokens: 128_000, effort: true },
     { id: 'model-small', name: 'MODEL-SMALL', maxOutputTokens: 64_000 },
     { id: 'model-bare', name: 'model-bare' },
+    {
+      id: 'model-strict',
+      name: 'MODEL-STRICT',
+      maxOutputTokens: 128_000,
+      effort: true,
+      structuredOutputs: true,
+    },
+    { id: 'model-loose', name: 'MODEL-LOOSE', maxOutputTokens: 128_000, structuredOutputs: false },
     { id: 'any-future-family-9', name: 'ANY-FUTURE-FAMILY-9', maxOutputTokens: 128_000, effort: true },
   ]);
   assert.deepEqual(seen, [{ limit: 100, lifecycle: ['active'] }]);

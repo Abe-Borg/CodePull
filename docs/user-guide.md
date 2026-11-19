@@ -451,7 +451,8 @@ The account window appears without taking the focus while this happens, and hide
 
 A section found this way is saved with **Needs review** and a note: compare where it starts and ends
 with the page before relying on it. If Claude cannot find the section in 15 steps, the pull stops
-with Claude's one-line reason.
+with Claude's one-line reason. It also stops, with a reason, if Claude answers a step without
+pointing at anything, or reaches its output limit for one step.
 
 ## Good habits
 

@@ -41,6 +41,7 @@ async function exercise() {
   // The recorded Claude. `plan` decides each visual step from what the page shows now, by asking
   // the page which mark sits on which element: the test stands in for Claude reading the image.
   const calls = [];
+  const visualReplies = [];
   let plan = [];
   const markOn = (selector) =>
     ws.driver.evaluate(
@@ -67,7 +68,13 @@ async function exercise() {
         list() {
           return {
             async *[Symbol.asyncIterator]() {
-              yield { id: MODEL, display_name: MODEL, max_tokens: 64000, lifecycle: 'active' };
+              yield {
+                id: MODEL,
+                display_name: MODEL,
+                max_tokens: 64000,
+                lifecycle: 'active',
+                capabilities: { effort: { supported: true }, structured_outputs: { supported: true } },
+              };
             },
           };
         },
@@ -86,7 +93,14 @@ async function exercise() {
                 const step = plan.shift();
                 if (!step) throw new Error('The recorded Claude has no step left.');
                 const input = await step();
-                return reply([{ type: 'tool_use', id: 'tu_' + calls.length, ...input }]);
+                // Thinking cannot be turned off on current models. Its text comes back empty and
+                // its sealed signature must go back unchanged.
+                const content = [
+                  { type: 'thinking', thinking: '', signature: 'c2lnbmVk' + calls.length },
+                  { type: 'tool_use', id: 'tu_' + calls.length, ...input },
+                ];
+                visualReplies.push(JSON.parse(JSON.stringify(content)));
+                return reply(content);
               },
             };
           },
@@ -207,7 +221,34 @@ async function exercise() {
       assert.equal(images.length, 1, 'only the latest screenshot is sent');
       assert.equal(images[0].source.media_type, 'image/png');
       assert.ok(!JSON.stringify(body).includes(KEY));
-      assert.deepEqual(body.tool_choice, { type: 'any', disable_parallel_tool_use: true });
+      // A forced tool choice is refused by current models; the prompt asks for exactly one call.
+      assert.deepEqual(body.tool_choice, { type: 'auto', disable_parallel_tool_use: true });
+      assert.ok(
+        body.tools.every((t) => t.strict === true && t.input_schema.additionalProperties === false),
+      );
+      assert.equal(body.max_tokens, 16000, 'room to think, below the model’s own 64,000');
+      assert.deepEqual(body.output_config, { effort: 'low' });
+    }
+    // Reasoning goes back exactly as returned while nothing before it changes. A new screenshot
+    // replaces the one before it, and the reasoning from before that edit is left out.
+    const thinking = (body) =>
+      body.messages
+        .filter((m) => m.role === 'assistant')
+        .flatMap((m) => m.content)
+        .filter((b) => b.type === 'thinking').length;
+    assert.deepEqual(sent.map(thinking), [0, 1, 2, 0, 0, 1, 0]);
+    assert.deepEqual(sent[2].messages[1].content, visualReplies[0]);
+    assert.deepEqual(sent[2].messages[3].content, visualReplies[1]);
+    for (let k = 1; k < sent.length; k++) {
+      const before = sent[k - 1].messages;
+      const after = sent[k].messages;
+      const latest = after.findLastIndex((m) => m.content.some((b) => b.type === 'image'));
+      if (latest < before.length)
+        assert.deepEqual(after.slice(0, before.length), before, 'appended to, not edited');
+      after.forEach((m, i) => {
+        if (m.role === 'assistant' && i < latest)
+          assert.ok(!m.content.some((b) => b.type === 'thinking'), 'no reasoning before an edit');
+      });
     }
     // For a person to look at: what Claude saw on the second part of chapter 8.
     if (process.env.CODEPULL_UI_SHOTS) {
@@ -291,7 +332,8 @@ async function exercise() {
 
     console.log(
       'Passed the screenshot fallback: off by default and named on a stop it could help, numbered marks, ' +
-        'a refused non-link and purchase link, a paced load of a linked chapter, a wrong start corrected ' +
+        'strict pointing tools chosen freely, reasoning sent back until the next screenshot, a refused ' +
+        'non-link and purchase link, a paced load of a linked chapter, a wrong start corrected ' +
         'by the reader, the text read from the page and saved for review, one screenshot per request, ' +
         'the window hidden again, the cost counted, giving up once, and an article found the same way.',
     );
