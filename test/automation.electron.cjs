@@ -427,15 +427,35 @@ async function exercise() {
     // The password is nowhere but in its encrypted file: not in the database, the log, or any
     // other file CodePull or its browser wrote.
     const holders = [];
+    const locked = [];
     const walk = (dir) => {
       for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
         const full = path.join(dir, entry.name);
-        if (entry.isDirectory()) walk(full);
-        else if (fs.readFileSync(full).includes(secret)) holders.push(path.relative(workDir, full));
+        if (entry.isDirectory()) {
+          walk(full);
+          continue;
+        }
+        let bytes;
+        try {
+          bytes = fs.readFileSync(full);
+        } catch (error) {
+          // On Windows, Chromium keeps some of its own profile files locked while it runs.
+          if (!['EBUSY', 'EPERM', 'EACCES'].includes(error.code)) throw error;
+          locked.push(path.relative(workDir, full));
+          continue;
+        }
+        if (bytes.includes(secret)) holders.push(path.relative(workDir, full));
       }
     };
     walk(workDir);
     assert.deepEqual(holders, [], 'the saved password was found in plain text');
+    // Every file CodePull writes itself was read. Only the browser profile may hold locked files.
+    const profile = path.relative(workDir, path.join(workDir, 'browser-profile'));
+    assert.deepEqual(
+      locked.filter((file) => !file.startsWith(profile + path.sep)),
+      [],
+      'a file CodePull writes could not be read',
+    );
     assert.ok(!JSON.stringify(store.logs()).includes(email), 'the sign-in name reached the log');
     assert.equal(
       Number(store.one('SELECT has_saved_password n FROM accounts WHERE id=?', A.id).n),
