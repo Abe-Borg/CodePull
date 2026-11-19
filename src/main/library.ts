@@ -596,9 +596,16 @@ export class Library {
    * when the bundle was written. The bundle folder itself may since have been moved.
    */
   delivered(archive: BundleIndex, pullId: string): { pdf?: string; docx?: string } {
-    const name = this.filename(pullId) + '_' + pullId.slice(0, 6);
-    const find = (file: string) => archive.files.find((f) => f.name === file)?.sha256;
-    return { pdf: find('pdf/' + name + '.pdf'), docx: find('docx/' + name + '.docx') };
+    // Every bundle names a pull's documents ending in the start of its ID, whatever comes first
+    // (a whole code adds the chapter's place in the contents). Only one file may match.
+    const tail = '_' + pullId.slice(0, 6);
+    const find = (folder: string, ext: string) => {
+      const hits = archive.files.filter(
+        (f) => f.name.startsWith(folder + '/') && f.name.endsWith(tail + ext),
+      );
+      return hits.length === 1 ? hits[0]!.sha256 : undefined;
+    };
+    return { pdf: find('pdf', '.pdf'), docx: find('docx', '.docx') };
   }
   /** The page count of a pull's verified PDF. */
   private pages(id: string): number {
@@ -758,6 +765,16 @@ export class Library {
         agent_suggestion: 'Suggested',
       };
       const accounts = new Map(this.store.accounts().map((a) => [a.id, a.label]));
+      // A whole code's documents are named in the contents' order, so a folder lists them that way.
+      const places = new Map<string, string>();
+      const width = Math.max(2, String(plan.harvest?.chapters.length ?? 0).length);
+      plan.harvest?.chapters.forEach((chapter, i) => {
+        const job = chapter.itemId ? jobs.find((j) => j.itemId === chapter.itemId) : undefined;
+        if (job?.pullId && !places.has(job.pullId))
+          places.set(job.pullId, String(i + 1).padStart(width, '0') + '-');
+      });
+      const documentName = (pullId: string) =>
+        (places.get(pullId) ?? '') + this.filename(pullId) + '_' + pullId.slice(0, 6);
       included.forEach((item, position) => {
         const n = position + 1;
         const job = jobs.find((j) => j.itemId === item.id);
@@ -766,7 +783,7 @@ export class Library {
           : undefined;
         const p = row ? this.store.summary(row) : undefined;
         const deleted = !!job?.pullId && !p;
-        const filename = p ? this.filename(p.id) + '_' + p.id.slice(0, 6) : '';
+        const filename = p ? documentName(p.id) : '';
         const flags = p
           ? [
               p.needsReview || p.gapCount ? reviewLabel(p) : '',
@@ -872,7 +889,7 @@ export class Library {
           : undefined;
         if (!p || copied.has(String(p.id))) continue;
         const pullId = String(p.id);
-        const filename = this.filename(pullId) + '_' + pullId.slice(0, 6);
+        const filename = documentName(pullId);
         const pdf = await this.verifiedBytes(pullId, 'pdf');
         await write('pdf/' + filename + '.pdf', pdf);
         parts.push({ pullId, pdf, ...this.contentsEntry(pullId) });
@@ -903,6 +920,8 @@ export class Library {
           ? this.store.one("SELECT id FROM pulls WHERE id=? AND status!='deleted'", job.pullId)
           : undefined;
         const pullId = pull ? String(pull.id) : undefined;
+        const row = pullId ? this.store.pullRow(pullId) : undefined;
+        const summary = row ? this.store.summary(row) : undefined;
         const status =
           chapter.contents === 'reserved' || reservedJob(job) ? 'RESERVED' : pullId ? 'TEXT' : 'GAP';
         return {
@@ -921,21 +940,36 @@ export class Library {
                   : (job?.detail ?? 'Not pulled yet.')
                 : '',
           pages: pullId ? this.pages(pullId) : undefined,
+          // What the checks found, and the gaps marked in the document, as the pull records them.
+          check: summary ? reviewLabel(summary) : undefined,
+          gaps: summary ? summary.gapCount : undefined,
           sha256: pullId ? this.checksum(pullId, 'pdf') : undefined,
-          pdf: pullId ? 'pdf/' + this.filename(pullId) + '_' + pullId.slice(0, 6) + '.pdf' : undefined,
-          sourceUrl: pullId ? this.store.summary(this.store.pullRow(pullId)).sourceUrl : chapter.url,
-          pulledAt: pullId ? this.store.summary(this.store.pullRow(pullId)).pulledAt : undefined,
+          pdf: pullId ? 'pdf/' + documentName(pullId) + '.pdf' : undefined,
+          sourceUrl: summary ? summary.sourceUrl : chapter.url,
+          pulledAt: summary?.pulledAt,
+          adoptionBanner: row?.adoption_banner_raw ? String(row.adoption_banner_raw) : undefined,
           pullId,
         };
       });
       const chapterTable = chapters
         ? [
-            '| # | Chapter | Status | Pages | PDF sha256 | Note |',
-            '|---|---|---|---|---|---|',
+            '| # | Chapter | Status | Pages | Check | PDF | PDF sha256 | Note |',
+            '|---|---|---|---|---|---|---|---|',
             ...chapters.map(
               (c) =>
                 '| ' +
-                [c.n, c.title, c.status, c.pages ?? '', c.sha256 ?? '', c.why].map(md).join(' | ') +
+                [
+                  c.n,
+                  c.title,
+                  c.status,
+                  c.pages ?? '',
+                  c.check ?? '',
+                  c.pdf ?? '',
+                  c.sha256 ?? '',
+                  c.why,
+                ]
+                  .map(md)
+                  .join(' | ') +
                 ' |',
             ),
           ].join('\n')
