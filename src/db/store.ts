@@ -15,20 +15,13 @@ import type {
 } from '../shared/bridge';
 import { availablePlanningModels } from '../shared/claude-models';
 import { completedPullDetail } from '../shared/pull-status';
-import { settingsPatch } from '../shared/validation';
+import { defaultSettings, readSettings } from '../shared/validation';
 import { knownReferences } from './xrefs';
 import type { SectionTree } from '../document';
+import type { RunRecord, RunStore } from '../agent/services';
 
 export const now = () => new Date().toISOString();
-export const defaults: Settings = {
-  model: '',
-  plannerModel: '',
-  stalenessDays: 0,
-  autoRefreshStale: false,
-  acceptedTerms: false,
-};
-// Older databases may contain settings for limits removed from the planner.
-const savedPreferences = settingsPatch.strip();
+export const defaults: Settings = defaultSettings;
 type Row = Record<string, unknown>;
 const str = (r: Row, k: string) => String(r[k] ?? '');
 const obj = <T>(r: Row, k: string, defaultValue: T): T =>
@@ -163,8 +156,8 @@ export class Store {
       JSON.stringify(value),
     );
   }
-  settings() {
-    return { ...defaults, ...savedPreferences.parse(this.get('preferences', {})) };
+  settings(): Settings {
+    return readSettings(this.get('preferences', {}));
   }
   models() {
     return availablePlanningModels(this.get<Model[]>('models', []));
@@ -192,6 +185,7 @@ export class Store {
       "SELECT a.*,s.state AS session_state,s.last_checked_at,s.last_failure_reason FROM accounts a LEFT JOIN sessions s ON s.account_id=a.id WHERE status!='disabled' ORDER BY is_default DESC,created_at",
     ).map((r) => ({
       id: str(r, 'id'),
+      siteId: str(r, 'site_id'),
       label: str(r, 'label'),
       isDefault: !!r.is_default,
       status:
@@ -626,4 +620,93 @@ export class Store {
         now(),
       );
   }
+
+  /** Claude runs. The transcript column is opaque JSON owned by the agent runtime. */
+  readonly runs: RunStore = {
+    create: (r) => {
+      this.run(
+        'INSERT INTO agent_runs(id,kind,status,messages_json,model,created_at,updated_at) VALUES(?,?,?,?,?,?,?)',
+        r.id,
+        r.kind,
+        r.status,
+        '[]',
+        r.model,
+        r.createdAt,
+        r.updatedAt,
+      );
+      this.runs.save(r);
+    },
+    save: (r) => {
+      const plan = r.result.planId && this.one('SELECT id FROM plans WHERE id=?', r.result.planId);
+      this.run(
+        `UPDATE agent_runs SET status=?,request_text=?,plan_id=?,messages_json=?,pending_question_json=?,model=?,
+         iterations=?,input_tokens=?,output_tokens=?,cache_read_tokens=?,cache_write_tokens=?,est_cost_usd=?,
+         log_json=?,summary=?,result_json=?,options_json=?,prompt_hash=?,updated_at=? WHERE id=?`,
+        r.status,
+        r.request,
+        plan ? r.result.planId! : null,
+        JSON.stringify(r.messages),
+        r.question ? JSON.stringify(r.question) : null,
+        r.model,
+        r.usage.iterations,
+        r.usage.input,
+        r.usage.output,
+        r.usage.cacheRead,
+        r.usage.cacheWrite,
+        r.usage.estCostUsd,
+        JSON.stringify(r.log.slice(-200)),
+        r.summary ?? null,
+        JSON.stringify(r.result),
+        JSON.stringify(r.options),
+        r.promptHash,
+        r.updatedAt,
+        r.id,
+      );
+    },
+    get: (id) => {
+      const row = this.one('SELECT * FROM agent_runs WHERE id=?', id);
+      return row ? readRun(row) : undefined;
+    },
+    list: (limit) =>
+      this.all('SELECT * FROM agent_runs ORDER BY created_at DESC LIMIT ?', limit).map(readRun),
+  };
+}
+function readRun(r: Row): RunRecord {
+  const result = obj<Partial<RunRecord['result']>>(r, 'result_json', {});
+  const options = obj<Partial<RunRecord['options']>>(r, 'options_json', {});
+  const messages = obj<unknown>(r, 'messages_json', []);
+  return {
+    id: str(r, 'id'),
+    kind: str(r, 'kind') as RunRecord['kind'],
+    status: str(r, 'status') as RunRecord['status'],
+    request: str(r, 'request_text'),
+    model: str(r, 'model'),
+    messages: Array.isArray(messages) ? messages : [],
+    question: r.pending_question_json
+      ? obj<RunRecord['question']>(r, 'pending_question_json', undefined)
+      : undefined,
+    log: obj(r, 'log_json', []),
+    summary: r.summary ? str(r, 'summary') : undefined,
+    result: {
+      planId: result.planId ?? (r.plan_id ? str(r, 'plan_id') : undefined),
+      pullIds: result.pullIds ?? [],
+      jobIds: result.jobIds ?? [],
+    },
+    options: {
+      ...options,
+      includeDocx: !!options.includeDocx,
+      forceRefresh: !!options.forceRefresh,
+    },
+    usage: {
+      iterations: Number(r.iterations ?? 0),
+      input: Number(r.input_tokens ?? 0),
+      output: Number(r.output_tokens ?? 0),
+      cacheRead: Number(r.cache_read_tokens ?? 0),
+      cacheWrite: Number(r.cache_write_tokens ?? 0),
+      estCostUsd: Number(r.est_cost_usd ?? 0),
+    },
+    promptHash: str(r, 'prompt_hash'),
+    createdAt: str(r, 'created_at'),
+    updatedAt: str(r, 'updated_at'),
+  };
 }

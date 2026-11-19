@@ -1,11 +1,28 @@
+/** View-model contract between the trusted main process and the sandboxed renderer. No secrets cross it. */
+
+export type AutomationMode = 'automated' | 'assistive';
+export type TextSharing = 'none' | 'outline' | 'excerpts';
+export type TextBasis = 'jurisdiction_adopted' | 'model_via_unamended_page';
+export type ScopeKind = 'section' | 'subsection' | 'article' | 'chapter' | 'custom';
+export type BlockReason =
+  | 'paywall'
+  | 'challenge'
+  | 'rate_limited'
+  | 'session_expired'
+  | 'not_found'
+  | 'layout_changed'
+  | 'network'
+  | 'verification_failed'
+  | 'user_action_required';
+
 export interface Target {
   jurisdiction: string;
   codeId: string;
   edition: string;
   section: string;
-  scope: 'section' | 'subsection' | 'article' | 'chapter' | 'custom';
+  scope: ScopeKind;
   selection?: { includeBlockIds: string[]; reason: string };
-  textBasis: 'jurisdiction_adopted' | 'model_via_unamended_page';
+  textBasis: TextBasis;
 }
 export interface PlanItem extends Target {
   id: string;
@@ -14,6 +31,7 @@ export interface PlanItem extends Target {
   forceRefresh: boolean;
   sourceUrl?: string;
   factIds?: string[];
+  origin?: 'user' | 'project_fact' | 'xref' | 'agent_suggestion';
 }
 export interface KnownReference {
   key: string;
@@ -41,30 +59,53 @@ export interface Plan {
   includeDocx: boolean;
   maxXrefDepth?: number;
   maxXrefTotal?: number;
+  maxXrefPerParent?: number;
   reviewedReferenceKeys?: string[];
   bundlePath?: string;
 }
+export interface AccountPace {
+  /** ISO time of the next permitted page load, when one is being waited for. */
+  nextLoadAt?: string;
+  loadsLastHour: number;
+  loadsToday: number;
+}
 export interface Account {
   id: string;
+  siteId: string;
   label: string;
   isDefault: boolean;
+  /** needs_login | ok | expired | blocked | unconfirmed */
   status: string;
   checkedAt?: string;
   sessionCheckReason?: string;
+  /** True while the sign-in window for this account is visible. */
+  windowOpen?: boolean;
+  /** True while a queue worker is pulling with this account. */
+  working?: boolean;
+  pace?: AccountPace;
 }
+export type JobStatus =
+  'queued' | 'searching' | 'extracting' | 'checking' | 'complete' | 'blocked' | 'failed' | 'cancelled';
 export interface Job {
   id: string;
   planId: string;
   itemId: string;
   accountId: string;
-  status: 'queued' | 'extracting' | 'checking' | 'complete' | 'blocked' | 'failed' | 'cancelled';
+  status: JobStatus;
+  blockedReason?: BlockReason;
   target: Target;
   reason: string;
   detail: string;
+  /** A visible remark that is never rendered into a document, e.g. a narrowed subsection. */
+  note?: string;
+  origin?: PlanItem['origin'];
   pullId?: string;
   pull?: PullReview;
   fromCache: boolean;
   attempt: number;
+  maxAttempts?: number;
+  /** ISO time before which the scheduler will not start this job (pacing or network backoff). */
+  notBefore?: string;
   updatedAt: string;
 }
 export interface PullReview {
@@ -103,19 +144,94 @@ export interface PullDetail extends Pull {
   banner: string;
   versions: Pull[];
   references: string[];
+  /** Cross references that are listed for the reader and never followed automatically. */
+  extractLocators?: string[];
+  externalReferences?: string[];
+  hasAdoptionTable?: boolean;
+}
+export interface Pacing {
+  /** Minimum seconds between page loads for one account (hard minimum 6). */
+  minDelaySec: number;
+  /** Uniform random seconds added to every delay. */
+  jitterSec: number;
+  /** Page loads per rolling hour for one account (hard maximum 120). */
+  maxPerHour: number;
+  /** Page loads per local day for one account (hard maximum 600). */
+  maxPerDay: number;
+  /** Pause between extractions from a chapter page that is already loaded (hard minimum 500). */
+  intraChapterDelayMs: number;
+  /** Accounts that may pull at the same time (hard maximum 4). */
+  activeWorkers: number;
+}
+export interface Budgets {
+  requestIterations: number;
+  requestInputTokens: number;
+  requestOutputTokens: number;
+  planIterations: number;
+  planInputTokens: number;
+  planOutputTokens: number;
+  /** Largest plan Claude may draft (hard maximum 60). */
+  maxPlanItems: number;
 }
 export interface Settings {
+  /** Model for the request loop and fallback navigation. */
   model: string;
+  /** Model for project fact extraction and plan drafting. */
   plannerModel: string;
   stalenessDays: number;
   autoRefreshStale: boolean;
+  /** Superseded revisions kept per exact key. */
+  keepVersions: number;
   acceptedTerms: boolean;
+  automationMode: AutomationMode;
+  textSharing: TextSharing;
+  pacing: Pacing;
+  budgets: Budgets;
+  /** Show the account's browser window while the queue is pulling. */
+  showBrowser: boolean;
+  /** Render a captured adopting-agency table into documents. */
+  includeAdoptionTable: boolean;
 }
 export interface Model {
   id: string;
   name: string;
-  /** Maximum output reported by Anthropic; absent from older catalogs. */
+  /** Maximum output reported by Anthropic. */
   maxOutputTokens?: number;
+  /** Whether the Models API reports support for the effort control. */
+  effort?: boolean;
+}
+export interface RunQuestion {
+  text: string;
+  options: string[];
+  allowFreeText: boolean;
+  /** `budget` asks whether to continue after a spending limit was reached. */
+  kind: 'question' | 'budget';
+}
+export interface RunUsage {
+  iterations: number;
+  input: number;
+  output: number;
+  cacheRead: number;
+  cacheWrite: number;
+  estCostUsd: number;
+}
+export interface AgentRun {
+  id: string;
+  kind: 'request' | 'project_plan' | 'xref_expand' | 'fallback_nav';
+  status: 'running' | 'awaiting_user' | 'complete' | 'failed' | 'cancelled';
+  request: string;
+  /** Human-readable progress, newest last. Never contains code text. */
+  log: { at: string; text: string }[];
+  question?: RunQuestion;
+  /** The final message for the user. */
+  summary?: string;
+  planId?: string;
+  pullIds: string[];
+  jobIds: string[];
+  usage: RunUsage;
+  model: string;
+  createdAt: string;
+  updatedAt: string;
 }
 export interface State {
   accounts: Account[];
@@ -127,9 +243,17 @@ export interface State {
   hasKey: boolean;
   keyStorage: string;
   models: Model[];
-  usage: { input: number; output: number };
+  usage: { input: number; output: number; estCostUsd: number };
   version: string;
   sampleAvailable: boolean;
+  runs: AgentRun[];
+  automation: {
+    mode: AutomationMode;
+    /** Set after a challenge or rate limit until the user resumes the queue. */
+    sitePaused: boolean;
+    activeWorkers: number;
+    adapterVersion: string;
+  };
 }
 export interface DraftRequest {
   mode: 'quick' | 'project';
@@ -141,25 +265,80 @@ export interface DraftRequest {
   sourceUrl?: string;
   previousPlanId?: string;
 }
+export interface RunRequest {
+  mode: 'quick' | 'project';
+  request: string;
+  accountId: string;
+  includeDocx: boolean;
+  forceRefresh: boolean;
+  /** An exact target typed into the form. It is queued without Claude. */
+  target?: Target;
+  sourceUrl?: string;
+  /** Re-plan a draft with its edited facts as context. */
+  previousPlanId?: string;
+}
+export interface CatalogJurisdiction {
+  slug: string;
+  name: string;
+}
+export interface CatalogCode {
+  jurisdiction: string;
+  codeId: string;
+  title: string;
+  edition: string;
+}
 export interface Bridge {
   state(): Promise<State>;
   subscribe(listener: () => void): () => void;
+  /** Draft a plan for an exact target or viewer URL without Claude, or revise a draft. */
   draft(input: DraftRequest, runId?: string): Promise<Plan>;
   stopDraft(runId: string): Promise<void>;
+  /**
+   * Start a request or a project plan. Exact requests are queued without Claude. Everything else
+   * starts a Claude run whose progress appears in `State.runs`. Resolves to the run ID at once.
+   */
+  startRun(input: RunRequest): Promise<string>;
+  answerRun(runId: string, answer: string): Promise<void>;
+  stopRun(runId: string): Promise<void>;
   knownReferences(items: PlanItem[]): Promise<KnownReference[]>;
   savePlan(plan: Plan): Promise<Plan>;
   approve(plan: Plan): Promise<void>;
   account(
-    action: 'add' | 'rename' | 'default' | 'check' | 'remove' | 'open',
+    action:
+      | 'add'
+      | 'rename'
+      | 'default'
+      | 'check'
+      | 'remove'
+      | 'open'
+      /** Close the sign-in window and confirm the session. */
+      | 'done'
+      /** Clear cookies and site data for the account. */
+      | 'clear'
+      /** Resume an account that stopped on a block. */
+      | 'resume',
     id: string,
     label?: string,
   ): Promise<void>;
-  job(action: 'open' | 'capture' | 'retry' | 'cancel', id: string): Promise<void>;
+  job(
+    action:
+      | 'open'
+      | 'capture'
+      | 'retry'
+      | 'cancel'
+      /** Move a blocked job to another of the user's own accounts. `accountId` is required. */
+      | 'reassign',
+    id: string,
+    accountId?: string,
+  ): Promise<void>;
   pause(paused: boolean): Promise<void>;
   derivePartial(pullId: string, retainedIds: string[], reason: string): Promise<string>;
   importSample(): Promise<string>;
   pull(id: string): Promise<PullDetail>;
-  library(action: 'review' | 'delete' | 'refresh' | 'reveal' | 'rerender', id: string): Promise<void>;
+  library(
+    action: 'review' | 'delete' | 'refresh' | 'reveal' | 'rerender' | 'prune' | 'emptyTrash',
+    id: string,
+  ): Promise<void>;
   exportPull(id: string, format: 'pdf' | 'docx'): Promise<boolean>;
   exportIndex(): Promise<boolean>;
   bundle(planId: string): Promise<string | null>;
@@ -168,6 +347,21 @@ export interface Bridge {
   settings(patch: Partial<Settings>): Promise<void>;
   key(action: 'set' | 'remove' | 'models', value?: string): Promise<void>;
   search(query: string): Promise<Pull[]>;
+  /** Jurisdictions are bundled. Codes come from the cached site index and may browse one page. */
+  catalog(action: 'jurisdictions'): Promise<CatalogJurisdiction[]>;
+  catalog(
+    action: 'codes',
+    jurisdiction: string,
+    accountId?: string,
+    refresh?: boolean,
+  ): Promise<CatalogCode[]>;
+  /**
+   * `export` saves redacted logs and environment details. `outline` saves the structure of the
+   * page open in an account window (tags, classes, computed styles and text lengths, never text).
+   */
+  diagnostics(action: 'export' | 'outline', accountId?: string): Promise<boolean>;
+  /** Remove the database rows, documents, browser profiles and saved key, then quit. */
+  wipeAll(confirm: 'WIPE'): Promise<void>;
 }
 declare global {
   interface Window {

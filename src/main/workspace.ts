@@ -6,7 +6,14 @@ import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { expandReferences, knownReferences } from '../db/xrefs';
 import { Store, now } from '../db/store';
-import { draft as draftSchema, id, item, plan as planSchema, settingsPatch } from '../shared/validation';
+import {
+  draft as draftSchema,
+  id,
+  item,
+  mergeSettings,
+  plan as planSchema,
+  settingsPatch,
+} from '../shared/validation';
 import type { Bridge, Plan, PlanItem, State, Model, Target } from '../shared/bridge';
 import { draftPlan, listModels, publicApiError, sanitizeError } from '../agent/planner';
 import { BlockedError } from '../browser/policy';
@@ -60,10 +67,36 @@ export class Workspace implements Omit<Bridge, 'subscribe'> {
       models: this.store.models(),
       hasKey: !!(this.memoryKey || existsSync(this.keyFile)),
       keyStorage: (await this.encryption()) ? 'OS-encrypted storage' : 'Memory for this session',
-      usage: { input: Number(usage?.i ?? 0), output: Number(usage?.o ?? 0) },
+      usage: { input: Number(usage?.i ?? 0), output: Number(usage?.o ?? 0), estCostUsd: 0 },
       version: app.getVersion(),
       sampleAvailable: true,
+      runs: [],
+      automation: {
+        mode: this.store.settings().automationMode,
+        sitePaused: false,
+        activeWorkers: 0,
+        adapterVersion: getSiteAdapter('upcodes').version,
+      },
     };
+  }
+  // Scaffolding: replaced when the automated core lands.
+  async startRun(): Promise<string> {
+    throw Error('Not available yet.');
+  }
+  async answerRun(): Promise<void> {
+    throw Error('Not available yet.');
+  }
+  async stopRun(): Promise<void> {
+    throw Error('Not available yet.');
+  }
+  async catalog(): Promise<never[]> {
+    return [];
+  }
+  async diagnostics(): Promise<boolean> {
+    return false;
+  }
+  async wipeAll(): Promise<void> {
+    throw Error('Not available yet.');
   }
   async key(action: 'set' | 'remove' | 'models', value?: string) {
     z.enum(['set', 'remove', 'models']).parse(action);
@@ -111,7 +144,7 @@ export class Workspace implements Omit<Bridge, 'subscribe'> {
     for (const model of [values.model, values.plannerModel])
       if (model && !models.some((m) => m.id === model))
         throw Error('Select an available Claude Sonnet 5.5 or Opus 5.5 model.');
-    this.store.set('preferences', { ...this.store.settings(), ...values });
+    this.store.set('preferences', mergeSettings(this.store.settings(), values));
     this.changed();
   }
   async draft(input: Parameters<Bridge['draft']>[0], runId: string = randomUUID()) {
