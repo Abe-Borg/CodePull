@@ -345,6 +345,7 @@ async function exercise() {
   for (const name of [
     'state',
     'draft',
+    'harvest',
     'stopDraft',
     'startRun',
     'answerRun',
@@ -366,6 +367,7 @@ async function exercise() {
     'exportPull',
     'exportIndex',
     'bundle',
+    'reissue',
     'revealBundle',
     'zipBundle',
     'settings',
@@ -1858,6 +1860,46 @@ async function exercise() {
       [['Work subscription', true]],
     );
 
+    // A whole code from the request form: its contents become a plan, and the plan says how many
+    // page loads it takes and roughly how long before anything is pulled.
+    const loadsBeforeWholeCode = siteA.state.requests.length;
+    await ui(async () => {
+      const t = window.t;
+      await t.go('New request');
+      await t.click('Whole code');
+      t.expect('one PDF per chapter and appendix, in order');
+      await t.fill('Jurisdiction', 'nevada');
+      await t.fill('Code', 'example-mechanical-code-2024');
+      await t.fill('Edition (year)', '2024');
+      if (t.control('Section')) throw Error('A whole code asks for no section.');
+      await t.click('Read the contents');
+      await t.waitFor('the drafted whole-code plan', () => t.find('[aria-label="Whole code"]'));
+      t.expect([
+        'The contents of example-mechanical-code-2024 (2024) list 7 chapters',
+        '6 to pull, one PDF each, in order; 1 reserved',
+        '6 chapters selected',
+        /6 chapters will be read from UpCodes: about \d+ (?:minutes|seconds) at your pacing/,
+      ]);
+      t.expect(
+        ['Chapter 3 [Reserved]', 'Reserved', 'Appendix A Sample Appendix'],
+        t.find('[aria-label="Whole code"]'),
+      );
+      if (!t.button('Approve and queue') && !t.find('button', (el) => /Approve/.test(t.text(el))))
+        throw Error('The plan is not offered for approval.');
+      t.plainCopy();
+    });
+    await shot('12-whole-code-plan.png');
+    await ui(async () => {
+      const t = window.t;
+      await t.go('New request');
+      await t.click('Quick pull');
+    });
+    assert.deepEqual(
+      siteA.state.requests.slice(loadsBeforeWholeCode),
+      ['/viewer/nevada/example-mechanical-code-2024'],
+      'drafting a whole code loads its contents and nothing else',
+    );
+
     saveTo = path.join(exportsDir, 'diagnostics.zip');
     await ui(async () => {
       const t = window.t;
@@ -1922,7 +1964,7 @@ async function exercise() {
         'expired sign-in with Sign in and Retry, explicit re-assignment, the site-paused banner and Resume, Pause all, ' +
         'the pacing countdown, cancelling a running pull, capture by hand, library badges and clean-up, ' +
         'a limit question, stopping and restarting a request, a refused credential, the sample, a finished plan and ' +
-        'its bundle, the other account actions with a saved password, diagnostics, the app without a key, a workspace that began in ' +
+        'its bundle, the other account actions with a saved password, a whole code drafted with its estimate, diagnostics, the app without a key, a workspace that began in ' +
         '0.1.3, and a screen that could not be drawn.',
     );
     console.log('Screenshots (' + saved.length + '): ' + shots);

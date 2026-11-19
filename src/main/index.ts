@@ -64,6 +64,7 @@ function registerIpc() {
   const actions = [
     'state',
     'draft',
+    'harvest',
     'stopDraft',
     'startRun',
     'answerRun',

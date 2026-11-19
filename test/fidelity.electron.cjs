@@ -16,6 +16,7 @@ const { getSiteAdapter } = require('../dist/sites/registry.js');
 const { writeVerifiedArtifacts, treeToHtml, printPage } = require('../dist/document');
 const { Store } = require('../dist/db/store');
 const { Library } = require('../dist/main/library');
+const { reservedChapter } = require('../dist/pull/pull-service');
 const site = require('./fixtures/site.cjs');
 
 const work = fs.mkdtempSync(path.join(os.tmpdir(), 'codepull-fidelity-'));
@@ -184,7 +185,7 @@ async function pull(chapter, section, extra = {}, context = ctx) {
   const opened = await adapter.openSection(
     context,
     { url: chapterUrl + '#' + section, chapterUrl, confidence: 'exact_pattern' },
-    { reuseLoadedChapter: true },
+    { reuseLoadedChapter: true, wholeChapter: extra.scope?.kind === 'chapter' },
   );
   const target = {
     ...M,
@@ -853,6 +854,61 @@ check(
     assert.equal(library.sidecar(id).images.length, 3, 'rendered again from the saved pictures');
     assert.match(library.sidecar(id).sha256.pdf, /^[0-9a-f]{64}$/);
     store.close?.();
+  },
+);
+
+// ───────── 4. Whole chapters and whole codes ─────────
+
+const headings = (tree) => tree.blocks.filter((b) => b.type === 'heading').map((b) => b.marker);
+
+check('harvest: a whole chapter is read as one unit, every section in order, and verifies', async () => {
+  const { tree, result } = await pull(site.mech1, '1', { scope: { kind: 'chapter' } });
+  assert.equal(tree.meta.scope.kind, 'chapter');
+  assert.deepEqual(headings(tree), ['Chapter 1', '101.1', '101.2']);
+  assert.equal(result.report.checks.V2.ok && result.report.checks.V3.ok, true);
+  assert.equal(reservedChapter(tree), false);
+});
+
+check('harvest: an appendix is pulled whole, like a chapter', async () => {
+  const { tree, result } = await pull(site.mechA, 'A', { scope: { kind: 'chapter' } });
+  assert.deepEqual(headings(tree), ['Appendix A', 'A101.1']);
+  assert.match(tree.meta.headerLine, /Appendix A Sample Appendix$/);
+  assert.equal(result.report.checks.V2.ok, true);
+});
+
+check('harvest: a chapter page that prints only "[Reserved]" is recognised as reserved', async () => {
+  const chapterUrl = site.origin + site.mech6;
+  const opened = await adapter.openSection(
+    ctx,
+    { url: chapterUrl, chapterUrl, confidence: 'exact_pattern' },
+    { wholeChapter: true },
+  );
+  const capture = await adapter.extractSection(ctx, opened, {
+    ...M,
+    section: '6',
+    scope: { kind: 'chapter' },
+    textBasis: 'jurisdiction_adopted',
+  });
+  assert.deepEqual(headings(capture.tree), ['Chapter 6']);
+  assert.equal(reservedChapter(capture.tree), true);
+});
+
+check(
+  'pagination: a long chapter verifies, and no page of it ends on a lone label or caption',
+  async () => {
+    const { pdf, result } = await pull(site.mech4, '4', { scope: { kind: 'chapter' } });
+    assert.equal(result.report.checks.V2.ok && result.report.checks.V3.ok, true);
+    assert.ok(pdf.length >= 6, 'a long chapter: ' + pdf.length + ' pages');
+    for (const [i, page] of pdf.slice(0, -1).entries()) {
+      const last = pageLines(page).at(-1);
+      const where = 'page ' + (i + 1) + ' ends with ' + last;
+      assert.notEqual(last, 'Exceptions:', where);
+      assert.ok(!/^Table 401\.\d+ Sample Clearances$/.test(last), where);
+      assert.ok(!/^Where any of the following sample conditions apply:$/.test(last), where);
+      assert.ok(!/with lettered items below:$/.test(last), where);
+      assert.notEqual(last.replace(/ /g, ''), 'SampleitemSampleclearance', where);
+      assert.ok(!/^(?:\d+\.|[ab]\.)$/.test(last), where);
+    }
   },
 );
 

@@ -19,6 +19,10 @@ const mech2 = mechanical + '/chapter/2/formatting-samples';
 const mech3 = mechanical + '/chapter/3/reserved';
 const mech4 = mechanical + '/chapter/4/long-samples';
 const mechA = mechanical + '/chapter/appendix-a/sample-appendix';
+// Listed in the contents, but the site has no such page: a chapter that cannot be pulled.
+const mech5 = mechanical + '/chapter/5/sample-hydronics';
+// Listed as an ordinary chapter, but its page prints it as reserved.
+const mech6 = mechanical + '/chapter/6/sample-plumbing';
 
 const page = (title, body, head = '') =>
   `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>${title}</title>${head}</head><body>${body}</body></html>`;
@@ -177,6 +181,8 @@ const mechanicalRoot = page(
    <li><a href="${mech2}">Chapter 2 Formatting Samples</a></li>
    <li><a href="${mech3}">Chapter 3 [Reserved]</a></li>
    <li><a href="${mech4}">Chapter 4 Long Samples</a></li>
+   <li><a href="${mech5}">Chapter 5 Sample Hydronics</a></li>
+   <li><a href="${mech6}">Chapter 6 Sample Plumbing</a></li>
    <li><a href="${mechA}">Appendix A Sample Appendix</a></li></ol></nav></main>${footer}`,
 );
 const mechanicalPage = (title, body, style = '') =>
@@ -310,6 +316,31 @@ const mechanicalTwo = mechanicalPage(
   formattingStyles,
 );
 const mechanicalThree = mechanicalPage('Chapter 3 Reserved', `<h1>Chapter 3 [Reserved]</h1>`);
+const mechanicalSix = mechanicalPage('Chapter 6 Sample Plumbing', `<h1>Chapter 6 [Reserved]</h1>`);
+// A long chapter: sections of different lengths, so that exception labels, lead-ins, list numbers
+// and table captions fall at many places on a page. Every word is a placeholder.
+const filler = (s, n) =>
+  Array.from(
+    { length: n },
+    (_, i) =>
+      `<p>Placeholder requirement ${i + 1} of section ${s} applies to sample equipment in sample rooms.</p>`,
+  ).join('');
+const longSections = Array.from({ length: 12 }, (_, i) => {
+  const s = '401.' + (i + 1);
+  const rows = Array.from(
+    { length: i === 5 ? 40 : 4 + (i % 3) },
+    (_, r) => `<tr><td>Sample row ${r + 1}</td><td>${(r + 1) * (i + 2)} units</td></tr>`,
+  ).join('');
+  return `<h2 id="${s}">${s} Long Sample ${i + 1}</h2>${filler(s, 1 + ((i * 5) % 7))}
+    <p>Exceptions:</p><ol><li>Sample exception one applies to placeholder closets.</li><li>Sample exception two applies to placeholder shafts.</li></ol>
+    ${filler(s + 'b', (i * 3) % 4)}
+    <p>Where any of the following sample conditions apply:</p><ol><li>First long sample condition.</li><li>Second long sample condition with lettered items below:<ol class="alpha"><li>Lettered long sample one.</li><li>Lettered long sample two.</li></ol></li></ol>
+    <table><caption>Table ${s} Sample Clearances</caption><thead><tr><th>Sample item</th><th>Sample clearance</th></tr></thead><tbody>${rows}</tbody></table>`;
+}).join('');
+const mechanicalFour = mechanicalPage(
+  'Chapter 4 Long Samples',
+  `<h1>Chapter 4 Long Samples</h1>${longSections}`,
+);
 const mechanicalAppendix = mechanicalPage(
   'Appendix A Sample Appendix',
   `<h1>Appendix A Sample Appendix</h1>
@@ -380,6 +411,8 @@ function createSite() {
     [mech1]: mechanicalOne,
     [mech2]: mechanicalTwo,
     [mech3]: mechanicalThree,
+    [mech4]: mechanicalFour,
+    [mech6]: mechanicalSix,
     [mechA]: mechanicalAppendix,
     '/login': signIn,
   };
@@ -438,6 +471,8 @@ module.exports = {
   mech2,
   mech3,
   mech4,
+  mech5,
+  mech6,
   mechA,
   createSite,
 };

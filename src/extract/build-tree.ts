@@ -18,7 +18,7 @@ import {
 
 /** A printed designation at the start of a heading. The marker is kept exactly as printed. */
 const markerPattern =
-  /^(?<prefix>(?:\[[A-Za-z]+\]\s+)*)(?<marker>(?:(?:Section|Article|Chapter|§)\s+)?(?:[A-Za-z]*\d+[A-Za-z]?(?:[.-]\d+[A-Za-z]?)*(?:\([\w]+\))*\*?|\([\w]+\)|[a-z]\.))(?=\s|$)\s*/i;
+  /^(?<prefix>(?:\[[A-Za-z]+\]\s+)*)(?<marker>(?:Appendix|Annex)\s+(?:\d+|[A-Za-z]{1,2})(?=\s|$)|(?:(?:Section|Article|Chapter|§)\s+)?(?:[A-Za-z]*\d+[A-Za-z]?(?:[.-]\d+[A-Za-z]?)*(?:\([\w]+\))*\*?|\([\w]+\)|[a-z]\.))(?=\s|$)\s*/i;
 const listPrefix = /^(\([\w]+\)|[\w]+[.)]|[•◦▪])\s+/;
 const plainListPrefix = /^(\(\d+\)|\d+\.|[a-z]\.)\s+(?=\S)/;
 const agencies =
@@ -191,7 +191,7 @@ export function buildCapture(
   const levels: { kind: string; last: number }[] = [];
   const depthFor = (printed: string) => {
     const m = printed.replace(/\*$/, '');
-    const keyword = /^(Section|Article|Chapter|§)\s+/i.exec(m);
+    const keyword = /^(Section|Article|Chapter|Appendix|Annex|§)\s+/i.exec(m);
     const paren = /^\(([A-Za-z]+|\d+)\)$/.exec(m);
     const number = keyword ? m.slice(keyword[0].length) : m;
     const kind =
@@ -303,11 +303,11 @@ export function buildCapture(
         scope.kind === 'article'
           ? marker.replace(/^(?:Article|Section)\s+/i, '')
           : scope.kind === 'chapter'
-            ? marker.replace(/^Chapter\s+/i, '')
+            ? marker.replace(/^(?:Chapter|Appendix|Annex)\s+/i, '')
             : marker;
       if (scope.kind === 'article' && !/^(?:Article|Section)\s+/i.test(marker))
         mismatch('Begin the selection at the printed article heading.');
-      if (scope.kind === 'chapter' && !/^Chapter\s+/i.test(marker))
+      if (scope.kind === 'chapter' && !/^(?:Chapter|Appendix|Annex)\s+/i.test(marker))
         mismatch('Begin the selection at the printed chapter heading.');
       firstMarker = canonicalMarker(scopedMarker);
       const sub =
@@ -323,7 +323,10 @@ export function buildCapture(
     if (marker && (first || line.heading || runIn) && !line.listLevel) {
       const current = canonicalMarker(marker);
       if (!located && !first) {
-        if (/^Chapter\s+/i.test(marker) || (scope.kind !== 'chapter' && /^Article\s+/i.test(marker)))
+        if (
+          /^(?:Chapter|Appendix|Annex)\s+/i.test(marker) ||
+          (scope.kind !== 'chapter' && /^Article\s+/i.test(marker))
+        )
           mismatch('The selection extends into the next article or chapter. End before its heading.');
         if (
           /^[A-Za-z]?\d+\./.test(current) &&
@@ -449,7 +452,7 @@ export function buildCapture(
     const peer =
       nextMarker &&
       (scope.kind === 'chapter'
-        ? /^Chapter\s+/i.test(nextMarker)
+        ? /^(?:Chapter|Appendix|Annex)\s+/i.test(nextMarker)
         : scope.kind === 'article'
           ? /^(?:Chapter|Article)\s+/i.test(nextMarker)
           : scope.kind === 'subsection' &&

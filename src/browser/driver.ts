@@ -580,8 +580,14 @@ export class ElectronViewDriver {
     const a = this.views.get(accountId);
     return a?.banner && a.banner.url === this.currentUrl(accountId) ? a.banner.text : undefined;
   }
-  async evaluate<T>(accountId: string, main: Function, args: unknown[] = []): Promise<T> {
+  async evaluate<T>(
+    accountId: string,
+    main: Function,
+    args: unknown[] = [],
+    opts: { timeoutMs?: number } = {},
+  ): Promise<T> {
     const a = this.require(accountId);
+    const limit = Math.min(Math.max(opts.timeoutMs ?? EVALUATE_MS, 1000), 120_000);
     a.busy++;
     let timer: NodeJS.Timeout | undefined;
     try {
@@ -591,7 +597,7 @@ export class ElectronViewDriver {
         new Promise<never>((_resolve, reject) => {
           timer = setTimeout(
             () => reject(new NetworkError('The page did not answer. It may still be loading.')),
-            EVALUATE_MS,
+            limit,
           );
         }),
       ]);
@@ -801,7 +807,7 @@ export function pacedDriver(
     status: (id) => driver.status(id),
     pageAge: (id) => driver.pageAge(id),
     isLoading: (id) => driver.isLoading(id),
-    evaluate: (id, main, args) => driver.evaluate(id, main, args),
+    evaluate: (id, main, args, opts) => driver.evaluate(id, main, args, opts),
     waitFor: (id, main, args, until, opts) => driver.waitFor(id, main, args, until, opts),
     renderedMarkers: (id, capture) => driver.renderedMarkers(id, capture),
     captureElements: (id, targets, signal) => driver.captureElements(id, targets, signal),

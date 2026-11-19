@@ -146,12 +146,12 @@ function pageFailure(error: PageError): never {
     error.message,
   );
 }
-async function settled(ctx: PageCtx, timeoutMs = 30_000) {
+async function settled(ctx: PageCtx, wholeChapter = false, timeoutMs = 30_000) {
   return ctx.driver.waitFor<Probe>(
     ctx.accountId,
     renderProbe,
     [1200],
-    (p) => p.stable && (p.headings > 0 || p.quietFor > 6000),
+    (p) => p.stable && (p.headings > 0 || (wholeChapter && p.chapters > 0) || p.quietFor > 6000),
     { timeoutMs, pollMs: 300, signal: ctx.signal },
   );
 }
@@ -431,7 +431,7 @@ export const upcodes: SiteAdapter = Object.freeze({
         const result = await driver.open(accountId, resolved.url, { signal: ctx.signal });
         await judgeLoad(ctx, result.status);
       }
-      const probe = await settled(ctx);
+      const probe = await settled(ctx, !!opts.wholeChapter);
       await stopIfBlocked(ctx);
       const finalUrl = driver.currentUrl(accountId);
       const identity = parseViewerURL(finalUrl);
@@ -449,7 +449,8 @@ export const upcodes: SiteAdapter = Object.freeze({
           'not_found',
           NAME + ' opened a different code than the one requested. Check the code and jurisdiction.',
         );
-      if (!probe || !probe.headings)
+      // A whole chapter may print only its heading, as a reserved chapter does.
+      if (!probe || !(probe.headings || (opts.wholeChapter && probe.chapters)))
         throw new BlockedError(
           'layout_changed',
           'The page finished loading without any numbered section headings. It may need sign-in, or its layout has changed.',
@@ -493,16 +494,21 @@ export const upcodes: SiteAdapter = Object.freeze({
     const { driver, accountId } = ctx;
     const url = driver.currentUrl(accountId);
     const identity = parseViewerURL(url);
-    const data = await driver.evaluate<DomCapture | PageError>(accountId, readLocated, [
-      locateSpec(target),
-      target.edition,
-    ]);
+    // A whole chapter can be long. Reading it may take longer than a section, and its capture is
+    // larger; the comparison with Chromium's own reading is the same.
+    const whole = target.scope?.kind === 'chapter';
+    const data = await driver.evaluate<DomCapture | PageError>(
+      accountId,
+      readLocated,
+      [locateSpec(target), target.edition],
+      whole ? { timeoutMs: 90_000 } : undefined,
+    );
     if ('error' in data) pageFailure(data);
     await driver.renderedMarkers(accountId, data);
     const images = await captureFigures(ctx, data);
     if (driver.currentUrl(accountId) !== url || driver.isLoading(accountId))
       throw new BlockedError('layout_changed', 'The page changed during capture. The pull was stopped.');
-    if (Buffer.byteLength(JSON.stringify(data)) > 5_000_000)
+    if (Buffer.byteLength(JSON.stringify(data)) > (whole ? 60_000_000 : 5_000_000))
       throw new BlockedError('layout_changed', 'The section exceeds the capture size limit.');
     // Provenance names the section itself, whichever fragment the reused chapter page was opened with.
     const anchor = anchorFor(target);

@@ -576,6 +576,7 @@ export class Library {
       extractorVersion: row.extractor_version,
       verify: JSON.parse(String(row.verify_report_json)),
       needsReview: p.needsReview,
+      pages: (JSON.parse(String(row.verify_report_json)) as VerifyReport).stats.pdfPages,
       gaps: tree.blocks.filter((b) => b.type === 'gap'),
       // Figures and equations kept as pictures, each with the checksum of its picture.
       images: tree.blocks.flatMap((b) =>
@@ -732,8 +733,12 @@ export class Library {
         notes: [] as string[],
         reused: [] as string[],
         unfollowed: [] as string[],
+        reserved: [] as string[],
       };
       const entries: unknown[] = [];
+      // A chapter the page printed as reserved: the job is done and there is no document.
+      const reservedJob = (job: (typeof jobs)[number] | undefined) =>
+        job?.status === 'complete' && !job.pullId && this.store.jobCheckpoint(job.id).reserved === true;
       const copied = new Set<string>();
       const included = plan.items.filter((i) => i.included);
       const depths = new Map(
@@ -779,7 +784,7 @@ export class Library {
           item.section,
           item.reason,
           origins[item.origin ?? 'user'],
-          deleted ? 'removed from library' : (job?.status ?? 'pending'),
+          deleted ? 'removed from library' : reservedJob(job) ? 'reserved' : (job?.status ?? 'pending'),
           p?.pulledAt ?? '',
           p?.accountLabel ?? (job ? (accounts.get(job.accountId) ?? '') : ''),
           p?.sourceUrl ?? '',
@@ -809,7 +814,8 @@ export class Library {
         });
         const line = (text: string) => '- #' + n + ' ' + md(name) + ' — ' + md(text);
         if (!p) {
-          if (deleted) report.pending.push(line('The pull was removed from the library.'));
+          if (reservedJob(job)) report.reserved.push(line('Printed as reserved on its page.'));
+          else if (deleted) report.pending.push(line('The pull was removed from the library.'));
           else if (job?.status === 'blocked')
             report.blocked.push(line((job.blockedReason ?? 'blocked') + ': ' + job.detail));
           else if (job?.status === 'failed') report.failed.push(line(job.detail));
@@ -890,6 +896,50 @@ export class Library {
       }
       const table = rows.map((r) => '| ' + r.map(md).join(' | ') + ' |');
       table.splice(1, 0, '|' + rows[0]!.map(() => '---').join('|') + '|');
+      // A whole code: every chapter and appendix its contents list, in order, with what became of it.
+      const chapters = plan.harvest?.chapters.map((chapter, i) => {
+        const job = chapter.itemId ? jobs.find((j) => j.itemId === chapter.itemId) : undefined;
+        const pull = job?.pullId
+          ? this.store.one("SELECT id FROM pulls WHERE id=? AND status!='deleted'", job.pullId)
+          : undefined;
+        const pullId = pull ? String(pull.id) : undefined;
+        const status =
+          chapter.contents === 'reserved' || reservedJob(job) ? 'RESERVED' : pullId ? 'TEXT' : 'GAP';
+        return {
+          n: i + 1,
+          title: chapter.title,
+          designation: chapter.designation,
+          status,
+          why:
+            status === 'RESERVED'
+              ? chapter.contents === 'reserved'
+                ? 'Reserved in the contents. Not loaded.'
+                : 'Printed as reserved on its page.'
+              : status === 'GAP'
+                ? chapter.contents === 'gap'
+                  ? 'The contents give this chapter no number CodePull can pull by.'
+                  : (job?.detail ?? 'Not pulled yet.')
+                : '',
+          pages: pullId ? this.pages(pullId) : undefined,
+          sha256: pullId ? this.checksum(pullId, 'pdf') : undefined,
+          pdf: pullId ? 'pdf/' + this.filename(pullId) + '_' + pullId.slice(0, 6) + '.pdf' : undefined,
+          sourceUrl: pullId ? this.store.summary(this.store.pullRow(pullId)).sourceUrl : chapter.url,
+          pulledAt: pullId ? this.store.summary(this.store.pullRow(pullId)).pulledAt : undefined,
+          pullId,
+        };
+      });
+      const chapterTable = chapters
+        ? [
+            '| # | Chapter | Status | Pages | PDF sha256 | Note |',
+            '|---|---|---|---|---|---|',
+            ...chapters.map(
+              (c) =>
+                '| ' +
+                [c.n, c.title, c.status, c.pages ?? '', c.sha256 ?? '', c.why].map(md).join(' | ') +
+                ' |',
+            ),
+          ].join('\n')
+        : '';
       await write(
         'INDEX.md',
         '# ' +
@@ -903,6 +953,12 @@ export class Library {
               ' and in the library.\n\n'
             : '') +
           table.join('\n') +
+          (chapterTable
+            ? '\n\n## Chapters\n\nEvery chapter and appendix the contents of ' +
+              md(plan.harvest!.codeId) +
+              ' list, in order. TEXT has a PDF. RESERVED is printed as reserved and has none. GAP could not be pulled; the note says why.\n\n' +
+              chapterTable
+            : '') +
           '\n' +
           (combined
             ? '\n' +
@@ -927,6 +983,11 @@ export class Library {
           'These ended after a technical fault. Retry them from the queue.',
         ) +
         part('Not pulled', report.pending) +
+        part(
+          'Reserved chapters',
+          report.reserved,
+          'These chapters are printed as reserved, with no text. There is nothing to pull and no document.',
+        ) +
         part(
           'Needs human review',
           report.review,
@@ -996,6 +1057,15 @@ export class Library {
           crossReferencesPerSection: caps.perSection,
           crossReferencesTotal: caps.total,
         },
+        ...(chapters && {
+          harvest: {
+            jurisdiction: plan.harvest!.jurisdiction,
+            codeId: plan.harvest!.codeId,
+            edition: plan.harvest!.edition,
+            contentsReadAt: plan.harvest!.readAt,
+            chapters,
+          },
+        }),
         counts: {
           items: entries.length,
           documents: copied.size,

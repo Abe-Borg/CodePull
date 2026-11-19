@@ -300,6 +300,7 @@ export class Store {
         | 'maxXrefTotal'
         | 'maxXrefPerParent'
         | 'reviewedReferenceKeys'
+        | 'harvest'
       >
     >(r, 'settings_json', {
       accountId: '',
@@ -337,6 +338,7 @@ export class Store {
       maxXrefTotal: config.maxXrefTotal ?? 15,
       maxXrefPerParent: config.maxXrefPerParent ?? 5,
       reviewedReferenceKeys: config.reviewedReferenceKeys,
+      ...(config.harvest && { harvest: config.harvest }),
       items,
       facts: obj(r, 'facts_json', []),
       questions: obj(r, 'questions_json', []),
@@ -361,6 +363,7 @@ export class Store {
       maxXrefTotal: p.maxXrefTotal ?? 15,
       maxXrefPerParent: p.maxXrefPerParent ?? 5,
       reviewedReferenceKeys: p.reviewedReferenceKeys,
+      harvest: p.harvest,
     });
     this.run(
       "INSERT INTO plans(id,title,status,settings_json,created_at,request_text,mode,facts_json,questions_json) VALUES(?,?,'awaiting_approval',?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET title=excluded.title,settings_json=excluded.settings_json,request_text=excluded.request_text,facts_json=excluded.facts_json,questions_json=excluded.questions_json",

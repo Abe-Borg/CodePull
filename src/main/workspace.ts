@@ -29,6 +29,8 @@ import { Scheduler } from '../queue/scheduler';
 import type {
   AgentRun,
   Bridge,
+  HarvestChapter,
+  HarvestRequest,
   CatalogCode,
   CatalogJurisdiction,
   Job,
@@ -40,6 +42,7 @@ import type {
 } from '../shared/bridge';
 import {
   draft as draftSchema,
+  harvestRequest,
   id,
   item,
   mergeSettings,
@@ -71,7 +74,8 @@ import {
   selectToMark,
   type PageMark,
 } from '../extract/marks';
-import { codeRootUrl } from '../sites/upcodes/urls';
+import { chapterUrl, codeRootUrl } from '../sites/upcodes/urls';
+import { chapterDesignation, reservedLabel } from '../shared/harvest';
 import { createLog, scrubText, type AppLog } from './log';
 import { parseExact } from './resolver';
 import { zipBundle, type BundleIndex } from './zip-bundle';
@@ -749,6 +753,84 @@ export class Workspace implements Omit<Bridge, 'subscribe'> {
         },
       ],
     };
+  }
+  /**
+   * Draft a plan for a whole code: its contents (the saved list when it is less than a week old,
+   * otherwise one paced page load), then one item per chapter and appendix, in order. A chapter
+   * the contents print as reserved gets no item and no page load. Nothing is pulled until the user
+   * approves the plan, which shows how many page loads it takes and roughly how long.
+   */
+  async harvest(input: HarvestRequest): Promise<Plan> {
+    const req = harvestRequest.parse(input);
+    this.requireSiteNotice();
+    this.store.account(req.accountId);
+    const saved = this.siteCatalog.facts('upcodes', req.jurisdiction, req.codeId);
+    const toc =
+      saved?.complete && !saved.stale && saved.chapters.length
+        ? saved.chapters
+        : await this.pulls.readContents(req.accountId, req.jurisdiction, req.codeId);
+    if (!toc.length)
+      throw Error('The contents of this code list no chapters. Check the code and the jurisdiction.');
+    const chapters: HarvestChapter[] = [];
+    const items: PlanItem[] = [];
+    for (const chapter of toc.slice(0, 400)) {
+      const url = chapterUrl(req.jurisdiction, req.codeId, chapter);
+      const designation = chapterDesignation(chapter.title, chapter.n);
+      const contents = reservedLabel(chapter.title) ? 'reserved' : designation ? 'text' : 'gap';
+      const itemId = contents === 'text' ? randomUUID() : undefined;
+      if (itemId)
+        items.push({
+          id: itemId,
+          jurisdiction: req.jurisdiction,
+          codeId: req.codeId,
+          edition: req.edition,
+          section: designation!,
+          scope: 'chapter',
+          textBasis: req.textBasis,
+          reason: 'Whole code: ' + chapter.title.slice(0, 160),
+          included: true,
+          forceRefresh: false,
+          sourceUrl: url,
+          origin: 'user',
+        });
+      chapters.push({
+        ...(designation && { designation }),
+        title: chapter.title.slice(0, 200),
+        url,
+        contents,
+        ...(itemId && { itemId }),
+      });
+    }
+    const code = this.siteCatalog.code('upcodes', req.jurisdiction, req.codeId);
+    const plan: Plan = {
+      id: randomUUID(),
+      title: 'Whole code: ' + (code?.title ?? req.codeId),
+      mode: 'quick',
+      request: '',
+      status: 'draft',
+      createdAt: now(),
+      accountId: req.accountId,
+      items,
+      facts: [],
+      questions: [],
+      includeDocx: req.includeDocx,
+      // Everything a chapter refers to is in the code being pulled. References are not followed.
+      maxXrefDepth: 0,
+      harvest: {
+        jurisdiction: req.jurisdiction,
+        codeId: req.codeId,
+        edition: req.edition,
+        readAt: now(),
+        chapters,
+      },
+    };
+    this.store.tx(() => this.store.writeDraft(plan, true));
+    this.log('queue', 'harvest.drafted', {
+      chapters: chapters.length,
+      reserved: chapters.filter((c) => c.contents === 'reserved').length,
+    });
+    this.changed();
+    return this.store.plan(plan.id);
   }
   async draft(input: Parameters<Bridge['draft']>[0]) {
     const req = draftSchema.parse(input);

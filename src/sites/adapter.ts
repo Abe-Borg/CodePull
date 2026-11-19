@@ -112,6 +112,16 @@ export class TakenByUser extends Error {
     this.name = 'TakenByUser';
   }
 }
+/**
+ * The chapter is reserved: the contents or the page print "[Reserved]" and no text. There is
+ * nothing to pull, so no document is made. Not a fault and not a stop.
+ */
+export class ReservedChapter extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'ReservedChapter';
+  }
+}
 /** A transient transport failure. The queue retries these with a delay. */
 export class NetworkError extends Error {
   constructor(message: string) {
@@ -193,8 +203,16 @@ export interface SiteDriver {
   /** Milliseconds since the account's page loaded, or Infinity when no page is open. */
   pageAge(accountId: string): number;
   isLoading(accountId: string): boolean;
-  /** Run an app-owned function in the page's isolated world with the shared DOM reader. */
-  evaluate<T>(accountId: string, main: Function, args?: unknown[]): Promise<T>;
+  /**
+   * Run an app-owned function in the page's isolated world with the shared DOM reader. It must
+   * answer within 20 seconds, or `timeoutMs` (at most two minutes) for reading a whole chapter.
+   */
+  evaluate<T>(
+    accountId: string,
+    main: Function,
+    args?: unknown[],
+    opts?: { timeoutMs?: number },
+  ): Promise<T>;
   waitFor<T>(
     accountId: string,
     main: Function,
@@ -284,7 +302,8 @@ export interface SiteAdapter {
   openSection(
     ctx: PageCtx,
     url: ResolvedUrl,
-    opts?: { reuseLoadedChapter?: boolean },
+    /** `wholeChapter`: a page that prints only a chapter heading is readable, as a reserved one does. */
+    opts?: { reuseLoadedChapter?: boolean; wholeChapter?: boolean },
   ): Promise<OpenedPage>;
   extractPageMeta(ctx: PageCtx, opened: OpenedPage, edition: string): Promise<PageMeta>;
   /** DOM to verified-ready tree. Throws SectionNotFound when the heading is not on the page. */

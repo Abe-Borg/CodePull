@@ -1005,7 +1005,9 @@ export function domKit() {
     const found: string[] = [];
     const isBoundary = (h: Heading, base: string, scope: LocateSpec['scope']) => {
       if (h.kind === 'paren') return false;
-      if (scope === 'chapter') return h.kind === 'keyword' && h.keyword === 'chapter';
+      // A chapter, an appendix or an annex runs to the next of any of them.
+      if (scope === 'chapter')
+        return h.kind === 'keyword' && ['chapter', 'appendix', 'annex'].includes(h.keyword!);
       if (scope === 'article')
         return (
           h.kind === 'keyword' &&
@@ -1020,7 +1022,9 @@ export function domKit() {
     };
     const starts = headings.filter((h) =>
       spec.scope === 'chapter'
-        ? h.kind === 'keyword' && h.keyword === 'chapter' && same(h.marker, spec.section)
+        ? h.kind === 'keyword' &&
+          ['chapter', 'appendix', 'annex'].includes(h.keyword!) &&
+          same(h.marker, spec.section)
         : spec.scope === 'article'
           ? h.kind === 'keyword' &&
             ['article', 'section'].includes(h.keyword!) &&
@@ -1136,9 +1140,12 @@ export function domKit() {
       const b = blocks[i]!;
       if (b.kind !== 'text' || !b.heading || b.text.length >= 140) continue;
       if (!article && /^Article\s+[\w.-]+\b/i.test(b.text)) article = b.text;
-      if (!chapter && /^Chapter\s+[\w.-]+\b/i.test(b.text)) chapter = b.text;
+      if (!chapter && /^(?:Chapter|Appendix|Annex)\s+[\w.-]+\b/i.test(b.text)) chapter = b.text;
     }
-    if (!chapter) chapter = headingTexts.find((t) => t.length < 140 && /^Chapter\s+[\w.-]+\b/i.test(t));
+    if (!chapter)
+      chapter = headingTexts.find(
+        (t) => t.length < 140 && /^(?:Chapter|Appendix|Annex)\s+[\w.-]+\b/i.test(t),
+      );
     // Read the short adoption label printed outside the code text. Never infer it from a jurisdiction.
     const labels = new Map<string, string>();
     for (const el of document.querySelectorAll('h1,h2,h3,h4,p,span,strong,b,dt,dd,div,a,li')) {
@@ -1244,6 +1251,7 @@ export function domKit() {
   return {
     HEADING_TAGS,
     DOTTED,
+    KEYWORD,
     cs,
     norm,
     inner,
@@ -1285,7 +1293,8 @@ export function readLocated(kit: DomKit, spec: LocateSpec, edition: string): Dom
     if (container) while (end > place.start + 1 && !container.contains(blocks[end - 1]!.el)) end--;
   }
   const part = blocks.slice(place.start, end);
-  if (part.length > 20_000)
+  // A whole chapter may hold many thousands of blocks; a section is far smaller.
+  if (part.length > (spec.scope === 'chapter' ? 150_000 : 20_000))
     return {
       error: 'limit',
       message: 'The section exceeds the capture limit.',
@@ -1429,7 +1438,8 @@ export function readSelection(
     selection: selectedText,
     coverage,
     title: meta.title,
-    chapter: labels.filter((t) => /^Chapter\s+[\w.-]+\b/i.test(t)).pop() ?? meta.chapter,
+    chapter:
+      labels.filter((t) => /^(?:Chapter|Appendix|Annex)\s+[\w.-]+\b/i.test(t)).pop() ?? meta.chapter,
     article: labels.filter((t) => /^Article\s+[\w.-]+\b/i.test(t)).pop() ?? meta.article,
     adoption: meta.adoption,
     parentSection,
@@ -1446,7 +1456,7 @@ export function readIdentity(kit: DomKit, edition: string) {
   const headings = blocks.map((b, i) => kit.headingOf(b, i)).filter((h) => !!h);
   const meta = kit.pageMeta(blocks, blocks.length - 1, () => false, edition);
   const first = blocks.find(
-    (b) => b.kind === 'text' && b.heading && /^Chapter\s+[\w.-]+\b/i.test(b.text),
+    (b) => b.kind === 'text' && b.heading && /^(?:Chapter|Appendix|Annex)\s+[\w.-]+\b/i.test(b.text),
   );
   return {
     title: meta.title,
@@ -1524,10 +1534,14 @@ export function renderProbe(kit: DomKit, quietMs: number) {
     state.signature = signature;
     state.since = Date.now();
   }
-  let headings = 0;
+  let headings = 0,
+    chapters = 0;
   if (body) {
     for (const el of body.querySelectorAll(kit.HEADING_TAGS)) {
-      if (kit.DOTTED.test(kit.norm(el.textContent ?? '').slice(0, 60)) && ++headings >= 3) break;
+      const t = kit.norm(el.textContent ?? '').slice(0, 60);
+      // A chapter heading alone is enough only for a whole chapter: a reserved one prints nothing else.
+      if (/^(?:Chapter|Appendix|Annex)\s/i.test(t) && kit.KEYWORD.test(t)) chapters++;
+      if (kit.DOTTED.test(t) && ++headings >= 3) break;
     }
     if (!headings) {
       const walker = document.createTreeWalker(body, NodeFilter.SHOW_TEXT);
@@ -1543,6 +1557,7 @@ export function renderProbe(kit: DomKit, quietMs: number) {
     quietFor: Date.now() - state.since,
     stable: Date.now() - state.since >= quietMs,
     headings,
+    chapters,
     complete: document.readyState === 'complete',
   };
 }

@@ -4,6 +4,7 @@ import type { Library, Staged } from '../main/library';
 import type { Target } from '../shared/bridge';
 import {
   BlockedError,
+  ReservedChapter,
   SectionNotFound,
   TakenByUser,
   type CaptureTarget,
@@ -19,7 +20,8 @@ import {
   type TypeSaved,
 } from '../sites/adapter';
 import type { Catalog } from '../sites/catalog';
-import type { Scope } from '../document/tree';
+import type { Scope, SectionTree } from '../document/tree';
+import { reservedText } from '../shared/harvest';
 
 /** The pacing limit will not let this account load a page for a while. Try the job again then. */
 export class DeferError extends Error {
@@ -65,6 +67,18 @@ export interface PullDeps {
 }
 const MAX_CHAPTERS = 3;
 const DEFER_AFTER_MS = 5 * 60_000;
+
+/**
+ * The page prints the chapter as reserved: its heading and nothing but "[Reserved]", in the
+ * heading or on a line of its own. There is no text to pull.
+ */
+export function reservedChapter(tree: SectionTree): boolean {
+  const [heading, ...rest] = tree.blocks.filter((b) => b.type !== 'gap');
+  if (heading?.type !== 'heading') return false;
+  const lines = rest.map((b) => (b.type === 'paragraph' ? b.text : null));
+  if (lines.some((line) => line === null || !reservedText(line))) return false;
+  return reservedText(heading.text) || lines.length > 0;
+}
 
 export function captureTarget(t: Target): CaptureTarget {
   return {
@@ -233,7 +247,15 @@ export class PullService {
     const target = captureTarget(t);
     const out: ResolvedUrl[] = [];
     const given = sourceUrl ? adapter.parseViewerURL(sourceUrl) : null;
-    if (given?.chapter && given.jurisdiction === t.jurisdiction && given.codeId === t.codeId) {
+    // A whole chapter whose page was given is that page, however the page address names it.
+    if (
+      given?.chapter &&
+      t.scope === 'chapter' &&
+      given.jurisdiction === t.jurisdiction &&
+      given.codeId === t.codeId
+    )
+      out.push({ url: given.chapterUrl, chapterUrl: given.chapterUrl, confidence: 'exact_pattern' });
+    else if (given?.chapter && given.jurisdiction === t.jurisdiction && given.codeId === t.codeId) {
       const resolved = adapter.resolveUrl(target, {
         chapters: [],
         outlines: [
@@ -283,7 +305,10 @@ export class PullService {
         );
       // A chapter that is already loaded costs no page load, so the limit does not apply to it.
       if (!adapter.isLoaded(ctx, first)) this.deferIfThrottled(accountId);
-      const opened = await adapter.openSection(ctx, first, { reuseLoadedChapter: true });
+      const opened = await adapter.openSection(ctx, first, {
+        reuseLoadedChapter: true,
+        wholeChapter: t.scope === 'chapter',
+      });
       const meta = await adapter.extractPageMeta(ctx, opened, t.edition);
       this.learn(siteId, adapter, opened.finalUrl, meta, meta.chapterLabel);
       this.deps.catalog.saveIdentity(siteId, meta.jurisdiction, meta.codeId, {
@@ -341,7 +366,10 @@ export class PullService {
           // A chapter that is already loaded costs no page load, so the limit does not apply to it.
           if (!adapter.isLoaded(ctx, candidate)) this.deferIfThrottled(req.accountId);
           req.onStage?.('searching', 'Opening the chapter for § ' + t.section + '.');
-          const opened = await adapter.openSection(ctx, candidate, { reuseLoadedChapter: true });
+          const opened = await adapter.openSection(ctx, candidate, {
+            reuseLoadedChapter: true,
+            wholeChapter: t.scope === 'chapter',
+          });
           if (!opened.reused) pageLoads++;
           req.onStage?.('extracting', 'Reading § ' + t.section + ' from the page.');
           let capture: SourceCapture;
@@ -372,6 +400,10 @@ export class PullService {
               at: new Date(this.now()).toISOString(),
             },
           });
+          if (t.scope === 'chapter' && reservedChapter(capture.tree))
+            throw new ReservedChapter(
+              'Reserved: the page prints this chapter as reserved, with no text. No document was made.',
+            );
           req.onStage?.('checking', 'Verifying the source, PDF and Word document.');
           const effective: Target = capture.narrowedSection
             ? { ...t, section: capture.narrowedSection }

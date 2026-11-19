@@ -44,6 +44,35 @@ export interface Fact {
   quote: string;
   confidence: 'stated' | 'inferred' | 'unknown';
 }
+/** One chapter or appendix of a code, as its contents list it. */
+export interface HarvestChapter {
+  /** The printed designation the pull uses, e.g. "3" or "A". Absent when the contents give none. */
+  designation?: string;
+  /** The label as the contents print it, e.g. "Chapter 3 Mechanical Systems". */
+  title: string;
+  /** The chapter's page. */
+  url: string;
+  /** What the contents say: a chapter to pull, a reserved one (no document), or one CodePull cannot place. */
+  contents: 'text' | 'reserved' | 'gap';
+  /** The plan item that pulls it, for a chapter to pull. */
+  itemId?: string;
+}
+/** A whole code pulled chapter by chapter, from its contents read once. */
+export interface Harvest {
+  jurisdiction: string;
+  codeId: string;
+  edition: string;
+  readAt: string;
+  chapters: HarvestChapter[];
+}
+export interface HarvestRequest {
+  jurisdiction: string;
+  codeId: string;
+  edition: string;
+  textBasis: TextBasis;
+  accountId: string;
+  includeDocx: boolean;
+}
 export interface Plan {
   id: string;
   title: string;
@@ -61,6 +90,8 @@ export interface Plan {
   maxXrefPerParent?: number;
   reviewedReferenceKeys?: string[];
   bundlePath?: string;
+  /** Set for a whole-code plan: every chapter the contents list, in order. */
+  harvest?: Harvest;
 }
 export interface AccountPace {
   /** ISO time of the next permitted page load, when one is being waited for. */
@@ -300,6 +331,12 @@ export interface CatalogCode {
 export interface Bridge {
   state(): Promise<State>;
   subscribe(listener: () => void): () => void;
+  /**
+   * Draft a plan that pulls a whole code: its contents are read (one paced page load, or the saved
+   * list) and every chapter and appendix becomes one item, in order. Reserved chapters get no item.
+   * Nothing is pulled until the plan is approved.
+   */
+  harvest(input: HarvestRequest): Promise<Plan>;
   /** Draft a plan for an exact target or viewer URL without Claude, or revise a draft. */
   draft(input: DraftRequest, runId?: string): Promise<Plan>;
   stopDraft(runId: string): Promise<void>;

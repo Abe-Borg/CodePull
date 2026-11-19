@@ -6,13 +6,14 @@ import {
   FileCheck2,
   FileSearch,
   FolderKanban,
+  BookOpen,
   History,
   LibraryBig,
   LoaderCircle,
   RefreshCw,
   SlidersHorizontal,
 } from 'lucide-react';
-import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import type { AgentRun, CatalogCode, CatalogJurisdiction, RunRequest, Target } from '../shared/bridge';
 import { Badge, Busy, dateTime, Empty, Notice, PageTitle, SampleCard, type Page } from './components';
 import { useWorkspace } from './context';
@@ -40,11 +41,14 @@ export function TargetFields({
   value,
   change,
   accountId,
+  wholeCode = false,
 }: {
   value: Target;
   change: (patch: Partial<Target>) => void;
   /** The account that would read the code list from UpCodes, when the user asks for that. */
   accountId: string;
+  /** A whole code: no section and no scope to choose. */
+  wholeCode?: boolean;
 }) {
   const { state } = useWorkspace();
   const id = useId();
@@ -226,28 +230,32 @@ export function TargetFields({
           placeholder="2022"
         />
       </label>
-      <label className="field">
-        Section
-        <input
-          required
-          value={value.section}
-          onChange={(e) => change({ section: e.target.value })}
-          placeholder="695.3"
-          spellCheck={false}
-        />
-      </label>
-      <label className="field">
-        Scope
-        <select
-          value={value.scope}
-          onChange={(e) => change({ scope: e.target.value as Target['scope'] })}
-        >
-          <option value="section">Whole section with its subsections</option>
-          <option value="subsection">One subsection</option>
-          <option value="article">Article</option>
-          <option value="chapter">Chapter</option>
-        </select>
-      </label>
+      {!wholeCode && (
+        <>
+          <label className="field">
+            Section
+            <input
+              required
+              value={value.section}
+              onChange={(e) => change({ section: e.target.value })}
+              placeholder="695.3"
+              spellCheck={false}
+            />
+          </label>
+          <label className="field">
+            Scope
+            <select
+              value={value.scope}
+              onChange={(e) => change({ scope: e.target.value as Target['scope'] })}
+            >
+              <option value="section">Whole section with its subsections</option>
+              <option value="subsection">One subsection</option>
+              <option value="article">Article</option>
+              <option value="chapter">Chapter</option>
+            </select>
+          </label>
+        </>
+      )}
       <label className="field">
         Text basis
         <select
@@ -261,6 +269,77 @@ export function TargetFields({
     </div>
   );
 }
+/**
+ * A whole code: its contents become a plan with one PDF per chapter and appendix. Claude is not
+ * used. The plan shows its page loads and roughly how long it takes before anything is pulled.
+ */
+function WholeCodeForm({ segmented }: { segmented: ReactNode }) {
+  const { state, busy, run, openPlan } = useWorkspace();
+  const [target, setTarget] = useState<Target>(() => ({ ...blankTarget(), scope: 'chapter' }));
+  const [account, setAccount] = useState(state.accounts.find((a) => a.isDefault)?.id ?? '');
+  const [includeDocx, setDocx] = useState(false);
+  const submit = (event: FormEvent) => {
+    event.preventDefault();
+    void run('Reading the contents…', async () => {
+      const plan = await window.codepull.harvest({
+        jurisdiction: target.jurisdiction.trim().toLowerCase(),
+        codeId: target.codeId.trim().toLowerCase(),
+        edition: target.edition.trim(),
+        textBasis: target.textBasis,
+        accountId: account,
+        includeDocx,
+      });
+      openPlan(plan);
+    });
+  };
+  return (
+    <form className="panel" onSubmit={submit}>
+      {segmented}
+      <div className="panel-body stack">
+        <h2>Pull a whole code</h2>
+        <p className="hint">
+          CodePull reads the code’s contents (one page load, or the list it saved this week) and drafts a
+          plan with one PDF per chapter and appendix, in order. A chapter the contents mark as reserved
+          gets no document and no page load. The plan shows how many page loads it takes and roughly how
+          long before you approve it. Claude is not used.
+        </p>
+        <TargetFields
+          value={target}
+          change={(patch) => setTarget((t) => ({ ...t, ...patch }))}
+          accountId={account}
+          wholeCode
+        />
+        <div className="grid-two">
+          <AccountSelect value={account} change={setAccount} />
+          <label className="field">
+            Documents
+            <select
+              value={includeDocx ? 'both' : 'pdf'}
+              onChange={(e) => setDocx(e.target.value === 'both')}
+            >
+              <option value="pdf">PDF</option>
+              <option value="both">PDF and Word document</option>
+            </select>
+          </label>
+        </div>
+      </div>
+      <div className="form-footer">
+        <span className="hint">Nothing is pulled until you approve the plan.</span>
+        <button className="button primary" type="submit" disabled={!!busy || !account}>
+          {busy === 'Reading the contents…' ? (
+            <Busy label={busy} />
+          ) : (
+            <>
+              Read the contents
+              <ArrowRight size={15} />
+            </>
+          )}
+        </button>
+      </div>
+    </form>
+  );
+}
+
 export function AccountSelect({ value, change }: { value: string; change: (id: string) => void }) {
   const { state } = useWorkspace();
   return (
@@ -397,6 +476,7 @@ function readAcknowledged() {
 export function RequestPage() {
   const { state, busy, startRun, shownRun, showRun, openSample, openPull, navigate } = useWorkspace();
   const [mode, setMode] = useState<RunRequest['mode']>('quick');
+  const [whole, setWhole] = useState(false);
   const [modeSelected, setModeSelected] = useState(false);
   const [request, setRequest] = useState('');
   const [exact, setExact] = useState(false);
@@ -414,6 +494,7 @@ export function RequestPage() {
     }
   }, [account, state.accounts]);
   function changeMode(m: RunRequest['mode']) {
+    setWhole(false);
     setMode(m);
     setModeSelected(true);
   }
@@ -477,6 +558,30 @@ export function RequestPage() {
     state.settings.acceptedTerms &&
     state.accounts.some((a) => a.status === 'ok' || a.status === 'unconfirmed');
   const pace = state.settings.pacing;
+  const segmented = (
+    <div className="segmented" role="group" aria-label="Kind of request">
+      <button
+        type="button"
+        aria-pressed={!whole && mode === 'quick'}
+        onClick={() => changeMode('quick')}
+      >
+        <FileSearch size={17} />
+        Quick pull
+      </button>
+      <button
+        type="button"
+        aria-pressed={!whole && mode === 'project'}
+        onClick={() => changeMode('project')}
+      >
+        <FolderKanban size={17} />
+        Project plan
+      </button>
+      <button type="button" aria-pressed={whole} onClick={() => setWhole(true)}>
+        <BookOpen size={17} />
+        Whole code
+      </button>
+    </div>
+  );
   return (
     <>
       <PageTitle
@@ -486,162 +591,153 @@ export function RequestPage() {
       <div className="request-layout">
         <div className="stack">
           {!setupDone && <SetupChecklist />}
-          <form className="panel" onSubmit={submit}>
-            <div className="segmented" role="group" aria-label="Kind of request">
-              <button type="button" aria-pressed={mode === 'quick'} onClick={() => changeMode('quick')}>
-                <FileSearch size={17} />
-                Quick pull
-              </button>
-              <button
-                type="button"
-                aria-pressed={mode === 'project'}
-                onClick={() => changeMode('project')}
-              >
-                <FolderKanban size={17} />
-                Project plan
-              </button>
-            </div>
-            <div className="panel-body stack">
-              <div className="row-between">
-                <h2>
-                  {explicit
-                    ? 'Exact section'
-                    : mode === 'quick'
-                      ? 'What do you need to pull?'
-                      : 'Describe your project'}
-                </h2>
-                {mode === 'quick' && (
-                  <button type="button" className="plain-link" onClick={() => setExact(!exact)}>
-                    {exact ? 'Use a written request' : 'Enter exact section'}
-                    <ChevronRight size={13} />
-                  </button>
-                )}
-              </div>
-              {explicit ? (
-                <>
-                  <p className="hint">
-                    An exact section goes straight to the pull queue. Claude is not used and no API key
-                    is needed.
-                  </p>
-                  <TargetFields
-                    value={target}
-                    change={(patch) => setTarget((t) => ({ ...t, ...patch }))}
-                    accountId={account}
-                  />
-                </>
-              ) : (
-                <label className="field">
-                  <span className="sr-only">
-                    {mode === 'quick' ? 'Your request' : 'Project description'}
-                  </span>
-                  <textarea
-                    ref={text}
-                    className="request-text"
-                    required
-                    rows={mode === 'quick' ? 4 : 7}
-                    value={request}
-                    onChange={(e) => edit(e.target.value)}
-                    placeholder={
-                      mode === 'quick'
-                        ? 'e.g. fire pump power sources in the California Electrical Code 2022, or CEC 2022 695.3'
-                        : 'Where the project is, which code editions apply, the building, its systems and anything unusual…'
-                    }
-                  />
-                </label>
-              )}
-              <div className="grid-two">
-                <AccountSelect value={account} change={setAccount} />
-                <label className="field">
-                  Documents
-                  <select
-                    value={includeDocx ? 'both' : 'pdf'}
-                    onChange={(e) => setDocx(e.target.value === 'both')}
-                  >
-                    <option value="pdf">PDF</option>
-                    <option value="both">PDF and Word document</option>
-                  </select>
-                </label>
-              </div>
-              <details className="request-options">
-                <summary>
-                  <SlidersHorizontal size={14} />
-                  Options
-                </summary>
-                <div className="stack-small">
-                  <label className="checkline">
-                    <input
-                      type="checkbox"
-                      checked={forceRefresh}
-                      onChange={(e) => setRefresh(e.target.checked)}
-                    />
-                    Pull again even if the section is already in the library
-                  </label>
-                  <SourceUrlField value={sourceUrl} change={setUrl} />
+          {whole ? (
+            <WholeCodeForm segmented={segmented} />
+          ) : (
+            <form className="panel" onSubmit={submit}>
+              {segmented}
+              <div className="panel-body stack">
+                <div className="row-between">
+                  <h2>
+                    {explicit
+                      ? 'Exact section'
+                      : mode === 'quick'
+                        ? 'What do you need to pull?'
+                        : 'Describe your project'}
+                  </h2>
+                  {mode === 'quick' && (
+                    <button type="button" className="plain-link" onClick={() => setExact(!exact)}>
+                      {exact ? 'Use a written request' : 'Enter exact section'}
+                      <ChevronRight size={13} />
+                    </button>
+                  )}
                 </div>
-              </details>
-              {!explicit && !state.hasKey && (
-                <Notice live={false}>
-                  {mode === 'project'
-                    ? 'A project plan needs an Anthropic API key. '
-                    : 'No Anthropic API key yet. You can still paste an UpCodes page address, type an exact request such as “CEC 2022 695.3”, or choose Enter exact section. '}
-                  <button type="button" className="plain-link" onClick={() => navigate('Settings')}>
-                    Add a key in Settings <ArrowRight size={12} />
-                  </button>
-                </Notice>
-              )}
-              {mode === 'project' &&
-                (needsAgreement ? (
-                  <Notice tone="warn" live={false}>
-                    <strong>Your project notes are sent to the Anthropic API.</strong> Claude reads them
-                    to work out which code sections apply. Leave out anything you may not share. Nothing
-                    is pulled until you approve the plan.
-                    <label className="checkline notice-check">
+                {explicit ? (
+                  <>
+                    <p className="hint">
+                      An exact section goes straight to the pull queue. Claude is not used and no API key
+                      is needed.
+                    </p>
+                    <TargetFields
+                      value={target}
+                      change={(patch) => setTarget((t) => ({ ...t, ...patch }))}
+                      accountId={account}
+                    />
+                  </>
+                ) : (
+                  <label className="field">
+                    <span className="sr-only">
+                      {mode === 'quick' ? 'Your request' : 'Project description'}
+                    </span>
+                    <textarea
+                      ref={text}
+                      className="request-text"
+                      required
+                      rows={mode === 'quick' ? 4 : 7}
+                      value={request}
+                      onChange={(e) => edit(e.target.value)}
+                      placeholder={
+                        mode === 'quick'
+                          ? 'e.g. fire pump power sources in the California Electrical Code 2022, or CEC 2022 695.3'
+                          : 'Where the project is, which code editions apply, the building, its systems and anything unusual…'
+                      }
+                    />
+                  </label>
+                )}
+                <div className="grid-two">
+                  <AccountSelect value={account} change={setAccount} />
+                  <label className="field">
+                    Documents
+                    <select
+                      value={includeDocx ? 'both' : 'pdf'}
+                      onChange={(e) => setDocx(e.target.value === 'both')}
+                    >
+                      <option value="pdf">PDF</option>
+                      <option value="both">PDF and Word document</option>
+                    </select>
+                  </label>
+                </div>
+                <details className="request-options">
+                  <summary>
+                    <SlidersHorizontal size={14} />
+                    Options
+                  </summary>
+                  <div className="stack-small">
+                    <label className="checkline">
                       <input
                         type="checkbox"
-                        checked={agreed}
-                        onChange={(e) => setAgreed(e.target.checked)}
+                        checked={forceRefresh}
+                        onChange={(e) => setRefresh(e.target.checked)}
                       />
-                      I understand that my notes leave this computer
+                      Pull again even if the section is already in the library
                     </label>
-                  </Notice>
-                ) : (
+                    <SourceUrlField value={sourceUrl} change={setUrl} />
+                  </div>
+                </details>
+                {!explicit && !state.hasKey && (
                   <Notice live={false}>
-                    Your project notes are sent to the Anthropic API. Nothing is pulled until you approve
-                    the plan.
+                    {mode === 'project'
+                      ? 'A project plan needs an Anthropic API key. '
+                      : 'No Anthropic API key yet. You can still paste an UpCodes page address, type an exact request such as “CEC 2022 695.3”, or choose Enter exact section. '}
+                    <button type="button" className="plain-link" onClick={() => navigate('Settings')}>
+                      Add a key in Settings <ArrowRight size={12} />
+                    </button>
                   </Notice>
-                ))}
-              {mode === 'quick' && !explicit && state.hasKey && (
-                <p className="hint">
-                  Your request is sent to the Anthropic API so Claude can work out the code and section.
-                  An exact request such as “CEC 2022 695.3” or an UpCodes page address is queued without
-                  Claude.
-                </p>
-              )}
-            </div>
-            <div className="form-footer">
-              <span className="hint">
-                {explicit
-                  ? 'Queued at once. The library is checked first.'
-                  : mode === 'quick'
-                    ? 'The library is checked first, so a saved section loads no page.'
-                    : 'You review the facts and every section before anything is pulled.'}
-              </span>
-              <button
-                className="button primary"
-                type="submit"
-                disabled={!!busy || (needsAgreement && !agreed)}
-              >
-                {busy === 'Starting…' ? (
-                  <Busy label={busy} />
-                ) : (
-                  <>
-                    Start
-                    <ArrowRight size={15} />
-                  </>
                 )}
-              </button>
-            </div>
-          </form>
+                {mode === 'project' &&
+                  (needsAgreement ? (
+                    <Notice tone="warn" live={false}>
+                      <strong>Your project notes are sent to the Anthropic API.</strong> Claude reads
+                      them to work out which code sections apply. Leave out anything you may not share.
+                      Nothing is pulled until you approve the plan.
+                      <label className="checkline notice-check">
+                        <input
+                          type="checkbox"
+                          checked={agreed}
+                          onChange={(e) => setAgreed(e.target.checked)}
+                        />
+                        I understand that my notes leave this computer
+                      </label>
+                    </Notice>
+                  ) : (
+                    <Notice live={false}>
+                      Your project notes are sent to the Anthropic API. Nothing is pulled until you
+                      approve the plan.
+                    </Notice>
+                  ))}
+                {mode === 'quick' && !explicit && state.hasKey && (
+                  <p className="hint">
+                    Your request is sent to the Anthropic API so Claude can work out the code and
+                    section. An exact request such as “CEC 2022 695.3” or an UpCodes page address is
+                    queued without Claude.
+                  </p>
+                )}
+              </div>
+              <div className="form-footer">
+                <span className="hint">
+                  {explicit
+                    ? 'Queued at once. The library is checked first.'
+                    : mode === 'quick'
+                      ? 'The library is checked first, so a saved section loads no page.'
+                      : 'You review the facts and every section before anything is pulled.'}
+                </span>
+                <button
+                  className="button primary"
+                  type="submit"
+                  disabled={!!busy || (needsAgreement && !agreed)}
+                >
+                  {busy === 'Starting…' ? (
+                    <Busy label={busy} />
+                  ) : (
+                    <>
+                      Start
+                      <ArrowRight size={15} />
+                    </>
+                  )}
+                </button>
+              </div>
+            </form>
+          )}
           {shown && <RunPanel key={shown.id} run={shown} reuse={reuse} />}
           {state.runs.length > 0 && (
             <section>
