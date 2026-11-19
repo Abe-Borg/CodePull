@@ -1184,6 +1184,62 @@ check('review: when the window draws nothing, a flagged block simply has no pict
   });
 });
 
+check('tables: a short table is kept whole on one page, in the PDF and in Word', async () => {
+  const runs = await sweep(() => [sampleTable(6)]);
+  for (const { k, pages } of runs) {
+    const holding = pages.filter((lines) => lines.some((l) => /^Sample row \d/.test(l)));
+    assert.equal(holding.length, 1, 'offset ' + k + ': the table is split across pages');
+  }
+  assert.ok(
+    runs.some((r) => r.pages[1]?.[0] === 'Table 401.2 Sample Clearances'),
+    'at one offset the table reached the foot of the page and moved to the next, whole',
+  );
+  const table = sampleTable(6);
+  const result = await writeVerifiedArtifacts({
+    tree: { schemaVersion: 1, meta: longMeta(), blocks: [heading401(), table] },
+    rawLines: [
+      '401.1 Long Samples',
+      table.caption,
+      'Sample item Sample clearance',
+      ...table.rows.map((r) => r.map((c) => c.text).join(' ')),
+    ],
+    accountLabel: 'Fixture account',
+    appVersion: 'test',
+    boundaryConfirmed: true,
+    outputDir: path.join(work, 'out', 'whole-' + Date.now()),
+  });
+  assert.equal(result.report.layout.tables[table.id].whole, true);
+  const docx = await readDocx(result.docxPath);
+  const rows = docx.xml.match(/<w:tr>[\s\S]*?<\/w:tr>/g);
+  assert.equal(rows.length, 7);
+  rows.forEach((row, i) =>
+    assert.equal(
+      row.includes('<w:keepNext/>'),
+      i < rows.length - 1,
+      'Word row ' + (i + 1) + ' keeps with the next',
+    ),
+  );
+});
+
+check('tables: a table set smaller has its cell padding set smaller with its text', async () => {
+  const inset = async (section, words) => {
+    const { pdf, result, tree } = await pull(site.mech2, section);
+    const item = pdf.flatMap(body).find((i) => i.s.trim() === words);
+    const fit = result.report.layout?.tables[tree.blocks.find((b) => b.type === 'table').id];
+    return { inset: item.x - 72, scale: fit?.scale ?? 1 };
+  };
+  const plain = await inset('201.7', 'Sample duct');
+  const fitted = await inset('201.8', 'SampleColumn01');
+  assert.equal(plain.scale, 1);
+  assert.ok(fitted.scale < 0.95, 'the wide table is set smaller: ' + fitted.scale);
+  // The left padding is 5 px (3.75 pt) at full size and scales with the text; the border does not.
+  const expected = 3.75 * (1 - fitted.scale);
+  assert.ok(
+    Math.abs(plain.inset - fitted.inset - expected) < 0.35,
+    'insets ' + plain.inset.toFixed(2) + ' and ' + fitted.inset.toFixed(2) + ' at scale ' + fitted.scale,
+  );
+});
+
 // ───────── 6. Site chrome inside a section ─────────
 
 check(

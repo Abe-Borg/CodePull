@@ -76,7 +76,8 @@ export const TABLE_SCALE_FLOOR = 0.7;
  * the floor it is moved to a landscape page and fitted to that width. Nothing is clipped.
  */
 const FIT_TABLES = `(() => {
-  const floor = ${TABLE_SCALE_FLOOR}, landscape = 864; // 11 in less two 1 in margins, in CSS px
+  // Letter, less the margins, in CSS px: 6.5 in by 9.2 in upright, 9 in by 6.7 in on its side.
+  const floor = ${TABLE_SCALE_FLOOR}, landscape = 864, tall = { upright: 883, side: 643 };
   const out = {};
   for (const table of document.querySelectorAll('table[data-table]')) {
     const box = table.parentElement;
@@ -90,18 +91,26 @@ const FIT_TABLES = `(() => {
       }
       return Math.round(scale * 1000) / 1000;
     };
-    if (wide() <= box.clientWidth + 0.5) continue;
-    let scale = fit(box.clientWidth);
-    if (scale >= floor) {
-      out[table.dataset.table] = { scale, landscape: false };
-      continue;
+    let scale = 1, side = false;
+    if (wide() > box.clientWidth + 0.5) {
+      scale = fit(box.clientWidth);
+      if (scale < floor) {
+        const indent = parseFloat(getComputedStyle(box).marginLeft) || 0;
+        box.style.width = landscape - indent + 'px';
+        scale = fit(landscape - indent);
+        side = true;
+      }
     }
-    const indent = parseFloat(getComputedStyle(box).marginLeft) || 0;
-    box.style.width = landscape - indent + 'px';
-    scale = fit(landscape - indent);
-    box.style.width = '';
-    box.classList.add('wide');
-    out[table.dataset.table] = { scale, landscape: true };
+    // A table no taller than half a page is kept whole: it moves to the next page rather than
+    // split. A longer one may split, and repeats its header rows on each page it reaches.
+    const whole = box.getBoundingClientRect().height <= (side ? tall.side : tall.upright) / 2;
+    if (side) {
+      box.style.width = '';
+      box.classList.add('wide');
+    }
+    if (whole) box.classList.add('whole');
+    if (scale < 1 || side || whole)
+      out[table.dataset.table] = { scale, landscape: side, ...(whole && { whole: true }) };
   }
   return out;
 })()`;
