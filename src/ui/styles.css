@@ -601,6 +601,19 @@ input[type='checkbox'] {
 .sample-button:hover {
   text-decoration: underline;
 }
+.screen-failure {
+  max-width: 640px;
+  margin: 28px auto;
+  padding: 22px 24px;
+}
+.screen-failure h2 {
+  margin: 0 0 8px;
+}
+.screen-failure p {
+  margin: 0 0 12px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
 .empty {
   display: flex;
   flex-direction: column;

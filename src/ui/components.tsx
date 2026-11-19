@@ -20,10 +20,34 @@ import {
   X,
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { Component, useEffect, useRef, useState, type ReactNode } from 'react';
 import { compact, money, readable, type Tone } from './format';
 
 export { dateTime } from './format';
+
+/**
+ * A screen that fails to draw must not leave an empty window. This takes its place, says what went
+ * wrong and offers another try. Drawing a screen changes nothing in the workspace.
+ */
+export class ScreenGuard extends Component<{ children: ReactNode }, { failure?: string }> {
+  state: { failure?: string } = {};
+  static getDerivedStateFromError(error: unknown) {
+    return { failure: readable(error) };
+  }
+  render() {
+    if (this.state.failure === undefined) return this.props.children;
+    return (
+      <section className="panel screen-failure" role="alert">
+        <h2>CodePull could not show this screen</h2>
+        <p>This is a display problem. Nothing in your library, plans or queue was changed.</p>
+        <p className="muted">Details: {this.state.failure}</p>
+        <button className="button" onClick={() => this.setState({ failure: undefined })}>
+          Try again
+        </button>
+      </section>
+    );
+  }
+}
 
 export type Page = 'New request' | 'Project plans' | 'Pull queue' | 'Library' | 'Accounts' | 'Settings';
 const tabs: [Page, LucideIcon][] = [

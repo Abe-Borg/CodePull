@@ -80,6 +80,13 @@ original plan and any signed-in notes stay out of the repository (see `.gitignor
   through `test/run-electron.cjs`.
 - **The synthetic site is the only site the tests touch.** Nothing in CI reaches the network.
 - Database changes are new numbered files in `src/db/migrations`. Never edit an applied migration.
+- **The app opens the data folder the version before it wrote.** Same folder, same `app.db`. When what
+  a column holds changes form, the old rows need a migration and the reader needs a shape check
+  (`readRun` in `src/db/store.ts`). `test/upgrade.test.ts` opens a database built from real 0.1.3 rows
+  (`test/fixtures/workspace-0.1.3.json`), and `npm run test:review` starts from one. Check a release
+  the same way: build the previous version, let it write a data folder, and start the new one on it.
+- **A screen that throws while drawing shows `ScreenGuard`'s notice, never an empty window.** Keep
+  every screen inside one (`src/ui/App.tsx`).
 
 ## Not validated yet
 

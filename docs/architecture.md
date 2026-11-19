@@ -143,6 +143,15 @@ Everything is local, under the app's data folder (`%APPDATA%\CodePull` on Window
 The database and documents are not encrypted beyond what the operating system provides. They hold
 code text the user is licensed to read, not credentials.
 
+The data folder is the one earlier versions used, so the first start after an update opens their
+database. Before applying new migrations the store copies `app.db` to `app.db.bak-<version>`. Where a
+column's contents changed form between versions, a migration converts or closes the old rows and the
+reader checks the shape of what it parses (`readRun` in `src/db/store.ts`). `test/upgrade.test.ts`
+opens a database built from rows 0.1.3 wrote, and the screens check starts from one.
+
+A screen that throws while drawing is replaced by `ScreenGuard`'s notice (`src/ui/components.tsx`).
+Each screen has its own, so the others keep working.
+
 ## Module map
 
 | Folder | Responsibility |

@@ -15,6 +15,7 @@ const { Workspace } = require('../dist/main/workspace');
 const { sanitizeError } = require('../dist/agent');
 const { pacingLimits, budgetLimits } = require('../dist/shared/validation');
 const fixture = require('./fixtures/site.cjs');
+const { createOldWorkspace } = require('./fixtures/old-workspace.cjs');
 
 const project = path.resolve(__dirname, '..');
 const workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'codepull-renderer-'));
@@ -296,7 +297,11 @@ function pageTools() {
 async function exercise() {
   await app.whenReady();
   fs.mkdirSync(shots, { recursive: true });
-  const store = new Store(path.join(workDir, 'app.db'), path.join(project, 'src', 'db', 'migrations'));
+  // The workspace begins as one made by 0.1.3 and holds that version's planner runs. One of them
+  // waited on a question kept in a form this version does not use. Every screen below runs on it.
+  const migrations = path.join(project, 'src', 'db', 'migrations');
+  createOldWorkspace(path.join(workDir, 'app.db'), migrations, ['agent_runs']);
+  const store = new Store(path.join(workDir, 'app.db'), migrations);
   const claude = recordedClaude();
   const win = new BrowserWindow({
     width: 1390,
@@ -481,6 +486,9 @@ async function exercise() {
         'CodePull never sees your password.',
       ]);
       if (document.querySelector('.banner')) throw Error('A new workspace shows a banner.');
+      // Requests made in the earlier version are closed. None is listed and none waits for an answer.
+      if (t.has('Recent requests') || t.panel())
+        throw Error('A request from the earlier version is shown.');
       const chips = t.all('.topbar .chip').map(t.text);
       if (chips[0] !== 'Claude · 0 tokens · est. $0.00 this month' || chips[1] !== 'No account yet')
         throw Error('Unexpected top bar: ' + chips.join(' | '));
@@ -498,6 +506,72 @@ async function exercise() {
       await t.fill('Your request', '');
     });
     assert.equal(claude.state.calls.length, 0, 'nothing was sent before the notice was accepted');
+
+    // A screen that cannot be drawn says so and leaves the other screens working. The record used
+    // here is the one that used to leave the window empty: a question that is not in this
+    // version's form.
+    {
+      const realState = ws.state.bind(ws);
+      const quiet = complaints.length;
+      ws.state = async () => {
+        const state = await realState();
+        const at = new Date(clock.now()).toISOString();
+        const damaged = {
+          id: '00000000-0000-4000-8000-000000000001',
+          kind: 'request',
+          status: 'awaiting_user',
+          request: 'a request with a damaged record',
+          log: [],
+          question: ['Which county is the site in?'],
+          pullIds: [],
+          jobIds: [],
+          usage: { iterations: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0, estCostUsd: 0 },
+          model: '',
+          createdAt: at,
+          updatedAt: at,
+        };
+        return { ...state, runs: [damaged] };
+      };
+      win.webContents.send('codepull:changed');
+      await ui(async () => {
+        const t = window.t;
+        await t.waitFor('the notice that the screen could not be shown', () =>
+          t.has('CodePull could not show this screen'),
+        );
+        t.expect([
+          'This is a display problem. Nothing in your library, plans or queue was changed.',
+          'Details:',
+        ]);
+        if (!t.button('Try again')) throw Error('There is no way to try again.');
+      });
+      await shot('01b-screen-not-shown.png');
+      await ui(async () => {
+        const t = window.t;
+        await t.go('Library');
+        if (t.has('CodePull could not show this screen'))
+          throw Error('One screen that could not be drawn took the others with it.');
+        await t.go('Settings');
+      });
+      ws.state = realState;
+      win.webContents.send('codepull:changed');
+      await ui(async () => {
+        const t = window.t;
+        t.find('nav button', (el) => t.text(el).startsWith('New request'), document).click();
+        // The page comes back once the record it is given can be drawn.
+        await t.waitFor('the New request page again', () => {
+          if (t.find('h1', (el) => t.text(el) === 'New request')) return true;
+          t.button('Try again')?.click();
+          return false;
+        });
+        if (t.has('CodePull could not show this screen')) throw Error('The notice stayed.');
+      });
+      const during = complaints.splice(quiet);
+      assert.ok(during.length, 'the failure was logged');
+      assert.ok(
+        during.every((line) => /Cannot read properties|options|ScreenGuard|RunPanel/.test(line)),
+        'only the damaged record was complained about: ' + during.join(' | '),
+      );
+    }
 
     // 2. Settings: the key and its models, the limits, a refused value, and the notice.
     const fields = await ui(async (key) => {
@@ -1825,7 +1899,8 @@ async function exercise() {
         'expired sign-in with Sign in and Retry, explicit re-assignment, the site-paused banner and Resume, Pause all, ' +
         'the pacing countdown, cancelling a running pull, assisted capture by hand, library badges and clean-up, ' +
         'a limit question, stopping and restarting a request, a refused credential, the sample, a finished plan and ' +
-        'its bundle, the other account actions, diagnostics, and the app without a key.',
+        'its bundle, the other account actions, diagnostics, the app without a key, a workspace that began in ' +
+        '0.1.3, and a screen that could not be drawn.',
     );
     console.log('Screenshots (' + saved.length + '): ' + shots);
   } finally {

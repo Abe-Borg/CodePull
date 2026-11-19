@@ -915,9 +915,36 @@ export class Store {
       const row = this.one('SELECT * FROM agent_runs WHERE id=?', id);
       return row ? readRun(row) : undefined;
     },
+    // A row without request text was recorded by 0.1.x. It counts toward usage and is not a
+    // request this version can show.
     list: (limit) =>
-      this.all('SELECT * FROM agent_runs ORDER BY created_at DESC LIMIT ?', limit).map(readRun),
+      this.all(
+        'SELECT * FROM agent_runs WHERE request_text IS NOT NULL ORDER BY created_at DESC LIMIT ?',
+        limit,
+      ).map(readRun),
   };
+}
+/** The question as this version records it. Anything else in the column is not a question. */
+function readQuestion(r: Row): RunRecord['question'] {
+  const value = obj<unknown>(r, 'pending_question_json', undefined);
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+  const { text, options, allowFreeText, kind } = value as Record<string, unknown>;
+  if (typeof text !== 'string' || !Array.isArray(options)) return undefined;
+  const offered = options.filter((option): option is string => typeof option === 'string');
+  return {
+    text,
+    options: offered,
+    allowFreeText: allowFreeText === true || !offered.length,
+    kind: kind === 'budget' ? 'budget' : 'question',
+  };
+}
+function readLog(r: Row): RunRecord['log'] {
+  const value = obj<unknown>(r, 'log_json', []);
+  if (!Array.isArray(value)) return [];
+  return value.filter(
+    (line): line is RunRecord['log'][number] =>
+      !!line && typeof line.at === 'string' && typeof line.text === 'string',
+  );
 }
 function readRun(r: Row): RunRecord {
   const result = obj<Partial<RunRecord['result']>>(r, 'result_json', {});
@@ -930,10 +957,8 @@ function readRun(r: Row): RunRecord {
     request: str(r, 'request_text'),
     model: str(r, 'model'),
     messages: Array.isArray(messages) ? messages : [],
-    question: r.pending_question_json
-      ? obj<RunRecord['question']>(r, 'pending_question_json', undefined)
-      : undefined,
-    log: obj(r, 'log_json', []),
+    question: readQuestion(r),
+    log: readLog(r),
     summary: r.summary ? str(r, 'summary') : undefined,
     result: {
       planId: result.planId ?? (r.plan_id ? str(r, 'plan_id') : undefined),

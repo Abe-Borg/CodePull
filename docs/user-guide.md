@@ -15,6 +15,14 @@ Two things are yours to settle first.
    real one. Run through [Validating against the live site](live-validation.md) with a section you
    know well before you trust a pull.
 
+### If you used version 0.1
+
+Your accounts, plans, queue and library carry over: this version opens the same data folder, after
+copying the database to `app.db.bak-3` beside it. Pulls that were waiting are still waiting, each on
+its own account, and a paused queue stays paused. Requests you made to Claude in 0.1 are closed and
+not listed. The plans they drafted are kept. If 0.1 was waiting on a question, ask again from
+**New request**.
+
 ## The layout
 
 The left side has six screens.
@@ -31,6 +39,9 @@ The left side has six screens.
 The top bar shows your Claude usage for the month and the state of your default account. A coloured
 banner appears above any screen when something needs you: a sign-in, a paused queue, or a stop that
 holds every account.
+
+If a screen cannot be drawn, it says so in its own place, with **Try again**. Nothing in your
+workspace is changed by that, and the other screens keep working.
 
 ## Set up
 

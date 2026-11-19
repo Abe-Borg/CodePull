@@ -399,6 +399,19 @@ They hold code text you are licensed to read. They hold no passwords.
 There is no telemetry, no crash reporting and no update check. The app talks to UpCodes, and to
 Anthropic when you use Claude. Nothing else.
 
+### If you used version 0.1
+
+This version opens the same data folder, so your accounts, plans, queue and library are there when it
+starts. The first start copies the database to `app.db.bak-3` beside it, then updates it. Three
+things are different afterwards:
+
+- **Access is Assisted.** Nothing opens a page by itself until you choose otherwise in Settings.
+- **Pulls that were waiting are still waiting**, each on the account it had. A queue you had paused
+  stays paused.
+- **Requests you made to Claude in 0.1 are closed and no longer listed.** The plans they drafted are
+  kept, and their tokens still count in the month's total. A question 0.1 was waiting on cannot be
+  answered here. Ask again from **New request**.
+
 ## When something goes wrong
 
 - **A pull stopped.** The pull says why and what to do. See
@@ -411,6 +424,9 @@ Anthropic when you use Claude. Nothing else.
   [Validating against the live site](docs/live-validation.md) lists the usual causes.
 - **Sign-in is not noticed.** Open the site's user menu in the account window, leave it open, and
   choose **Done**. The Accounts screen shows the result and the reason.
+- **A screen says it could not be shown.** Nothing was changed. Choose **Try again**, or go to another
+  screen: the others keep working. If it comes back, use **Settings → Advanced → Export diagnostics**
+  and keep the line under "Details".
 - **Start over.** **Settings → Advanced → Wipe all data**.
 
 ## Build, test and package

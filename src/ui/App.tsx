@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ArrowRight, LogIn, Play, RefreshCw, X } from 'lucide-react';
 import type { Plan, PullDetail, RunRequest, State } from '../shared/bridge';
-import { Busy, Notice, Toast, Workspace, type Page } from './components';
+import { Busy, Notice, ScreenGuard, Toast, Workspace, type Page } from './components';
 import { AppContext } from './context';
 import { accountStatus, isOpen, plural, readable } from './format';
 import { RequestPage } from './request';
@@ -272,24 +272,29 @@ export function App() {
             </Notice>
           </div>
         ))}
+        {/* Each screen is guarded by itself, so one that cannot be drawn leaves the others working. */}
         <div hidden={page !== 'New request'}>
-          <RequestPage />
+          <ScreenGuard>
+            <RequestPage />
+          </ScreenGuard>
         </div>
-        {page === 'Project plans' &&
-          (plan ? (
-            <PlanReview key={plan.id} initial={plan} back={() => navigate('Project plans')} />
-          ) : (
-            <PlansPage />
-          ))}
-        {page === 'Pull queue' && <QueuePage />}
-        {page === 'Library' &&
-          (pull ? (
-            <Viewer key={pull.id} pull={pull} back={() => navigate('Library')} />
-          ) : (
-            <LibraryPage />
-          ))}
-        {page === 'Accounts' && <AccountsPage />}
-        {page === 'Settings' && <SettingsPage />}
+        <ScreenGuard key={page + ':' + (plan?.id ?? pull?.id ?? '')}>
+          {page === 'Project plans' &&
+            (plan ? (
+              <PlanReview key={plan.id} initial={plan} back={() => navigate('Project plans')} />
+            ) : (
+              <PlansPage />
+            ))}
+          {page === 'Pull queue' && <QueuePage />}
+          {page === 'Library' &&
+            (pull ? (
+              <Viewer key={pull.id} pull={pull} back={() => navigate('Library')} />
+            ) : (
+              <LibraryPage />
+            ))}
+          {page === 'Accounts' && <AccountsPage />}
+          {page === 'Settings' && <SettingsPage />}
+        </ScreenGuard>
       </Workspace>
       {busy && (
         <div className="working-indicator">
