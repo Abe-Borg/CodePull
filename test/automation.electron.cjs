@@ -835,7 +835,22 @@ async function exercise() {
       assert.equal(createHash('sha256').update(bytes).digest('hex'), c.sha256, c.title + ' checksum');
       assert.ok(c.pages >= 1 && c.sourceUrl && c.pulledAt, c.title + ' record');
     }
+    // Named in the contents' order, so the folder lists them that way.
+    const chapterPdfs = fs.readdirSync(path.join(codeBundle, 'pdf')).filter((f) => f.endsWith('.pdf'));
+    assert.deepEqual(
+      chapterPdfs.sort().map((f) => f.slice(0, 3)),
+      ['01-', '02-', '04-', '07-'],
+    );
+    for (const c of codeManifest.harvest.chapters.filter((x) => x.status === 'TEXT')) {
+      assert.match(c.check, /^(?:Verified|Needs review)/, c.title + ' check');
+      assert.equal(typeof c.gaps, 'number');
+      assert.match(c.adoptionBanner, /^Adopts With Amendments/, c.title + ' banner as printed');
+    }
     const codeIndex = fs.readFileSync(path.join(codeBundle, 'INDEX.md'), 'utf8');
+    assert.match(
+      codeIndex,
+      /\| # \| Chapter \| Status \| Pages \| Check \| PDF \| PDF sha256 \| Note \|/,
+    );
     assert.match(codeIndex, /## Chapters/);
     assert.match(codeIndex, /\| 3 \| Chapter 3 \\\[Reserved\\\] \| RESERVED \|/);
     assert.match(codeIndex, /\| 5 \| Chapter 5 Sample Hydronics \| GAP \|/);

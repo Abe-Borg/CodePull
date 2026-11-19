@@ -126,6 +126,8 @@ export class Workspace implements Omit<Bridge, 'subscribe'> {
   /** Accounts whose watch window the user hid. It stays hidden until the option is set again. */
   private unwatched = new Set<string>();
   private timer?: NodeJS.Timeout;
+  /** The queue's clock. Waits are shown against it, as the scheduler decides by it. */
+  private clock: Clock;
   private lastHealthCheck = 0;
   constructor(
     readonly store: Store,
@@ -146,6 +148,7 @@ export class Workspace implements Omit<Bridge, 'subscribe'> {
     this.assets = loadAgentAssets(options.assetsDir ?? path.resolve(__dirname, '../../assets'));
     this.driver = new ElectronViewDriver(() => this.adapter as SiteAdapter & SitePolicy);
     const clock = options.clock ?? systemClock;
+    this.clock = clock;
     this.pacing = new Pacing(store, () => store.settings().pacing, clock, changed);
     this.siteCatalog = new Catalog(store);
     const label = (accountId: string) =>
@@ -608,7 +611,7 @@ export class Workspace implements Omit<Bridge, 'subscribe'> {
           ? new Date(this.signedInAt.get(a.id)!).toISOString()
           : undefined,
       })),
-      jobs: this.store.jobs(),
+      jobs: this.store.jobs(new Date(this.clock.now()).toISOString()),
       plans: this.store.plans(),
       pulls: this.store.pulls(),
       settings,

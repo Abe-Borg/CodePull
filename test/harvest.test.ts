@@ -119,3 +119,22 @@ test('a whole-code request and plan are checked at the boundary', () => {
   elsewhere.harvest.chapters[0]!.url = 'https://example.com/viewer/x';
   assert.ok(!planSchema.safeParse(elsewhere).success, 'a chapter address is a viewer address');
 });
+
+test('a reissue finds a delivered document by its pull, whatever its name starts with', async () => {
+  const { Library } = await import('../src/main/library');
+  const library = new Library({} as never, '/library', 'test');
+  const pullId = 'abcdef12-0a4d-4b8e-9f0e-6b2f4b0e8a11';
+  const archive = {
+    directories: ['pdf', 'docx'],
+    files: [
+      { name: 'pdf/07-sample-code_A_nevada_20261119_abcdef.pdf', bytes: 1, sha256: 'pdf-sum' },
+      { name: 'pdf/07-sample-code_A_nevada_20261119_abcdef.pull.json', bytes: 1, sha256: 'side-sum' },
+      { name: 'docx/07-sample-code_A_nevada_20261119_abcdef.docx', bytes: 1, sha256: 'docx-sum' },
+      { name: 'pdf/01-sample-code_1_nevada_20261119_123456.pdf', bytes: 1, sha256: 'other' },
+    ],
+  };
+  assert.deepEqual(library.delivered(archive, pullId), { pdf: 'pdf-sum', docx: 'docx-sum' });
+  // Two files that both could be it name neither.
+  archive.files.push({ name: 'pdf/02-other_abcdef.pdf', bytes: 1, sha256: 'twin' });
+  assert.equal(library.delivered(archive, pullId).pdf, undefined);
+});

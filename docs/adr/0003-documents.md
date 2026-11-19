@@ -57,6 +57,11 @@ Added 19 November 2026. Some lines must not end a page alone.
   The PDF check sets aside a repeated header row only at the top of a continuation page, and only
   where the expected text does not itself continue with it. Anywhere else, every glyph still counts.
 - List markers already stay with their text in the grid layout.
+- A table no taller than half a page, measured in the print page after any fitting, is kept whole
+  (`break-inside: avoid` on its block); in Word each of its rows keeps with the next. A longer table
+  may split and repeats its header rows.
+- Superscripts and subscripts take no line height of their own, so a line holding a fraction or an
+  exponent sits the same distance from its neighbours as any other line.
 
 Chromium honours all of these (checked page by page with pdf.js in `test/fidelity.electron.cjs`), so
 no extra wrapper was needed. The page number's font is loaded before printing: it is used only in the
@@ -67,7 +72,8 @@ print without page numbers.
 
 A table wider than its column used to be clipped at the page edge. Now, in CodePull's own print page,
 each table is measured as laid out; if its columns need more width than the column has, its text is set
-smaller until it fits. Below 70 % it is not shrunk further but moved to a landscape page (a named
+smaller until it fits; cell padding is in em, so it shrinks with the text. Below 70 % it is not
+shrunk further but moved to a landscape page (a named
 `@page`, which Chromium lays out at the full landscape width) and fitted there. Word follows: the same
 scale for the cells and a landscape section for that table. Each fitted table's scale and orientation
 are recorded in the verification report.
@@ -118,6 +124,25 @@ page and unchanged, in plan order, bookmarked by section (`src/document/combine.
   bundle inventory, with where each section starts.
 - The name says what it is: a combined file with a contents page that CodePull made, not a single
   pulled document.
+
+## What was taken from the hand-run tool
+
+Added 19 November 2026. A hand-run tool (clipboard copy, screenshots, a hand-written tag file and a
+WeasyPrint renderer) was reviewed as reference only. Its capture, stitching, OCR and alignment were
+not taken, nor any Python, WeasyPrint or OCR: CodePull reads text, markers and styling from the page.
+
+Taken, as ideas, with tests: superscripts and subscripts with no line height of their own; short
+tables kept whole on a page (by measured height, where the tool used a fixed row count); padding that
+shrinks with a fitted table's text; chapter files named in contents order; each chapter's record with
+its check result, gap count and adoption banner.
+
+Not taken: superscripts guessed from the text ("m2" after a number set as m²), an "Exception:" label
+or an extract's standard number bolded by rule, and a title's period forced upright. Styling comes
+from the page or not at all. Its keep-with-next and wide-table styles were opt-in switches set by
+hand; CodePull applies the same rules automatically and fits tables by measuring them. Its delivery
+log overwrote a document's row when it was rebuilt; a reissue here keeps the delivered bundle and
+records both checksums. A mixed fraction broken across a line, which its verifier had to tolerate,
+does not occur in Chromium (checked at 40 positions), so nothing was needed for it.
 
 ## Open point
 

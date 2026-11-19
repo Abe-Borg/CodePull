@@ -159,9 +159,13 @@ function wordBlock(b: Block, layout?: DocumentLayout, images?: TreeImages): (Par
     case 'table': {
       // A table the PDF had to set smaller is set at the same scale here (sizes in half-points).
       const fit = layout?.tables[b.id];
-      const size = fit ? Math.max(4, Math.round(20 * fit.scale)) : undefined;
-      const row = (cells: (typeof b.rows)[number], header: boolean) =>
-        new TableRow({
+      const size = fit && fit.scale < 1 ? Math.max(4, Math.round(20 * fit.scale)) : undefined;
+      const rowCount = b.header.length + b.rows.length;
+      let rowIndex = 0;
+      const row = (cells: (typeof b.rows)[number], header: boolean) => {
+        // A short table stays on one page, as in the PDF: each row keeps with the next.
+        const keepNext = !!fit?.whole && ++rowIndex < rowCount;
+        return new TableRow({
           // Word repeats header rows at the top of every page the table spans.
           tableHeader: header,
           cantSplit: true,
@@ -174,12 +178,14 @@ function wordBlock(b: Block, layout?: DocumentLayout, images?: TreeImages): (Par
                 children: [
                   new Paragraph({
                     spacing: { after: 60 },
+                    keepNext,
                     children: rich(c.text, c.spans ?? [], { bold: header, size }),
                   }),
                 ],
               }),
           ),
         });
+      };
       const border = { style: BorderStyle.SINGLE, size: 4, color: 'C1C7CC' };
       return [
         ...(b.caption

@@ -37,7 +37,8 @@ export interface VerifyReport {
 }
 /** Tables printed smaller than the text, or on a landscape page, by block ID. */
 export interface DocumentLayout {
-  tables: Record<string, { scale: number; landscape: boolean }>;
+  /** `whole`: short enough to keep on one page; it is never split. */
+  tables: Record<string, { scale: number; landscape: boolean; whole?: boolean }>;
 }
 /** Pictures of the source kept for review (check V9): how many blocks were flagged and kept. */
 export interface ReviewPictures {

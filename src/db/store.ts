@@ -491,7 +491,11 @@ export class Store {
       now(),
     );
   }
-  jobs(): Job[] {
+  /**
+   * Every job with its plan item. `at` is the time a deferred job's wait is judged against: the
+   * queue's own clock, which is the system clock outside tests.
+   */
+  jobs(at = now()): Job[] {
     return this.all(
       `SELECT i.*,j.id AS job_id,j.account_id,j.status,j.blocked_detail,j.blocked_reason,j.attempt,
               j.max_attempts,j.not_before,j.note AS job_note,j.updated_at,
@@ -515,7 +519,7 @@ export class Store {
         origin: str(r, 'origin') as Job['origin'],
         maxAttempts: Number(r.max_attempts ?? 0),
         notBefore:
-          r.not_before && r.status === 'queued' && str(r, 'not_before') > now()
+          r.not_before && r.status === 'queued' && str(r, 'not_before') > at
             ? str(r, 'not_before')
             : undefined,
         detail:
@@ -691,7 +695,7 @@ export class Store {
       accountId,
       at,
     ).map((r) => str(r, 'id'));
-    const all = this.jobs();
+    const all = this.jobs(at);
     return ids.map((id) => all.find((j) => j.id === id)).filter((j): j is Job => !!j);
   }
   /** The next time a deferred job becomes runnable, if any. */
