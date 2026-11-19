@@ -1,5 +1,6 @@
 import type { Check } from '../shared/bridge';
 import { flattenBlock, type Block, type SectionTree } from './tree';
+import { reviewHints } from './hints';
 import type { VerifyReport } from './verify';
 
 const names: Record<string, string> = {
@@ -81,8 +82,7 @@ export function describeVerification(tree: SectionTree, report: VerifyReport) {
       : (names[code] ?? code.replace(/_/g, ' '));
     let detail = message;
     if (missingMarker) detail = 'Compare the printed label before each listed clause with the source.';
-    if (message === 'user_selected_section_boundary')
-      detail = 'Check the selected start and end against the source headings.';
+    if (code === 'heuristic' && reviewHints[message]) detail = reviewHints[message];
     const key = JSON.stringify([code, detail, gap]);
     let check = groups.get(key);
     if (!check) {

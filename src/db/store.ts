@@ -13,7 +13,6 @@ import type {
   Settings,
   Target,
 } from '../shared/bridge';
-import { availablePlanningModels } from '../shared/claude-models';
 import { completedPullDetail } from '../shared/pull-status';
 import { defaultSettings, readSettings } from '../shared/validation';
 import { knownReferences } from './xrefs';
@@ -70,6 +69,10 @@ export interface StoredResult {
   isSample: boolean;
   derivedFrom?: string;
   adapterVersion?: string;
+  /** A remark shown beside the pull. Never rendered into a document. */
+  note?: string;
+  /** The parsed adopting-agency table, when the captured range included one. */
+  adoptionTable?: unknown;
   artifacts: Artifact[];
   appVersion: string;
 }
@@ -107,7 +110,6 @@ export class Store {
         this.run('INSERT INTO schema_migrations VALUES(?,?)', parseInt(script), now());
       }
     });
-    this.setModels(this.get<Model[]>('models', []));
     this.tx(() => {
       const interrupted = this.all(
         "SELECT id,attempt,max_attempts FROM queue_jobs WHERE status IN ('searching','extracting','checking')",
@@ -159,25 +161,37 @@ export class Store {
   settings(): Settings {
     return readSettings(this.get('preferences', {}));
   }
-  models() {
-    return availablePlanningModels(this.get<Model[]>('models', []));
+  /** The Claude models the saved key can use, as last read from the Models API. */
+  models(): Model[] {
+    const saved = this.get<unknown>('models', []);
+    return Array.isArray(saved)
+      ? saved.filter(
+          (m): m is Model => !!m && typeof m === 'object' && typeof (m as Model).id === 'string',
+        )
+      : [];
   }
-  setModels(discovered: readonly Pick<Model, 'id' | 'maxOutputTokens'>[]) {
-    const models = availablePlanningModels(discovered);
+  /**
+   * Save the model list. A role whose saved choice is no longer offered falls back to `pick`,
+   * which reads the shipped role defaults. No model ID is fixed in source.
+   */
+  setModels(
+    models: Model[],
+    pick: (role: 'agent' | 'planner', available: Model[]) => string = () => '',
+  ) {
     const settings = this.settings();
-    const pick = (id: string) => models.find((m) => m.id === id)?.id ?? models[0]?.id ?? '';
-    const model = pick(settings.model);
-    const plannerModel = pick(settings.plannerModel);
-    const cached = this.get<Model[]>('models', []);
-    if (
-      JSON.stringify(cached) === JSON.stringify(models) &&
-      model === settings.model &&
-      plannerModel === settings.plannerModel
-    )
-      return;
+    const choose = (current: string, role: 'agent' | 'planner') =>
+      models.some((m) => m.id === current)
+        ? current
+        : models.length
+          ? pick(role, models) || models[0]!.id
+          : '';
     this.tx(() => {
       this.set('models', models);
-      this.set('preferences', { ...settings, model, plannerModel });
+      this.set('preferences', {
+        ...settings,
+        model: choose(settings.model, 'agent'),
+        plannerModel: choose(settings.plannerModel, 'planner'),
+      });
     });
   }
   accounts(): Account[] {
@@ -266,7 +280,15 @@ export class Store {
     const r = this.one('SELECT * FROM plans WHERE id=?', id);
     if (!r) throw Error('Plan not found.');
     const config = obj<
-      Pick<Plan, 'accountId' | 'includeDocx' | 'maxXrefDepth' | 'maxXrefTotal' | 'reviewedReferenceKeys'>
+      Pick<
+        Plan,
+        | 'accountId'
+        | 'includeDocx'
+        | 'maxXrefDepth'
+        | 'maxXrefTotal'
+        | 'maxXrefPerParent'
+        | 'reviewedReferenceKeys'
+      >
     >(r, 'settings_json', {
       accountId: '',
       includeDocx: true,
@@ -282,6 +304,7 @@ export class Store {
         forceRefresh: !!i.force_refresh,
         sourceUrl: i.source_url ? str(i, 'source_url') : undefined,
         factIds: obj(i, 'evidence_fact_ids_json', []),
+        origin: str(i, 'origin') as PlanItem['origin'],
       }),
     );
     const bundle = this.one(
@@ -300,6 +323,7 @@ export class Store {
       includeDocx: config.includeDocx,
       maxXrefDepth: config.maxXrefDepth ?? 1,
       maxXrefTotal: config.maxXrefTotal ?? 15,
+      maxXrefPerParent: config.maxXrefPerParent ?? 5,
       reviewedReferenceKeys: config.reviewedReferenceKeys,
       items,
       facts: obj(r, 'facts_json', []),
@@ -321,8 +345,9 @@ export class Store {
     const settings = JSON.stringify({
       accountId: p.accountId,
       includeDocx: p.includeDocx,
-      maxXrefDepth: p.maxXrefDepth ?? 0,
+      maxXrefDepth: p.maxXrefDepth ?? (p.mode === 'project' ? 1 : 0),
       maxXrefTotal: p.maxXrefTotal ?? 15,
+      maxXrefPerParent: p.maxXrefPerParent ?? 5,
       reviewedReferenceKeys: p.reviewedReferenceKeys,
     });
     this.run(
@@ -339,10 +364,11 @@ export class Store {
     this.run('DELETE FROM pull_items WHERE plan_id=?', p.id);
     for (const [index, i] of p.items.entries())
       this.run(
-        "INSERT INTO pull_items(id,plan_id,ordinal,origin,site_id,jurisdiction,code_id,edition,target_canonical,scope_kind,scope_json,text_basis,reason,evidence_fact_ids_json,user_state,account_id,force_refresh,source_url) VALUES(?,?,?,'user','upcodes',?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        "INSERT INTO pull_items(id,plan_id,ordinal,origin,site_id,jurisdiction,code_id,edition,target_canonical,scope_kind,scope_json,text_basis,reason,evidence_fact_ids_json,user_state,account_id,force_refresh,source_url) VALUES(?,?,?,?,'upcodes',?,?,?,?,?,?,?,?,?,?,?,?,?)",
         i.id,
         p.id,
         index,
+        i.origin === 'xref' ? 'user' : (i.origin ?? 'user'),
         i.jurisdiction,
         i.codeId,
         i.edition,
@@ -418,7 +444,7 @@ export class Store {
           ts = now();
         if (!pending)
           this.run(
-            'INSERT INTO queue_jobs(id,pull_item_id,account_id,dedup_key,status,blocked_detail,created_at,updated_at,finished_at) VALUES(?,?,?,?,?,?,?,?,?)',
+            'INSERT INTO queue_jobs(id,pull_item_id,account_id,dedup_key,status,max_attempts,blocked_detail,created_at,updated_at,finished_at) VALUES(?,?,?,?,?,3,?,?,?,?)',
             id,
             item.id,
             p.accountId,
@@ -426,7 +452,7 @@ export class Store {
             cached ? 'complete' : 'queued',
             cached
               ? completedPullDetail(readPullReview(cached, str(cached, 'id')), true)
-              : 'Open the source, select the complete section, then capture.',
+              : 'Waiting in the queue.',
             ts,
             ts,
             cached ? ts : null,
@@ -452,7 +478,8 @@ export class Store {
   }
   jobs(): Job[] {
     return this.all(
-      `SELECT i.*,j.id AS job_id,j.account_id,j.status,j.blocked_detail,j.attempt,j.updated_at,
+      `SELECT i.*,j.id AS job_id,j.account_id,j.status,j.blocked_detail,j.blocked_reason,j.attempt,
+              j.max_attempts,j.not_before,j.note AS job_note,j.updated_at,
               p.id AS available_pull_id,p.pulled_at,p.reviewed_at,p.needs_review,
               json_extract(p.verify_report_json,'$.stats.gaps') AS gap_count
        FROM queue_jobs j JOIN job_items l ON l.job_id=j.id JOIN pull_items i ON i.id=l.item_id
@@ -466,8 +493,16 @@ export class Store {
         itemId: str(r, 'id'),
         accountId: str(r, 'account_id'),
         status: str(r, 'status') as Job['status'],
+        blockedReason: r.blocked_reason ? (str(r, 'blocked_reason') as Job['blockedReason']) : undefined,
         target: readTarget(r),
         reason: str(r, 'reason'),
+        note: r.job_note ? str(r, 'job_note') : undefined,
+        origin: str(r, 'origin') as Job['origin'],
+        maxAttempts: Number(r.max_attempts ?? 0),
+        notBefore:
+          r.not_before && r.status === 'queued' && str(r, 'not_before') > now()
+            ? str(r, 'not_before')
+            : undefined,
         detail:
           pull && r.status === 'complete'
             ? completedPullDetail(pull, !!r.satisfied_from_cache)
@@ -575,7 +610,7 @@ export class Store {
       throw Error('The source lacks a confirmed unamended adoption banner.');
     if (old) this.run("UPDATE pulls SET status='superseded' WHERE id=?", str(old, 'id'));
     this.run(
-      `INSERT INTO pulls(id,site_id,jurisdiction,code_id,edition,target_canonical,scope_kind,scope_hash,source_url,pulled_at,account_id,account_label,adoption_banner_raw,is_model_text,code_title,header_line,app_version,extractor_version,adapter_version,tree_json,raw_text,raw_line_count,verify_status,verify_report_json,needs_review,is_sample,text_changed,derived_from,custom_scope_json,text_basis) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+      `INSERT INTO pulls(id,site_id,jurisdiction,code_id,edition,target_canonical,scope_kind,scope_hash,source_url,pulled_at,account_id,account_label,adoption_banner_raw,is_model_text,code_title,header_line,app_version,extractor_version,adapter_version,tree_json,raw_text,raw_line_count,verify_status,verify_report_json,needs_review,is_sample,text_changed,derived_from,custom_scope_json,text_basis,note,adoption_table_json) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
       s.id,
       site,
       t.jurisdiction,
@@ -606,6 +641,8 @@ export class Store {
       s.derivedFrom ?? null,
       t.scope === 'custom' ? JSON.stringify(t.selection) : null,
       t.textBasis,
+      s.note ?? null,
+      s.adoptionTable ? JSON.stringify(s.adoptionTable) : null,
     );
     if (old) this.run('UPDATE pulls SET superseded_by=? WHERE id=?', s.id, str(old, 'id'));
     for (const a of s.artifacts)
@@ -619,6 +656,186 @@ export class Store {
         a.bytes,
         now(),
       );
+  }
+
+  // ───────── Queue (automated mode) ─────────
+  /** Accounts that are signed in and hold a job that may start now. */
+  runnableAccounts(at = now()): string[] {
+    return this.all(
+      `SELECT DISTINCT j.account_id FROM queue_jobs j JOIN accounts a ON a.id=j.account_id
+       WHERE j.status='queued' AND a.status='ok' AND (j.not_before IS NULL OR j.not_before<=?)
+       ORDER BY j.priority,j.created_at`,
+      at,
+    ).map((r) => str(r, 'account_id'));
+  }
+  /** Queued jobs an account may start now, in scheduling order. */
+  queuedJobs(accountId: string, at = now()): Job[] {
+    const ids = this.all(
+      `SELECT id FROM queue_jobs WHERE account_id=? AND status='queued' AND (not_before IS NULL OR not_before<=?)
+       ORDER BY priority,created_at`,
+      accountId,
+      at,
+    ).map((r) => str(r, 'id'));
+    const all = this.jobs();
+    return ids.map((id) => all.find((j) => j.id === id)).filter((j): j is Job => !!j);
+  }
+  /** The next time a deferred job becomes runnable, if any. */
+  nextWake(at = now()): string | undefined {
+    const r = this.one(
+      "SELECT MIN(not_before) AS t FROM queue_jobs WHERE status='queued' AND not_before>?",
+      at,
+    );
+    return r?.t ? str(r, 't') : undefined;
+  }
+  /** Compare-and-swap a job's state. A crash or a second scheduler can never apply a stale transition. */
+  moveJob(
+    id: string,
+    from: Job['status'],
+    to: Job['status'],
+    detail: string,
+    countAttempt = false,
+  ): boolean {
+    const result = this.run(
+      `UPDATE queue_jobs SET status=?,blocked_detail=?,blocked_reason=NULL,updated_at=?,
+       attempt=attempt+?,started_at=COALESCE(started_at,?) WHERE id=? AND status=?`,
+      to,
+      detail,
+      now(),
+      countAttempt ? 1 : 0,
+      now(),
+      id,
+      from,
+    );
+    return Number(result.changes) === 1;
+  }
+  /** Return a running job to the queue, optionally not before a later time. */
+  requeue(id: string, detail: string, notBefore?: string, refundAttempt = false) {
+    this.run(
+      `UPDATE queue_jobs SET status='queued',blocked_reason=NULL,blocked_detail=?,not_before=?,updated_at=?,
+       attempt=MAX(attempt-?,0) WHERE id=? AND status IN ('queued','searching','extracting','checking')`,
+      detail,
+      notBefore ?? null,
+      now(),
+      refundAttempt ? 1 : 0,
+      id,
+    );
+  }
+  jobNote(id: string, note: string | undefined) {
+    this.run('UPDATE queue_jobs SET note=? WHERE id=?', note ?? null, id);
+  }
+  /** Put a stopped job back in the queue for the same account. */
+  retryJob(id: string) {
+    this.tx(() => {
+      this.run(
+        "UPDATE queue_jobs SET status='queued',attempt=0,blocked_reason=NULL,not_before=NULL,finished_at=NULL,updated_at=?,blocked_detail='Waiting in the queue.' WHERE id=?",
+        now(),
+        id,
+      );
+      this.run(
+        "UPDATE plans SET status='approved',completed_at=NULL WHERE id IN (SELECT plan_id FROM pull_items WHERE id IN (SELECT item_id FROM job_items WHERE job_id=?))",
+        id,
+      );
+      this.run(
+        'UPDATE pull_items SET result=NULL,result_detail=NULL WHERE id IN (SELECT item_id FROM job_items WHERE job_id=?)',
+        id,
+      );
+    });
+  }
+  /**
+   * Move a stopped job to another of the user's accounts. Only ever called for an explicit user
+   * action: nothing in the app reassigns work on its own.
+   */
+  reassignJob(id: string, accountId: string) {
+    this.account(accountId);
+    const row = this.one('SELECT dedup_key,account_id,status FROM queue_jobs WHERE id=?', id);
+    if (!row) throw Error('Job not found.');
+    if (!['blocked', 'failed'].includes(str(row, 'status')))
+      throw Error('Only a blocked or failed job can be moved to another account.');
+    const key = str(row, 'dedup_key').split('|');
+    // exact key (7 parts) | account | text basis | refresh
+    key[7] = accountId;
+    this.tx(() => {
+      this.run(
+        'UPDATE queue_jobs SET account_id=?,dedup_key=? WHERE id=?',
+        accountId,
+        key.join('|'),
+        id,
+      );
+      this.run(
+        'UPDATE pull_items SET account_id=? WHERE id IN (SELECT item_id FROM job_items WHERE job_id=?)',
+        accountId,
+        id,
+      );
+    });
+    this.retryJob(id);
+  }
+  setAccountStatus(id: string, status: 'needs_login' | 'ok' | 'expired' | 'blocked') {
+    this.run('UPDATE accounts SET status=?,updated_at=? WHERE id=?', status, now(), id);
+  }
+  log(entry: {
+    level: 'info' | 'warn' | 'error';
+    component: string;
+    event: string;
+    jobId?: string;
+    pullId?: string;
+    accountId?: string;
+    runId?: string;
+    data?: string;
+  }) {
+    this.run(
+      'INSERT INTO logs(ts,level,component,event,job_id,pull_id,account_id,run_id,data_json) VALUES(?,?,?,?,?,?,?,?,?)',
+      now(),
+      entry.level,
+      entry.component,
+      entry.event,
+      entry.jobId ?? null,
+      entry.pullId ?? null,
+      entry.accountId ?? null,
+      entry.runId ?? null,
+      entry.data ?? null,
+    );
+  }
+  logs(limit = 5000): Row[] {
+    return this.all('SELECT * FROM logs ORDER BY id DESC LIMIT ?', limit);
+  }
+  trimLogs(keep = 20_000) {
+    this.run('DELETE FROM logs WHERE id <= (SELECT MAX(id) FROM logs) - ?', keep);
+  }
+
+  // ───────── Site catalog ─────────
+  catalogGet(siteId: string, kind: string, key: string) {
+    const r = this.one(
+      'SELECT value_json,fetched_at FROM catalog WHERE site_id=? AND kind=? AND key=?',
+      siteId,
+      kind,
+      key,
+    );
+    return r
+      ? { value: JSON.parse(str(r, 'value_json')) as unknown, fetchedAt: str(r, 'fetched_at') }
+      : undefined;
+  }
+  catalogSet(siteId: string, kind: string, key: string, value: unknown) {
+    this.run(
+      `INSERT INTO catalog(site_id,kind,key,value_json,fetched_at) VALUES(?,?,?,?,?)
+       ON CONFLICT(site_id,kind,key) DO UPDATE SET value_json=excluded.value_json,fetched_at=excluded.fetched_at`,
+      siteId,
+      kind,
+      key,
+      JSON.stringify(value),
+      now(),
+    );
+  }
+  catalogList(siteId: string, kind: string, prefix = '') {
+    return this.all(
+      "SELECT key,value_json,fetched_at FROM catalog WHERE site_id=? AND kind=? AND key LIKE ? ESCAPE '\\' ORDER BY key",
+      siteId,
+      kind,
+      prefix.replace(/[\\%_]/g, '\\$&') + '%',
+    ).map((r) => ({
+      key: str(r, 'key'),
+      value: JSON.parse(str(r, 'value_json')) as unknown,
+      fetchedAt: str(r, 'fetched_at'),
+    }));
   }
 
   /** Claude runs. The transcript column is opaque JSON owned by the agent runtime. */

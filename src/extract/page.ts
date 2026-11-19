@@ -1,0 +1,1215 @@
+/**
+ * Programs that run inside the site's page, in Chromium's isolated world. They read the rendered
+ * DOM and never click, type, navigate or change it. Each exported function is serialized with
+ * `toString()`, so it must be self-contained: no imports, no module-level references.
+ *
+ * Rules are structural (tags, roles, computed style, printed markers). Nothing here depends on a
+ * site's class names.
+ */
+import type { Cell, Span } from '../document/tree';
+
+export interface VisibleLine {
+  kind: 'text';
+  text: string;
+  raw: string;
+  spans: Span[];
+  /** A heading element, or a short block printed entirely in bold. */
+  heading: boolean;
+  /** Characters at the start of the block that are printed in bold. */
+  boldPrefix?: number;
+  indent: boolean;
+  listLevel: number;
+  cssMarker?: string;
+  renderedMarkerPath?: string;
+  markerMissing?: boolean;
+}
+export interface VisibleTable {
+  kind: 'table';
+  caption?: string;
+  header: Cell[][];
+  rows: Cell[][];
+  raw: string[];
+}
+export interface VisibleGap {
+  kind: 'gap';
+  detail: string;
+  figure: boolean;
+  table?: boolean;
+}
+export interface OutlineEntry {
+  marker: string;
+  title: string;
+  kind: 'section' | 'keyword';
+}
+export interface DomCapture {
+  lines: (VisibleLine | VisibleTable | VisibleGap)[];
+  /** What Chromium itself reports as the visible text of the same range. */
+  selection: string;
+  /** The reader's own account of that range, block by block, including text it set aside. */
+  coverage: string[];
+  title: string;
+  chapter?: string;
+  article?: string;
+  adoption?: string;
+  parentSection?: string;
+  followingHeading?: string;
+  nextText?: string;
+  /** `selection`: the user highlighted the range. `located`: the reader found it by its heading. */
+  mode?: 'selection' | 'located';
+  boundary?: { confirmed: boolean; next?: string };
+  /** Subsection markers actually cut, when the page has no heading for a deeper marker. */
+  narrowedPath?: string[];
+  signals?: string[];
+  outline?: OutlineEntry[];
+}
+export interface LocateSpec {
+  /** Canonical section number such as 695.3, or the article or chapter designation. */
+  section: string;
+  /** Subsection markers below the section, e.g. ['(B)', '(2)']. */
+  path: string[];
+  scope: 'section' | 'subsection' | 'article' | 'chapter';
+  /** URL fragment candidates. A matching element ID breaks ties between duplicate headings. */
+  anchors: string[];
+}
+export interface PageError {
+  error: 'section_not_found' | 'no_selection' | 'limit' | 'invalid';
+  message: string;
+  outline?: OutlineEntry[];
+}
+
+/** The shared reader. Returns closures over one consistent set of caches for a single page state. */
+export function domKit() {
+  const HEADING_TAGS = 'h1,h2,h3,h4,h5,h6,[role=heading]';
+  const SEMANTIC_BLOCKS = HEADING_TAGS + ',p,li,dt,dd,blockquote,pre,figcaption,caption,td,th';
+  const HARD_CHROME =
+    'script,style,noscript,template,nav,aside,footer,form,dialog,select,textarea,input,' +
+    '[role=navigation],[role=toolbar],[role=dialog],[role=search],[role=menu],[role=menubar],' +
+    '[role=tooltip],[role=tablist]';
+  const INTERACTIVE = 'button,[role=button],[role=tab],[role=menuitem]';
+  const MEDIA = 'canvas,img,svg,video,audio,iframe,object,embed,math,picture';
+  const BLOCK_DISPLAY =
+    /^(?:block|list-item|flex|grid|flow-root|table|table-cell|table-row|table-caption)$/;
+  // Control labels observed on viewer pages. Matched only against a whole standalone label.
+  const CHROME_LABEL =
+    /^(?:UpCodes Diagrams?(?: \(\d+\))?|Diagram|Terms of Service|Privacy Policy|Start (?:your |a )?Free Trial|Code Compare|Copy link(?: to clipboard)?|Share this section|Add to project|Sign in to continue|Unlock premium features)$/i;
+  const ICON_FONT = /icon|symbols|awesome|glyph/i;
+  const LIST_PREFIX = /^(?:\([\w]+\)|[A-Za-z\d]+[.)]|[•◦▪])\s/u;
+  const DOTTED =
+    /^((?:\[[A-Za-z]+\]\s+)*)(?:(?:Section|§)\s*)?([A-Za-z]{0,2}\d+[A-Za-z]?(?:[.-]\d+[A-Za-z]?)+)\*?(?=[\s.:]|$)/;
+  const KEYWORD =
+    /^(Chapter|Article|Part|Appendix|Annex|Section)\s+([A-Za-z]?\d+[A-Za-z]?|[IVXLC]+|[A-Z])(?=[\s.:—–-]|$)/i;
+  const PAREN = /^\(([A-Za-z]+|\d+)\)(?=\s|$)/;
+
+  type Mark = Span['marks'][number];
+  interface Piece {
+    s: string;
+    marks: Mark[];
+    href?: string;
+    bold: boolean;
+    cls: 'keep' | 'interactive' | 'excluded';
+    ctl?: Element;
+    box: Element;
+    selectable: boolean;
+  }
+  interface TextBlock {
+    kind: 'text';
+    el: Element;
+    text: string;
+    spans: Span[];
+    heading: boolean;
+    semantic: boolean;
+    boldPrefix: number;
+    indent: boolean;
+    listLevel: number;
+    cssMarker?: string;
+    renderedMarkerPath?: string;
+    markerMissing: boolean;
+    /** Capture assumptions made for this block alone. */
+    flags: string[];
+    cov: number;
+    first: Node;
+    firstOffset: number;
+    last: Node;
+    lastOffset: number;
+  }
+  interface TableBlock {
+    kind: 'table';
+    el: Element;
+    caption?: string;
+    header: Cell[][];
+    rows: Cell[][];
+    raw: string[];
+    cov: number;
+    covEnd: number;
+  }
+  interface GapBlock {
+    kind: 'gap';
+    el: Element;
+    detail: string;
+    figure: boolean;
+    table?: boolean;
+    cov: number;
+  }
+  type Block = TextBlock | TableBlock | GapBlock;
+
+  const styles = new Map<Element, CSSStyleDeclaration>();
+  const cs = (el: Element) => {
+    let s = styles.get(el);
+    if (!s) {
+      s = getComputedStyle(el);
+      styles.set(el, s);
+    }
+    return s;
+  };
+  const norm = (s: string) => s.replace(/\s+/gu, ' ').trim();
+  const inner = (el: Element) => (el as HTMLElement).innerText ?? el.textContent ?? '';
+
+  const hardCache = new Map<Element, boolean>();
+  function hard(el: Element): boolean {
+    let v = hardCache.get(el);
+    if (v === undefined) {
+      v = !!el.closest(HARD_CHROME) || floating(el);
+      hardCache.set(el, v);
+    }
+    return v;
+  }
+  const floatCache = new Map<Element, boolean>();
+  /** Fixed overlays (chat bubbles, cookie bars, sticky toolbars) are never part of the text. */
+  function floating(el: Element): boolean {
+    const known = floatCache.get(el);
+    if (known !== undefined) return known;
+    let v = false;
+    for (let a: Element | null = el, depth = 0; a && depth < 40; a = a.parentElement, depth++) {
+      const hit = floatCache.get(a);
+      if (hit !== undefined) {
+        v = hit;
+        break;
+      }
+      if (cs(a).position === 'fixed') {
+        v = true;
+        break;
+      }
+    }
+    floatCache.set(el, v);
+    return v;
+  }
+  const hiddenCache = new Map<Element, boolean>();
+  /** In the layout, so Chromium counts it as text, yet not printed for a sighted reader. */
+  function unseen(el: Element): boolean {
+    const known = hiddenCache.get(el);
+    if (known !== undefined) return known;
+    let v = false;
+    for (let a: Element | null = el, depth = 0; a && depth < 6 && !v; a = a.parentElement, depth++) {
+      const s = cs(a);
+      if (s.opacity === '0' || parseFloat(s.fontSize) === 0) v = true;
+      else if (s.overflow !== 'visible' || s.clipPath !== 'none' || (s.clip && s.clip !== 'auto')) {
+        const r = a.getBoundingClientRect();
+        if (r.width <= 1.5 || r.height <= 1.5) v = true;
+      }
+      if (!v && (s.position === 'absolute' || s.position === 'fixed')) {
+        const r = a.getBoundingClientRect();
+        if (r.right + window.scrollX < -200 || r.bottom + window.scrollY < -200) v = true;
+      }
+      if (BLOCK_DISPLAY.test(s.display) && depth > 0) break;
+    }
+    hiddenCache.set(el, v);
+    return v;
+  }
+  const ownerCache = new Map<Element, Element>();
+  /** The block a run of text belongs to. A heading or paragraph owns all of its text. */
+  function owner(el: Element): Element {
+    const known = ownerCache.get(el);
+    if (known) return known;
+    let result: Element = el;
+    const semantic = el.closest(HEADING_TAGS + ',p');
+    if (semantic) result = semantic;
+    else
+      for (let a: Element | null = el; a; a = a.parentElement) {
+        if (a.matches(SEMANTIC_BLOCKS) || BLOCK_DISPLAY.test(cs(a).display)) {
+          result = a;
+          break;
+        }
+      }
+    ownerCache.set(el, result);
+    return result;
+  }
+  /** The laid-out box inside the owner. Chromium breaks the line where one ends and the next begins. */
+  function boxOf(el: Element, stop: Element): Element {
+    for (let a: Element | null = el; a && a !== stop; a = a.parentElement)
+      if (BLOCK_DISPLAY.test(cs(a).display)) return a;
+    return stop;
+  }
+  function transform(s: string, mode: string): string {
+    if (mode === 'uppercase') return s.toUpperCase();
+    if (mode === 'lowercase') return s.toLowerCase();
+    if (mode === 'capitalize')
+      return s.replace(/(^|[\s([{"'“‘-])(\p{Ll})/gu, (_, a, b) => a + b.toUpperCase());
+    return s;
+  }
+  function elementPath(element: Element) {
+    const parts: string[] = [];
+    for (let el: Element | null = element; el; el = el.parentElement) {
+      const parent: Element | null = el.parentElement;
+      parts.unshift(
+        parent ? ':nth-child(' + (Array.prototype.indexOf.call(parent.children, el) + 1) + ')' : ':root',
+      );
+    }
+    return parts.join(' > ');
+  }
+  function textRendered(node: Text): boolean {
+    const parent = node.parentElement;
+    if (!parent) return false;
+    if (parent.getClientRects().length) return true;
+    if (cs(parent).display !== 'contents') return false;
+    const r = document.createRange();
+    r.selectNodeContents(node);
+    return r.getClientRects().length > 0;
+  }
+  function completeText(el: Element, part: Range) {
+    const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+    while (walker.nextNode()) {
+      const node = walker.currentNode as Text;
+      if (!node.data.trim() || !node.parentElement || !textRendered(node) || hard(node.parentElement))
+        continue;
+      if (!part.intersectsNode(node)) return false;
+      if (part.startContainer === node && node.data.slice(0, part.startOffset).trim()) return false;
+      if (part.endContainer === node && node.data.slice(part.endOffset).trim()) return false;
+    }
+    return true;
+  }
+
+  /**
+   * Read every visible block under `root` in document order. With `range`, read only what the
+   * range covers. `coverage` receives one entry per block: all text Chromium would select there,
+   * including control labels and hidden helper text that are left out of the lines.
+   */
+  function collect(root: Element, range: Range | null) {
+    const blocks: Block[] = [];
+    const coverage: string[] = [];
+    const markedItems = new WeakSet<Element>();
+    let nodeCount = 0;
+    let group: {
+      el: Element;
+      pieces: Piece[];
+      first: Text;
+      firstOffset: number;
+      last: Text;
+      lastOffset: number;
+    } | null = null;
+
+    function flush() {
+      const g = group;
+      group = null;
+      if (!g) return;
+      const solid = g.pieces.some((p) => p.cls === 'keep' && /\S/.test(p.s));
+      const labels = new Map<Element, string>();
+      for (const p of g.pieces)
+        if (p.cls === 'interactive' && p.ctl) labels.set(p.ctl, (labels.get(p.ctl) ?? '') + p.s);
+      const dropped = new Set<Element>();
+      const flags: string[] = [];
+      for (const [ctl, raw] of labels) {
+        const label = norm(raw);
+        if (!label) continue;
+        // A control that stands alone is a control. One that reads like a heading or a sentence is text.
+        const codeLike =
+          label.length > 60 || DOTTED.test(label) || KEYWORD.test(label) || PAREN.test(label);
+        if (CHROME_LABEL.test(label) || (!solid && !codeLike)) dropped.add(ctl);
+        else flags.push('interactive_text_kept');
+      }
+      let text = '',
+        full = '';
+      const spans: Span[] = [];
+      let fullBox: Element | null = null,
+        keptBox: Element | null = null;
+      let chars = 0,
+        boldChars = 0,
+        lead = 0,
+        leadOpen = true;
+      for (const p of g.pieces) {
+        if (p.selectable) {
+          if (fullBox && fullBox !== p.box) full += ' ';
+          full += p.s;
+          fullBox = p.box;
+        }
+        const keep = p.cls === 'keep' || (p.cls === 'interactive' && !!p.ctl && !dropped.has(p.ctl));
+        if (!keep) continue;
+        let s = p.s
+          .normalize('NFC')
+          .replace(/[\u200B-\u200D\uFEFF\u00AD]/g, '')
+          .replace(/\s+/gu, ' ');
+        if (keptBox && keptBox !== p.box && text && !text.endsWith(' ')) text += ' ';
+        if (!text || text.endsWith(' ')) s = s.replace(/^ /, '');
+        keptBox = p.box;
+        if (!s) continue;
+        const start = text.length;
+        text += s;
+        const solidChars = s.replace(/ /g, '').length;
+        chars += solidChars;
+        if (p.bold) boldChars += solidChars;
+        if (leadOpen) {
+          if (p.bold) lead = text.length;
+          else if (solidChars) leadOpen = false;
+        }
+        if (p.marks.length) {
+          const previous = spans[spans.length - 1];
+          if (
+            previous &&
+            previous.end === start &&
+            previous.href === p.href &&
+            previous.marks.join() === p.marks.join()
+          )
+            previous.end = text.length;
+          else spans.push({ start, end: text.length, marks: p.marks, href: p.href });
+        }
+      }
+      text = text.replace(/ +$/, '');
+      const cov = coverage.length;
+      coverage.push(full);
+      if (!text || CHROME_LABEL.test(text)) return;
+      for (const s of spans) s.end = Math.min(s.end, text.length);
+      const kept = spans.filter((s) => s.end > s.start);
+      const listOwner = g.el.closest('li');
+      const li = listOwner && !markedItems.has(listOwner) && !hard(listOwner) ? listOwner : null;
+      if (li) markedItems.add(li);
+      let listLevel = 0;
+      for (let el = li?.parentElement; el; el = el.parentElement) if (el.matches('ol,ul')) listLevel++;
+      let cssMarker: string | undefined;
+      let renderedMarkerPath: string | undefined;
+      const printed = LIST_PREFIX.test(text);
+      if (li) {
+        for (const pseudo of ['::marker', '::before']) {
+          const content = getComputedStyle(li, pseudo).content;
+          const literal = /^["']([^"'\\]{1,18})["']$/.exec(content)?.[1]?.trim();
+          if (literal) {
+            cssMarker = literal;
+            break;
+          }
+        }
+        if (!cssMarker && !printed) {
+          // Chromium resolves counters, reversed lists, explicit values and custom counter styles
+          // during layout. CSSOM returns their expressions rather than the printed characters.
+          const marker = getComputedStyle(li, '::marker');
+          const before = getComputedStyle(li, '::before');
+          if (
+            cs(li).listStyleImage === 'none' &&
+            ![marker, before].some((pseudo) => /url\(|\s\/\s/i.test(pseudo.content))
+          )
+            renderedMarkerPath = elementPath(li);
+        }
+      } else {
+        // Generated words outside a list cannot be read back as text. Record them instead of guessing.
+        for (const pseudo of ['::before', '::after']) {
+          const content = getComputedStyle(g.el, pseudo).content;
+          if (/^["'].*[\p{L}\p{N}].*["']$/u.test(content) || /counters?\(/.test(content)) {
+            blocks.push({
+              kind: 'gap',
+              el: g.el,
+              figure: false,
+              detail:
+                'The source prints generated CSS content here. Compare its visible labels with the captured text.',
+              cov,
+            });
+            break;
+          }
+        }
+      }
+      const style = cs(g.el);
+      const semantic = g.el.matches(HEADING_TAGS);
+      blocks.push({
+        kind: 'text',
+        el: g.el,
+        text,
+        spans: kept,
+        heading: semantic || (chars > 0 && boldChars >= chars - 1 && text.length < 250),
+        semantic,
+        boldPrefix: Math.min(lead, text.length),
+        indent: parseFloat(style.textIndent) > 0,
+        listLevel: Math.min(listLevel, 3),
+        cssMarker,
+        renderedMarkerPath,
+        markerMissing: Boolean(li && !cssMarker && !printed),
+        flags,
+        cov,
+        first: g.first,
+        firstOffset: g.firstOffset,
+        last: g.last,
+        lastOffset: g.lastOffset,
+      });
+    }
+
+    function media(el: Element) {
+      const r = el.getBoundingClientRect();
+      const svgText =
+        el.localName === 'svg'
+          ? Array.from(el.querySelectorAll('text'), (t) => t.textContent ?? '').join(' ')
+          : '';
+      const icon =
+        hard(el) ||
+        !!el.closest(INTERACTIVE + ',a') ||
+        el.getAttribute('aria-hidden') === 'true' ||
+        el.getAttribute('role') === 'presentation' ||
+        (r.width <= 40 && r.height <= 40);
+      if (icon) {
+        if (svgText.trim()) {
+          flush();
+          coverage.push(svgText);
+        }
+        return;
+      }
+      flush();
+      const label = el.localName;
+      blocks.push({
+        kind: 'gap',
+        el,
+        figure: ['svg', 'img', 'canvas', 'video', 'picture'].includes(label),
+        detail: 'A visible ' + label + ' element requires comparison with the source.',
+        cov: coverage.length,
+      });
+      coverage.push(svgText);
+    }
+
+    function table(el: HTMLTableElement) {
+      flush();
+      if (range && !completeText(el, range))
+        throw new Error('Include the entire table in the selection.');
+      const cov = coverage.length;
+      const nested =
+        !!el.querySelector('table') ||
+        Array.from(el.querySelectorAll(MEDIA)).some((m) => {
+          const r = m.getBoundingClientRect();
+          return r.width > 40 || r.height > 40;
+        });
+      if (nested) {
+        coverage.push(inner(el));
+        blocks.push({
+          kind: 'gap',
+          el,
+          figure: false,
+          table: true,
+          detail:
+            'A table with nested or graphical content was not captured. Compare it with the source.',
+          cov,
+        });
+        return;
+      }
+      const block: TableBlock = { kind: 'table', el, header: [], rows: [], raw: [], cov, covEnd: cov };
+      const shown = (x: Element) => cs(x).display !== 'none' && cs(x).visibility === 'visible';
+      if (el.caption && shown(el.caption)) {
+        const caption = norm(inner(el.caption));
+        if (caption) {
+          block.caption = caption;
+          block.raw.push(caption);
+        }
+      }
+      for (const row of Array.from(el.rows).filter(shown)) {
+        const cells = Array.from(row.cells).filter(shown);
+        const values = cells.map((c) => ({
+          text: norm(inner(c)),
+          colspan: c.colSpan || 1,
+          rowspan: c.rowSpan || 1,
+        }));
+        (row.parentElement?.tagName === 'THEAD' ? block.header : block.rows).push(values);
+        block.raw.push(values.map((c) => c.text).join(' '));
+      }
+      coverage.push(...block.raw);
+      block.covEnd = coverage.length;
+      blocks.push(block);
+    }
+
+    function visit(node: Node) {
+      if (++nodeCount > 600_000) throw new Error('The page exceeds the capture limit.');
+      if (range && !range.intersectsNode(node)) return;
+      if (node instanceof Element) {
+        const style = cs(node);
+        if (style.display === 'none' || (node as HTMLElement).hidden) return;
+        if (node.matches('script,style,template,noscript')) return;
+        if (node.matches(MEDIA)) return media(node);
+        if (node instanceof HTMLTableElement && !hard(node)) return table(node);
+        if (node.localName === 'br') {
+          group?.pieces.push({
+            s: ' ',
+            marks: [],
+            bold: false,
+            cls: 'keep',
+            box: group.pieces[group.pieces.length - 1]?.box ?? group.el,
+            selectable: true,
+          });
+          return;
+        }
+        for (let child = node.firstChild; child; child = child.nextSibling) visit(child);
+        return;
+      }
+      if (!(node instanceof Text)) return;
+      const el = node.parentElement;
+      if (!el) return;
+      const style = cs(el);
+      if (style.visibility !== 'visible' || !textRendered(node)) return;
+      const start = range && range.startContainer === node ? range.startOffset : 0;
+      const end = range && range.endContainer === node ? range.endOffset : node.length;
+      const value = transform(node.data.slice(start, end), style.textTransform);
+      if (!value) return;
+      const block = owner(el);
+      // Whitespace between blocks belongs to no block.
+      if (!/\S/.test(value) && (!group || group.el !== block)) return;
+      if (group && group.el !== block) flush();
+      if (!group)
+        group = { el: block, pieces: [], first: node, firstOffset: start, last: node, lastOffset: end };
+      group.last = node;
+      group.lastOffset = end;
+      const ctl = el.closest(INTERACTIVE);
+      const excluded = hard(el) || unseen(el) || ICON_FONT.test(style.fontFamily);
+      const marks: Mark[] = [];
+      const bold = parseInt(style.fontWeight, 10) >= 600 || style.fontWeight === 'bold';
+      if (/italic|oblique/.test(style.fontStyle)) marks.push('i');
+      if (bold) marks.push('b');
+      if (el.closest('sup')) marks.push('sup');
+      if (el.closest('sub')) marks.push('sub');
+      let href: string | undefined;
+      const link = el.closest('a[href]') as HTMLAnchorElement | null;
+      if (link) {
+        try {
+          const url = new URL(link.href, location.href);
+          if (
+            url.origin === location.origin &&
+            url.pathname.startsWith('/viewer/') &&
+            /^#\d/.test(url.hash)
+          ) {
+            marks.push('xref_section');
+            href = url.origin + url.pathname + url.hash;
+          }
+        } catch {
+          // An unparsable link is plain text.
+        }
+      }
+      group.pieces.push({
+        s: value,
+        marks,
+        href,
+        bold,
+        cls: excluded ? 'excluded' : ctl ? 'interactive' : 'keep',
+        ctl: ctl ?? undefined,
+        box: boxOf(el, block),
+        selectable: style.userSelect !== 'none',
+      });
+    }
+    visit(root);
+    flush();
+    return { blocks, coverage };
+  }
+
+  interface Heading {
+    index: number;
+    kind: 'dotted' | 'keyword' | 'paren';
+    marker: string;
+    keyword?: string;
+    strong: boolean;
+    title: string;
+  }
+  /** Classify a block as a printed heading. Run-in headings count only for numbered sections. */
+  function headingOf(b: Block, index: number): Heading | undefined {
+    if (b.kind !== 'text' || b.listLevel) return;
+    const whole = b.heading;
+    const dotted = DOTTED.exec(b.text);
+    if (dotted) {
+      const consumed = dotted[0].length;
+      const runIn = !whole && b.boldPrefix >= consumed && b.boldPrefix < b.text.length;
+      if (!whole && !runIn) return;
+      return {
+        index,
+        kind: 'dotted',
+        marker: dotted[2]!,
+        strong: whole || /[.:]\s*$/.test(b.text.slice(0, b.boldPrefix)),
+        title: b.text
+          .slice(consumed, whole ? undefined : b.boldPrefix)
+          .replace(/^[\s.:*]+/, '')
+          .trim(),
+      };
+    }
+    if (!whole) return;
+    const keyword = KEYWORD.exec(b.text);
+    if (keyword)
+      return {
+        index,
+        kind: 'keyword',
+        keyword: keyword[1]!.toLowerCase(),
+        marker: keyword[2]!,
+        strong: true,
+        title: b.text
+          .slice(keyword[0].length)
+          .replace(/^[\s.:—–-]+/, '')
+          .trim(),
+      };
+    const paren = PAREN.exec(b.text);
+    if (paren)
+      return {
+        index,
+        kind: 'paren',
+        marker: '(' + paren[1] + ')',
+        strong: true,
+        title: b.text.slice(paren[0].length).trim(),
+      };
+    return;
+  }
+  const tuple = (marker: string) => (marker.match(/\d+/g) ?? []).map(Number);
+  function after(a: string, b: string) {
+    const x = tuple(a),
+      y = tuple(b);
+    for (let i = 0; i < Math.max(x.length, y.length); i++) {
+      if ((x[i] ?? -1) !== (y[i] ?? -1)) return (x[i] ?? -1) > (y[i] ?? -1);
+    }
+    return false;
+  }
+  const same = (a: string, b: string) =>
+    a.replace(/\*$/, '').toUpperCase() === b.replace(/\*$/, '').toUpperCase();
+  const within = (child: string, parent: string) => {
+    const c = child.toUpperCase(),
+      p = parent.toUpperCase();
+    return c.startsWith(p + '.') || c.startsWith(p + '(') || c.startsWith(p + '-');
+  };
+  function parenClass(marker: string) {
+    const body = marker.slice(1, -1);
+    return /^\d+$/.test(body) ? 'num' : body === body.toUpperCase() ? 'upper' : 'lower';
+  }
+  function ordinal(marker: string) {
+    const body = marker.slice(1, -1);
+    return /^\d+$/.test(body) ? Number(body) : body.toUpperCase().charCodeAt(0) - 64;
+  }
+  function outlineOf(headings: Heading[]): OutlineEntry[] {
+    const out: OutlineEntry[] = [];
+    for (const h of headings) {
+      if (h.kind === 'paren' || out.length >= 1500) continue;
+      out.push({
+        marker:
+          h.kind === 'keyword'
+            ? h.keyword!.charAt(0).toUpperCase() + h.keyword!.slice(1) + ' ' + h.marker
+            : h.marker,
+        title: h.title.slice(0, 100),
+        kind: h.kind === 'keyword' ? 'keyword' : 'section',
+      });
+    }
+    return out;
+  }
+
+  /** Find the requested unit among the page's blocks. Returns block indices, never text. */
+  function locate(blocks: Block[], spec: LocateSpec) {
+    const headings: Heading[] = [];
+    blocks.forEach((b, i) => {
+      const h = headingOf(b, i);
+      if (h) headings.push(h);
+    });
+    const found: string[] = [];
+    const isBoundary = (h: Heading, base: string, scope: LocateSpec['scope']) => {
+      if (h.kind === 'paren') return false;
+      if (scope === 'chapter') return h.kind === 'keyword' && h.keyword === 'chapter';
+      if (scope === 'article')
+        return (
+          h.kind === 'keyword' &&
+          ['chapter', 'article', 'appendix', 'annex', 'section'].includes(h.keyword!)
+        );
+      if (h.kind === 'keyword') return true;
+      return !same(h.marker, base) && !within(h.marker, base) && h.strong && after(h.marker, base);
+    };
+    const extent = (startAt: number, base: string, scope: LocateSpec['scope']) => {
+      const next = headings.find((h) => h.index > startAt && isBoundary(h, base, scope));
+      return { end: next ? next.index : blocks.length, next };
+    };
+    const starts = headings.filter((h) =>
+      spec.scope === 'chapter'
+        ? h.kind === 'keyword' && h.keyword === 'chapter' && same(h.marker, spec.section)
+        : spec.scope === 'article'
+          ? h.kind === 'keyword' &&
+            ['article', 'section'].includes(h.keyword!) &&
+            same(h.marker, spec.section)
+          : h.kind === 'dotted' && same(h.marker, spec.section),
+    );
+    if (!starts.length) return { error: 'section_not_found' as const, headings };
+    const anchors = spec.anchors.map((a) => a.toLowerCase());
+    const anchored = (h: Heading) => {
+      const el = blocks[h.index]!.el;
+      for (let a: Element | null = el, depth = 0; a && depth < 4; a = a.parentElement, depth++)
+        if (a.id && anchors.includes(a.id.toLowerCase())) return true;
+      const before = el.previousElementSibling;
+      return !!before && !!before.id && anchors.includes(before.id.toLowerCase());
+    };
+    const base = spec.scope === 'section' || spec.scope === 'subsection' ? spec.section : '';
+    const ranked = starts
+      .map((h) => {
+        const span = extent(
+          h.index,
+          base || h.marker,
+          spec.scope === 'subsection' ? 'section' : spec.scope,
+        );
+        const el = blocks[h.index]!.el;
+        return {
+          h,
+          span,
+          score:
+            (span.end - h.index > 1 ? 4 : 0) +
+            (anchored(h) ? 2 : 0) +
+            (h.strong ? 1 : 0) +
+            (el.closest('a[href]') ? -2 : 0),
+          size: span.end - h.index,
+        };
+      })
+      .sort((a, b) => b.score - a.score || b.size - a.size || a.h.index - b.h.index);
+    const best = ranked[0]!;
+    if (ranked.length > 1 && ranked[1]!.score === best.score && ranked[1]!.size > 1)
+      found.push('multiple_heading_candidates');
+    let start = best.h.index,
+      end = best.span.end,
+      next: Heading | undefined = best.span.next,
+      confirmed = !!best.span.next;
+    // Inside the unit, a numbered heading that is out of order is kept and reported.
+    if (
+      headings.some(
+        (h) =>
+          h.index > start &&
+          h.index < end &&
+          h.kind === 'dotted' &&
+          !same(h.marker, base) &&
+          !within(h.marker, base) &&
+          base,
+      )
+    )
+      found.push('out_of_order_heading');
+    const narrowed: string[] = [];
+    if (spec.scope === 'subsection') {
+      for (const part of spec.path) {
+        const cls = parenClass(part);
+        const inside = headings.filter((h) => h.index > start && h.index < end && h.kind === 'paren');
+        const hit = inside.find(
+          (h) => h.marker.toUpperCase() === part.toUpperCase() && parenClass(h.marker) === cls,
+        );
+        if (!hit) break;
+        const peer = inside.find(
+          (h) =>
+            h.index > hit.index &&
+            parenClass(h.marker) === cls &&
+            ordinal(h.marker) > ordinal(hit.marker),
+        );
+        start = hit.index;
+        if (peer) {
+          end = peer.index;
+          next = peer;
+          confirmed = true;
+        }
+        narrowed.push(part);
+      }
+      if (!narrowed.length) return { error: 'section_not_found' as const, headings };
+    }
+    // Trailing text set aside as chrome stays outside the unit.
+    return { start, end, next, confirmed, narrowed, headings, signals: found };
+  }
+
+  function pageMeta(
+    blocks: Block[],
+    startIndex: number,
+    inRange: (el: Element) => boolean,
+    edition: string,
+    confirmedBanner?: string,
+  ) {
+    const controls = Array.from(document.querySelectorAll('input[placeholder]')).filter(
+      (el) => cs(el).display !== 'none' && cs(el).visibility === 'visible',
+    );
+    const headingTexts = Array.from(document.querySelectorAll(HEADING_TAGS))
+      .filter((el) => !inRange(el) && cs(el).display !== 'none' && !hard(el))
+      .slice(0, 400)
+      .map((el) => norm(inner(el)));
+    const titles = [
+      ...controls.map((el) => el.getAttribute('placeholder')?.replace(/^Search\s+/i, '') || ''),
+      ...document.title.split(/\s+[|·–—]\s+|\s*\|\s*/),
+      ...headingTexts,
+    ].map(norm);
+    const title = titles.find(
+      (t) =>
+        t.includes(edition) &&
+        t.length < 180 &&
+        /\b(code|standard|nfpa|ifc|irc|ibc|nec|asce|guidelines?)\b/i.test(t),
+    );
+    let chapter: string | undefined, article: string | undefined;
+    for (let i = Math.min(startIndex, blocks.length - 1); i >= 0 && (!chapter || !article); i--) {
+      const b = blocks[i]!;
+      if (b.kind !== 'text' || !b.heading || b.text.length >= 140) continue;
+      if (!article && /^Article\s+[\w.-]+\b/i.test(b.text)) article = b.text;
+      if (!chapter && /^Chapter\s+[\w.-]+\b/i.test(b.text)) chapter = b.text;
+    }
+    if (!chapter) chapter = headingTexts.find((t) => t.length < 140 && /^Chapter\s+[\w.-]+\b/i.test(t));
+    // Read the short adoption label printed outside the code text. Never infer it from a jurisdiction.
+    const labels = new Map<string, string>();
+    for (const el of document.querySelectorAll('h1,h2,h3,h4,p,span,strong,b,dt,dd,div,a,li')) {
+      if (
+        el.childElementCount > 0 ||
+        !/^\s*Adopts (?:With|Without) Amendments\b/i.test(el.textContent ?? '')
+      )
+        continue;
+      if (
+        inRange(el) ||
+        cs(el).display === 'none' ||
+        cs(el).visibility !== 'visible' ||
+        !el.getClientRects().length
+      )
+        continue;
+      if (el.closest('aside,nav,footer,dialog,[role=dialog],[role=tooltip]') || floating(el)) continue;
+      const own = norm(inner(el));
+      const context = el.parentElement ? norm(inner(el.parentElement)) : own;
+      const value = context.length <= 200 && context.startsWith(own) ? context : own;
+      if (!/^Adopts (?:With|Without) Amendments(?:$|[\s:,—–-])/i.test(value) || value.length > 250)
+        continue;
+      const status = /^Adopts Without/i.test(value) ? 'without' : 'with';
+      if (confirmedBanner ? value === confirmedBanner || own === confirmedBanner : true)
+        if (!labels.has(status)) labels.set(status, value);
+    }
+    const adoption = labels.size === 1 ? [...labels.values()][0] : undefined;
+    return { title, chapter, article, adoption };
+  }
+
+  function serialize(blocks: Block[]): DomCapture['lines'] {
+    return blocks.map((b) =>
+      b.kind === 'text'
+        ? {
+            kind: 'text' as const,
+            text: b.text,
+            raw: b.text,
+            spans: b.spans,
+            heading: b.heading,
+            boldPrefix: b.boldPrefix,
+            indent: b.indent,
+            listLevel: b.listLevel,
+            cssMarker: b.cssMarker,
+            renderedMarkerPath: b.renderedMarkerPath,
+            markerMissing: b.markerMissing || undefined,
+          }
+        : b.kind === 'table'
+          ? { kind: 'table' as const, caption: b.caption, header: b.header, rows: b.rows, raw: b.raw }
+          : { kind: 'gap' as const, detail: b.detail, figure: b.figure, table: b.table },
+    );
+  }
+  /** Ask Chromium for the visible text of a range without leaving a selection behind. */
+  function visibleText(range: Range): string {
+    const selection = window.getSelection();
+    if (!selection) return range.toString();
+    const saved: Range[] = [];
+    for (let i = 0; i < selection.rangeCount; i++) saved.push(selection.getRangeAt(i));
+    selection.removeAllRanges();
+    selection.addRange(range);
+    const text = selection.toString();
+    selection.removeAllRanges();
+    for (const r of saved) selection.addRange(r);
+    return text;
+  }
+  function edge(range: Range, b: Block, start: boolean) {
+    if (b.kind === 'text') {
+      if (start) range.setStart(b.first, b.firstOffset);
+      else range.setEnd(b.last, b.lastOffset);
+    } else if (start) range.setStartBefore(b.el);
+    else range.setEndAfter(b.el);
+  }
+  /** The assumptions made inside a run of blocks, each named once. */
+  const listed = (part: Block[]) => [
+    ...new Set(part.flatMap((b) => (b.kind === 'text' ? b.flags : []))),
+  ];
+
+  return {
+    HEADING_TAGS,
+    DOTTED,
+    cs,
+    norm,
+    inner,
+    hard,
+    collect,
+    locate,
+    headingOf,
+    outlineOf,
+    pageMeta,
+    serialize,
+    visibleText,
+    edge,
+    completeText,
+    owner,
+    listed,
+  };
+}
+export type DomKit = ReturnType<typeof domKit>;
+
+/** Automated capture: find the unit by its printed heading and read it through to the next peer. */
+export function readLocated(kit: DomKit, spec: LocateSpec, edition: string): DomCapture | PageError {
+  const root = document.body;
+  const { blocks, coverage } = kit.collect(root, null);
+  const place = kit.locate(blocks, spec);
+  if ('error' in place)
+    return {
+      error: 'section_not_found',
+      message: 'The requested heading is not printed on this page.',
+      outline: kit.outlineOf(place.headings),
+    };
+  let end = place.end;
+  // Stop at the end of the code itself when no later heading bounds the unit.
+  if (!place.confirmed) {
+    const numbered = place.headings.filter((h) => h.kind !== 'paren').map((h) => blocks[h.index]!.el);
+    let container: Element | null = numbered[0] ?? null;
+    for (const el of numbered)
+      while (container && !container.contains(el)) container = container.parentElement;
+    if (container) while (end > place.start + 1 && !container.contains(blocks[end - 1]!.el)) end--;
+  }
+  const part = blocks.slice(place.start, end);
+  if (part.length > 20_000) return { error: 'limit', message: 'The section exceeds the capture limit.' };
+  const first = part[0]!,
+    last = part[part.length - 1]!;
+  const range = document.createRange();
+  kit.edge(range, first, true);
+  kit.edge(range, last, false);
+  const covStart = first.cov;
+  const covEnd = last.kind === 'table' ? last.covEnd : last.cov + 1;
+  const inRange = (el: Element) => range.intersectsNode(el);
+  const meta = kit.pageMeta(blocks, place.start, inRange, edition);
+  if (!meta.title)
+    return {
+      error: 'invalid',
+      message:
+        'The viewer does not display a code title matching this edition. Check the edition and code page.',
+    };
+  const parent = [...place.headings]
+    .reverse()
+    .find((h) => h.kind === 'dotted' && h.index <= place.start);
+  const nextBlock = place.next ? blocks[place.next.index] : undefined;
+  return {
+    lines: kit.serialize(part),
+    selection: kit.visibleText(range),
+    coverage: coverage.slice(covStart, covEnd),
+    title: meta.title,
+    chapter: meta.chapter,
+    article: meta.article,
+    adoption: meta.adoption,
+    parentSection: parent?.marker,
+    followingHeading: nextBlock?.kind === 'text' ? nextBlock.text.slice(0, 180) : undefined,
+    mode: 'located',
+    boundary: { confirmed: place.confirmed, next: place.next?.marker },
+    narrowedPath: spec.scope === 'subsection' ? place.narrowed : undefined,
+    signals: [...place.signals, ...kit.listed(part)],
+    outline: kit.outlineOf(place.headings),
+  };
+}
+
+/** Assisted capture: read exactly what the user highlighted. */
+export function readSelection(
+  kit: DomKit,
+  edition: string,
+  confirmedBanner?: string,
+): DomCapture | PageError {
+  const selection = window.getSelection();
+  if (!selection || selection.rangeCount !== 1 || selection.isCollapsed)
+    return {
+      error: 'no_selection',
+      message:
+        'In the account browser, select from the section heading through its final paragraph, then return to CodePull.',
+    };
+  const range = selection.getRangeAt(0);
+  const selectedText = selection.toString();
+  if (selectedText.length > 2_000_000)
+    return { error: 'limit', message: 'The selection is too large. Select a single section.' };
+  if (!selectedText.trim())
+    return { error: 'invalid', message: 'The selection contains no visible text.' };
+  const root =
+    range.commonAncestorContainer.nodeType === Node.ELEMENT_NODE
+      ? (range.commonAncestorContainer as Element)
+      : range.commonAncestorContainer.parentElement!;
+  if (root.closest('form,input,textarea,[contenteditable=true]'))
+    return { error: 'invalid', message: 'Select the code text in the viewer.' };
+  const { blocks, coverage } = kit.collect(root, range);
+  const texts = blocks.filter((b) => b.kind === 'text');
+  for (const b of [texts[0], texts[texts.length - 1]]) {
+    if (
+      b &&
+      b.kind === 'text' &&
+      b.el.matches(kit.HEADING_TAGS + ',p,li') &&
+      !kit.completeText(b.el, range)
+    )
+      return {
+        error: 'invalid',
+        message:
+          'The selection cuts through a heading, paragraph, or list item. Include the complete block.',
+      };
+  }
+  const inRange = (el: Element) => range.intersectsNode(el);
+  const meta = kit.pageMeta(blocks, 0, inRange, edition, confirmedBanner);
+  if (!meta.title)
+    return {
+      error: 'invalid',
+      message:
+        'The viewer does not display a code title matching this edition. Check the edition and code page.',
+    };
+  const firstNode =
+    range.startContainer.nodeType === Node.ELEMENT_NODE
+      ? (range.startContainer.childNodes[range.startOffset] ?? range.startContainer)
+      : range.startContainer;
+  const firstEl =
+    firstNode.nodeType === Node.ELEMENT_NODE ? (firstNode as Element) : firstNode.parentElement!;
+  const headingEls = Array.from(document.querySelectorAll(kit.HEADING_TAGS)).filter(
+    (el) => kit.cs(el).display !== 'none' && kit.cs(el).visibility === 'visible' && !kit.hard(el),
+  );
+  const preceding = headingEls.filter(
+    (el) =>
+      el.contains(firstEl) ||
+      (el.compareDocumentPosition(firstEl) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0,
+  );
+  const labels = preceding.map((el) => kit.norm(kit.inner(el))).filter((t) => t.length < 140);
+  const parentSection = preceding
+    .filter((el) => !el.contains(firstEl))
+    .map((el) => kit.DOTTED.exec(kit.norm(kit.inner(el)))?.[2])
+    .filter(Boolean)
+    .pop();
+  const following = headingEls.find((el) => range.comparePoint(el, 0) > 0 && kit.inner(el).trim());
+  // A nearby unrelated heading would be weak evidence. The next visible text after the end is an independent check.
+  let nextText: string | undefined;
+  const tail = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+  tail.currentNode = range.endContainer;
+  if (range.endContainer instanceof Text)
+    nextText = kit.norm(range.endContainer.data.slice(range.endOffset)) || undefined;
+  if (!(range.endContainer instanceof Text) && range.endContainer.childNodes[range.endOffset]) {
+    const next = range.endContainer.childNodes[range.endOffset]!;
+    if (!next.parentElement || !kit.hard(next.parentElement))
+      nextText = kit.norm(next.textContent ?? '').slice(0, 160) || undefined;
+  }
+  let steps = 0;
+  while (!nextText && steps++ < 2000 && tail.nextNode()) {
+    const node = tail.currentNode as Text;
+    if (
+      range.comparePoint(node, 0) <= 0 ||
+      !node.parentElement?.getClientRects().length ||
+      kit.hard(node.parentElement)
+    )
+      continue;
+    nextText = kit.norm(node.data).slice(0, 160) || undefined;
+  }
+  return {
+    lines: kit.serialize(blocks),
+    selection: selectedText,
+    coverage,
+    title: meta.title,
+    chapter: labels.filter((t) => /^Chapter\s+[\w.-]+\b/i.test(t)).pop() ?? meta.chapter,
+    article: labels.filter((t) => /^Article\s+[\w.-]+\b/i.test(t)).pop() ?? meta.article,
+    adoption: meta.adoption,
+    parentSection,
+    followingHeading: following ? kit.norm(kit.inner(following)).slice(0, 180) : undefined,
+    nextText,
+    mode: 'selection',
+    signals: kit.listed(blocks),
+  };
+}
+
+/** Page identity and the printed outline, for confirming a page before anything is extracted. */
+export function readIdentity(kit: DomKit, edition: string) {
+  const { blocks } = kit.collect(document.body, null);
+  const headings = blocks.map((b, i) => kit.headingOf(b, i)).filter((h) => !!h);
+  const meta = kit.pageMeta(blocks, blocks.length - 1, () => false, edition);
+  const first = blocks.find(
+    (b) => b.kind === 'text' && b.heading && /^Chapter\s+[\w.-]+\b/i.test(b.text),
+  );
+  return {
+    title: meta.title,
+    chapter: first?.kind === 'text' ? first.text.slice(0, 140) : meta.chapter,
+    adoption: meta.adoption,
+    outline: kit.outlineOf(headings),
+  };
+}
+
+/**
+ * Structure of the loaded page for diagnostics: tags, roles, classes, computed style facts and
+ * text lengths. It carries marker tokens and never any other text.
+ */
+export function readOutline(kit: DomKit) {
+  const { blocks } = kit.collect(document.body, null);
+  const marker =
+    /^(?:\[[A-Za-z]+\]\s+)*(?:(?:Section|Article|Chapter|Part|§)\s+)?(?:[A-Za-z]{0,2}\d+[A-Za-z]?(?:[.-]\d+[A-Za-z]?)*\*?|\([\w]+\)|[a-z]\.)(?=[\s.:]|$)/i;
+  return {
+    url: location.origin + location.pathname,
+    elements: document.getElementsByTagName('*').length,
+    blocks: blocks.slice(0, 6000).map((b) => {
+      const path: string[] = [];
+      for (let el: Element | null = b.el, depth = 0; el && depth < 5; el = el.parentElement, depth++)
+        path.unshift(
+          el.localName +
+            (el.getAttribute('role') ? '[role=' + el.getAttribute('role') + ']' : '') +
+            (el.id ? '#' : '') +
+            Array.from(el.classList)
+              .slice(0, 4)
+              .map((c) => '.' + c.slice(0, 40))
+              .join(''),
+        );
+      const style = kit.cs(b.el);
+      const base = { kind: b.kind, path: path.join(' > '), display: style.display, hasId: !!b.el.id };
+      if (b.kind !== 'text') return base;
+      return {
+        ...base,
+        length: b.text.length,
+        marker: marker.exec(b.text)?.[0]?.trim().slice(0, 24),
+        heading: b.heading,
+        semantic: b.semantic,
+        boldPrefix: b.boldPrefix,
+        fontWeight: style.fontWeight,
+        fontStyle: style.fontStyle,
+        textIndent: style.textIndent,
+        marginLeft: style.marginLeft,
+        listLevel: b.listLevel,
+        cssMarker: !!b.cssMarker,
+        renderedMarker: !!b.renderedMarkerPath,
+        marks: [...new Set(b.spans.flatMap((s) => s.marks))],
+      };
+    }),
+  };
+}
+
+/** Readiness probe. Called repeatedly; keeps its previous observation in the isolated world. */
+export function renderProbe(kit: DomKit, quietMs: number) {
+  const scope = globalThis as unknown as { __codepullProbe?: { signature: string; since: number } };
+  const body = document.body;
+  const signature = body
+    ? body.getElementsByTagName('*').length + ':' + (body.textContent ?? '').length
+    : '';
+  const state = (scope.__codepullProbe ??= { signature: '', since: Date.now() });
+  if (state.signature !== signature) {
+    state.signature = signature;
+    state.since = Date.now();
+  }
+  let headings = 0;
+  if (body) {
+    for (const el of body.querySelectorAll(kit.HEADING_TAGS)) {
+      if (kit.DOTTED.test(kit.norm(el.textContent ?? '').slice(0, 60)) && ++headings >= 3) break;
+    }
+    if (!headings) {
+      const walker = document.createTreeWalker(body, NodeFilter.SHOW_TEXT);
+      for (let seen = 0; seen < 6000 && walker.nextNode(); seen++) {
+        const node = walker.currentNode as Text;
+        if (!kit.DOTTED.test(node.data.trimStart().slice(0, 40)) || !node.parentElement) continue;
+        const weight = kit.cs(node.parentElement).fontWeight;
+        if ((parseInt(weight, 10) >= 600 || weight === 'bold') && ++headings >= 3) break;
+      }
+    }
+  }
+  return {
+    quietFor: Date.now() - state.since,
+    stable: Date.now() - state.since >= quietMs,
+    headings,
+    complete: document.readyState === 'complete',
+  };
+}
+
+/** Viewer links on an index or contents page: addresses and their short printed labels. */
+export function harvestLinks(_kit: DomKit, limit: number) {
+  const seen = new Map<string, string>();
+  for (const a of document.querySelectorAll<HTMLAnchorElement>('a[href]')) {
+    let url: URL;
+    try {
+      url = new URL(a.href, location.href);
+    } catch {
+      continue;
+    }
+    if (url.origin !== location.origin || !url.pathname.startsWith('/viewer/')) continue;
+    const key = url.pathname + url.hash;
+    const label = (a.textContent ?? '').replace(/\s+/g, ' ').trim().slice(0, 160);
+    if (!seen.has(key) || (label.length > (seen.get(key) ?? '').length && label.length <= 160))
+      seen.set(key, label);
+    if (seen.size >= limit) break;
+  }
+  return [...seen].map(([path, label]) => ({ path, label }));
+}

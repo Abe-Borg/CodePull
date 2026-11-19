@@ -8,8 +8,7 @@ import assert from 'node:assert/strict';
 import { ZodError } from 'zod';
 import { Store } from '../db/store';
 import { Workspace } from './workspace';
-import { accountBrowser } from '../browser';
-import { sanitizeError } from '../agent/planner';
+import { sanitizeError } from '../agent';
 
 const smoke = process.argv.includes('--smoke');
 const smokeDir = smoke ? mkdtempSync(path.join(os.tmpdir(), 'codepull-smoke-')) : undefined;
@@ -54,7 +53,7 @@ function windowForApp() {
   win.on('closed', () => {
     main = null;
     void workspace.stopAllDrafts();
-    void accountBrowser.closeAll();
+    void workspace.driver.closeAll();
   });
   main = win;
   return win;
@@ -136,6 +135,7 @@ async function runSmoke(win: BrowserWindow, dir: string) {
   assert.ok(detail.isSample && detail.checks.some((c) => c.id === 'V2' && c.status === 'pass'));
   await workspace.account('add', '', 'Fixture account');
   const account = (await workspace.state()).accounts[0]!;
+  // The account has not signed in, so the queue holds the job and no page is loaded.
   const plan = await workspace.draft({
     mode: 'quick',
     request: 'CEC 2022 695.3',
@@ -148,6 +148,21 @@ async function runSmoke(win: BrowserWindow, dir: string) {
   assert.equal(job.status, 'queued');
   assert.equal(job.itemId, plan.items[0]!.id);
   await workspace.job('cancel', job.id);
+  const runId = await wc.executeJavaScript(
+    'window.codepull.startRun(' +
+      JSON.stringify({
+        mode: 'quick',
+        request: 'CEC 2022 695.4(B)',
+        accountId: account.id,
+        includeDocx: false,
+        forceRefresh: false,
+      }) +
+      ')',
+  );
+  const run = (await workspace.state()).runs.find((r) => r.id === runId)!;
+  assert.equal(run.status, 'complete');
+  assert.equal(run.usage.iterations, 0);
+  await workspace.job('cancel', run.jobIds[0]!);
   const pdf = await workspace.libraryService.exportPull(sample, 'pdf', dir);
   assert.ok((await fs.stat(pdf)).size > 5000);
   assert.ok(existsSync(pdf.replace(/\.pdf$/, '.pull.json')));
@@ -169,6 +184,7 @@ app
     workspace = new Workspace(store, dir, reference, () => {
       if (main && !main.isDestroyed()) main.webContents.send('codepull:changed');
     });
+    workspace.start();
     registerIpc();
     const win = windowForApp();
     await win.loadFile(ui);
@@ -201,13 +217,20 @@ app.on('activate', () => {
 app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') app.quit();
 });
+let stopping: Promise<void> | undefined;
 app.on('will-quit', (event) => {
-  const pending = workspace?.stopAllDrafts();
-  if (pending) {
-    event.preventDefault();
-    // Let the interrupted runs record cancellation and usage while SQLite is open.
-    void pending.then(() => app.quit());
-  } else {
-    store?.db.close();
-  }
+  if (!workspace || stopping) return;
+  event.preventDefault();
+  // Let interrupted runs and jobs record their state while SQLite is open.
+  stopping = workspace
+    .stop()
+    .catch(() => {})
+    .then(() => {
+      try {
+        store?.db.close();
+      } catch {
+        // Already closed by a wipe.
+      }
+      app.quit();
+    });
 });

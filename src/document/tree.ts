@@ -160,7 +160,7 @@ export function validateTree(input: unknown): SectionTree {
       if (previousDepth !== undefined && b.depth > previousDepth + 1)
         throw new Error('Heading depth skips a level at ' + b.id);
       previousDepth = b.depth;
-      firstHeading ??= sectionMarker(b.marker);
+      firstHeading ??= sectionMarker(b.marker.replace(/\*$/, ''));
     }
     if (
       b.type === 'paragraph' &&
@@ -187,9 +187,10 @@ export function validateTree(input: unknown): SectionTree {
   if (!firstHeading) throw new Error('Section has no heading.');
   if (requested.kind === 'section' || requested.kind === 'subsection') {
     const target = sectionMarker(tree.meta.targetCanonical);
+    // A nested subsection such as 695.4(B)(2) begins at its innermost printed marker, (2).
     const subMatch =
       requested.kind === 'subsection' &&
-      firstHeading === sectionMarker(requested.marker) &&
+      sectionMarker(requested.marker).endsWith(firstHeading) &&
       target.endsWith(firstHeading);
     if (firstHeading !== target && !subMatch)
       throw new Error('First heading does not match the requested section.');

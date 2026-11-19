@@ -16,6 +16,14 @@ import type { BundleIndex } from './zip-bundle';
 import { describeVerification } from '../document/review';
 import { localDateStamp, reviewLabel } from '../shared/pull-status';
 const sha = (b: Buffer) => createHash('sha256').update(b).digest('hex');
+const listed = (tree: SectionTree, kind: 'extract' | 'external') =>
+  [
+    ...new Set(
+      findCrossReferences(tree)
+        .filter((r) => r.kind === kind)
+        .map((r) => r.raw),
+    ),
+  ].slice(0, 100);
 const safeName = (s: string) =>
   s
     .replace(/[^a-zA-Z0-9._()-]+/g, '-')
@@ -39,7 +47,28 @@ const blocksForRefs = (tree: SectionTree) =>
         .map((r) => r.canonical!),
     ),
   ].slice(0, 100);
-type Capture = { tree: SectionTree; rawLines: string[]; boundaryConfirmed?: boolean };
+export interface Capture {
+  tree: SectionTree;
+  rawLines: string[];
+  boundaryConfirmed?: boolean;
+  note?: string;
+  adoptionTable?: unknown;
+}
+/** A verified capture whose documents are written but which is not yet in the library. */
+export interface Staged {
+  id: string;
+  folder: string;
+  capture: Capture;
+  target: Target;
+  accountId: string | null;
+  accountLabel: string;
+  sample: boolean;
+  derivedFrom?: string;
+  adapterVersion?: string;
+  report: VerifyReport;
+  artifacts: Artifact[];
+  includeAdoptionTable: boolean;
+}
 export class Library {
   constructor(
     private store: Store,
@@ -49,23 +78,28 @@ export class Library {
   file(id: string, kind: string) {
     return path.join(this.root, this.store.artifact(id, kind));
   }
-  async publish(
+  /**
+   * Verify the capture against its source lines, render the PDF and Word documents, and verify
+   * those too. Throws VerificationError when any check fails; nothing is kept in that case.
+   */
+  async stage(
     c: Capture,
     target: Target,
     accountId: string | null,
     label: string,
     sample: boolean,
-    onCommit?: (id: string) => void,
-    derivedFrom?: string,
-  ) {
+    options: { derivedFrom?: string; adapterVersion?: string; includeAdoptionTable?: boolean } = {},
+  ): Promise<Staged> {
     const id = randomUUID(),
       folder = path.join(this.root, String(new Date().getFullYear()), id);
+    const includeAdoptionTable = !!options.includeAdoptionTable;
     const result = await writeVerifiedArtifacts({
       ...c,
       identity: target,
       accountLabel: label,
       appVersion: this.version,
       outputDir: folder,
+      includeAdoptionTable,
     });
     try {
       const rawFile = path.join(folder, 'raw.txt');
@@ -83,27 +117,123 @@ export class Library {
           return { kind, relative: path.relative(this.root, f), sha: sha(b), bytes: b.length };
         }),
       );
-      this.store.tx(() => {
-        this.store.saveResult({
-          id,
-          target,
-          tree: c.tree,
-          rawLines: c.rawLines,
-          report: result.report,
-          accountId,
-          accountLabel: label,
-          isSample: sample,
-          derivedFrom,
-          artifacts,
-          appVersion: this.version,
-        });
-        onCommit?.(id);
-      });
-      return id;
+      return {
+        id,
+        folder,
+        capture: c,
+        target,
+        accountId,
+        accountLabel: label,
+        sample,
+        derivedFrom: options.derivedFrom,
+        adapterVersion: options.adapterVersion,
+        report: result.report,
+        artifacts,
+        includeAdoptionTable,
+      };
     } catch (e) {
       await fs.rm(folder, { recursive: true, force: true });
       throw e;
     }
+  }
+  /** Add a staged capture to the library in one transaction, superseding the previous revision. */
+  commit(staged: Staged, onCommit?: (id: string) => void): string {
+    this.store.tx(() => {
+      this.store.saveResult({
+        id: staged.id,
+        target: staged.target,
+        tree: staged.capture.tree,
+        rawLines: staged.capture.rawLines,
+        report: staged.report,
+        accountId: staged.accountId,
+        accountLabel: staged.accountLabel,
+        isSample: staged.sample,
+        derivedFrom: staged.derivedFrom,
+        adapterVersion: staged.adapterVersion,
+        note: staged.capture.note,
+        adoptionTable: staged.capture.adoptionTable,
+        artifacts: staged.artifacts,
+        appVersion: this.version,
+      });
+      onCommit?.(staged.id);
+    });
+    return staged.id;
+  }
+  async discard(staged: Staged) {
+    await fs.rm(staged.folder, { recursive: true, force: true });
+  }
+  async publish(
+    c: Capture,
+    target: Target,
+    accountId: string | null,
+    label: string,
+    sample: boolean,
+    onCommit?: (id: string) => void,
+    derivedFrom?: string,
+  ) {
+    const staged = await this.stage(c, target, accountId, label, sample, { derivedFrom });
+    try {
+      return this.commit(staged, onCommit);
+    } catch (e) {
+      await this.discard(staged);
+      throw e;
+    }
+  }
+  /** Remove document folders that no library row refers to, left by an interrupted capture. */
+  async sweepOrphans() {
+    const known = new Set(
+      this.store
+        .all('SELECT DISTINCT path FROM artifacts')
+        .map((r) => String(r.path).split(/[\\/]/).slice(0, 2).join('/')),
+    );
+    for (const year of await fs.readdir(this.root).catch(() => [] as string[])) {
+      if (!/^\d{4}$/.test(year)) continue;
+      for (const name of await fs.readdir(path.join(this.root, year)).catch(() => [] as string[]))
+        if (!known.has(year + '/' + name))
+          await fs
+            .rm(path.join(this.root, year, name), { recursive: true, force: true })
+            .catch(() => {});
+    }
+  }
+  /** Keep the newest `keep` superseded revisions of every exact key and drop the files of older ones. */
+  async prune(keep: number) {
+    const rows = this.store.all(
+      "SELECT id,site_id,jurisdiction,code_id,edition,target_canonical,scope_kind,scope_hash FROM pulls WHERE status='superseded' ORDER BY pulled_at DESC",
+    );
+    const seen = new Map<string, number>();
+    const drop: string[] = [];
+    for (const r of rows) {
+      const key = [
+        r.site_id,
+        r.jurisdiction,
+        r.code_id,
+        r.edition,
+        r.target_canonical,
+        r.scope_kind,
+        r.scope_hash,
+      ].join('|');
+      const count = (seen.get(key) ?? 0) + 1;
+      seen.set(key, count);
+      if (count > keep) drop.push(String(r.id));
+    }
+    for (const id of drop) this.store.run("UPDATE pulls SET status='deleted' WHERE id=?", id);
+    await this.emptyTrash();
+    return drop.length;
+  }
+  /** Delete the documents of removed pulls. Their rows stay so plans and history remain readable. */
+  async emptyTrash() {
+    const rows = this.store.all(
+      "SELECT a.id,a.path FROM artifacts a JOIN pulls p ON p.id=a.pull_id WHERE p.status='deleted'",
+    );
+    const folders = new Set<string>();
+    for (const r of rows) folders.add(path.dirname(path.join(this.root, String(r.path))));
+    for (const folder of folders)
+      if (path.resolve(folder).startsWith(path.resolve(this.root) + path.sep))
+        await fs.rm(folder, { recursive: true, force: true }).catch(() => {});
+    this.store.run(
+      "DELETE FROM artifacts WHERE pull_id IN (SELECT id FROM pulls WHERE status='deleted')",
+    );
+    return folders.size;
   }
   detail(id: string): PullDetail {
     const r = this.store.pullRow(id),
@@ -143,9 +273,14 @@ export class Library {
       versions: history,
       gaps,
       references: blocksForRefs(tree),
+      extractLocators: listed(tree, 'extract'),
+      externalReferences: listed(tree, 'external'),
+      hasAdoptionTable: tree.blocks.some(
+        (b) => b.type === 'table' && b.provenance2 === 'adoption_table',
+      ),
     };
   }
-  async rerender(id: string) {
+  async rerender(id: string, options: { includeAdoptionTable?: boolean } = {}) {
     const r = this.store.pullRow(id),
       tree = validateTree(JSON.parse(String(r.tree_json))),
       p = this.store.summary(r);
@@ -168,6 +303,7 @@ export class Library {
       appVersion: this.version,
       identity: p.target,
       boundaryConfirmed: !report.warnings.some((w) => w.code === 'boundary_unconfirmed'),
+      includeAdoptionTable: options.includeAdoptionTable,
     });
     try {
       const files = { pdf: result.pdfPath, docx: result.docxPath, verify_report: result.reportPath };

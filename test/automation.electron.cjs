@@ -1,0 +1,489 @@
+// End-to-end automated pulls against the synthetic site, through the same Workspace operations
+// the renderer uses. Run after compiling: electron test/automation.electron.cjs
+const { app, session } = require('electron');
+const assert = require('node:assert/strict');
+const path = require('node:path');
+const os = require('node:os');
+const fs = require('node:fs');
+const { Store } = require('../dist/db/store');
+const { Workspace } = require('../dist/main/workspace');
+const { readOutline } = require('../dist/extract/page');
+const fixture = require('./fixtures/site.cjs');
+
+const workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'codepull-automation-'));
+app.setPath('userData', path.join(workDir, 'browser-profile'));
+app.disableHardwareAcceleration();
+app.on('window-all-closed', () => {});
+app.on('browser-window-created', (_event, window) => {
+  window.show = () => {};
+  window.showInactive = () => {};
+});
+
+// Virtual time: pacing waits advance the clock at once, so the hard limits are exercised for real.
+const clock = {
+  t: Date.parse('2026-11-19T15:00:00Z'),
+  sleeps: [],
+  now() {
+    return this.t;
+  },
+  random: () => 0.5,
+  async sleep(ms, signal) {
+    if (signal?.aborted) throw new Error('Cancelled.');
+    this.sleeps.push(ms);
+    this.t += ms;
+  },
+};
+const E = { jurisdiction: 'california', codeId: 'example-electrical-code-2022', edition: '2022' };
+const F = { jurisdiction: 'colorado', codeId: 'example-fire-code-2024', edition: '2024' };
+const target = (base, section, extra = {}) => ({
+  ...base,
+  section,
+  scope: section.includes('(') ? 'subsection' : 'section',
+  textBasis: 'jurisdiction_adopted',
+  ...extra,
+});
+
+async function exercise() {
+  await app.whenReady();
+  const project = path.resolve(__dirname, '..');
+  const dbFile = path.join(workDir, 'app.db');
+  const store = new Store(dbFile, path.join(project, 'src', 'db', 'migrations'));
+  const notices = [];
+  const ws = new Workspace(store, workDir, path.join(project, 'reference'), () => {}, {
+    clock,
+    notify: (title, body) => notices.push([title, body]),
+    assetsDir: path.join(project, 'assets'),
+  });
+  const until = async (label, check, timeoutMs = 40_000) => {
+    const end = Date.now() + timeoutMs;
+    for (;;) {
+      const value = await check(await ws.state());
+      if (value) return value;
+      if (Date.now() > end) {
+        const state = await ws.state();
+        throw new Error(
+          'Timed out waiting for ' +
+            label +
+            '. Jobs: ' +
+            JSON.stringify(
+              state.jobs.map((j) => [j.target.section, j.status, j.blockedReason, j.detail]),
+            ) +
+            ' Accounts: ' +
+            JSON.stringify(state.accounts.map((x) => [x.label, x.status, x.working, x.pace])) +
+            ' Automation: ' +
+            JSON.stringify(state.automation) +
+            ' Log: ' +
+            JSON.stringify(store.logs(8).map((row) => [row.component, row.event, row.data_json])),
+        );
+      }
+      await new Promise((resolve) => setTimeout(resolve, 150));
+    }
+  };
+  const jobFor = (state, runOrPlan) => state.jobs.find((j) => j.planId === runOrPlan);
+  const finished = (planId, status = 'complete') =>
+    until('job ' + status, (s) => {
+      const job = jobFor(s, planId);
+      return job && job.status === status ? job : undefined;
+    });
+  const tree = (pullId) => JSON.parse(String(store.pullRow(pullId).tree_json));
+  const quick = async (accountId, t, extra = {}) => {
+    const runId = await ws.startRun({
+      mode: 'quick',
+      request: '',
+      accountId,
+      includeDocx: false,
+      forceRefresh: false,
+      target: t,
+      ...extra,
+    });
+    const run = (await ws.state()).runs.find((r) => r.id === runId);
+    assert.equal(run.status, 'complete');
+    assert.equal(run.usage.iterations, 0, 'an exact request never calls Claude');
+    return run.planId;
+  };
+  try {
+    ws.start();
+    await ws.settings({ acceptedTerms: true });
+    assert.equal((await ws.state()).settings.automationMode, 'automated');
+    await ws.account('add', '', 'Account A');
+    await ws.account('add', '', 'Account B');
+    const [A, B] = (await ws.state()).accounts;
+    const sites = {};
+    for (const account of [A, B]) {
+      const site = fixture.createSite();
+      const times = [];
+      sites[account.id] = { ...site, times };
+      session.fromPartition('persist:acct-' + account.id).protocol.handle('https', (request) => {
+        times.push(clock.now());
+        return site.handle(request);
+      });
+    }
+    const a = sites[A.id],
+      b = sites[B.id];
+    const viewerLoads = (site) => site.state.requests.filter((p) => p.startsWith('/viewer/'));
+
+    // A job never starts for an account that has not signed in.
+    const waiting = await quick(A.id, target(E, '695.1'));
+    await new Promise((resolve) => setTimeout(resolve, 600));
+    assert.equal(jobFor(await ws.state(), waiting).status, 'queued');
+    assert.equal(a.state.requests.length, 0);
+    await ws.job('cancel', jobFor(await ws.state(), waiting).id);
+
+    // Sign in by hand, once. The app only watches for the result.
+    await ws.account('open', A.id);
+    await ws.account('done', A.id);
+    assert.equal((await ws.state()).accounts.find((x) => x.id === A.id).status, 'ok');
+
+    // 1. An exact viewer address: one page load, no contents page, a verified pull.
+    const runId = await ws.startRun({
+      mode: 'quick',
+      request: fixture.origin + fixture.chapter6 + '#695.3',
+      accountId: A.id,
+      includeDocx: false,
+      forceRefresh: false,
+    });
+    const first = (await ws.state()).runs.find((r) => r.id === runId);
+    assert.equal(first.usage.iterations, 0);
+    const job1 = await finished(first.planId);
+    assert.deepEqual(viewerLoads(a), [fixture.chapter6]);
+    assert.equal(job1.attempt, 1);
+    const detail = await ws.pull(job1.pullId);
+    assert.equal(detail.headerLine, 'Example Electrical Code 2022 · Chapter 6 · Article 695 Fire Pumps');
+    assert.equal(detail.banner, 'Adopts With Amendments NFPA 70, 2020');
+    assert.equal(detail.sourceUrl, fixture.origin + fixture.chapter6 + '#695.3');
+    for (const check of ['V1', 'V2', 'V3', 'V5', 'V6', 'V8'])
+      assert.equal(detail.checks.find((c) => c.id === check).status, 'pass', check);
+    const t1 = tree(job1.pullId);
+    assert.deepEqual(
+      t1.blocks.filter((x) => x.type === 'heading').map((x) => x.marker),
+      ['695.3', '(A)', '(1)', '(2)', '(B)'],
+      'the whole section, through to the next peer heading',
+    );
+    assert.equal(
+      t1.blocks[0].text,
+      'Placeholder Sources for Sample Pumps',
+      'control labels are not text',
+    );
+    const amended = t1.blocks.find((x) => x.text?.includes('[OSPHD 1, 1R, 2, 3, 4 & 5]'));
+    assert.ok(amended, 'a misspelled agency tag is kept as printed');
+    for (const mark of ['i', 'amend', 'amend_tag'])
+      assert.ok(
+        amended.spans.some((s) => s.marks.includes(mark)),
+        mark,
+      );
+    assert.deepEqual(
+      t1.blocks.filter((x) => x.type === 'note').map((x) => x.kind),
+      ['informational_note', 'exception'],
+    );
+    assert.deepEqual(
+      t1.blocks.filter((x) => x.type === 'list_item').map((x) => [x.marker, x.text, x.level]),
+      [
+        ['(1)', 'First listed sample combination', 1],
+        ['(2)', 'Second listed sample combination', 1],
+        ['a.', 'Nested first sample', 2],
+        ['b.', 'Nested second sample', 2],
+      ],
+    );
+    const extract = t1.blocks.find((x) => x.text?.endsWith('[20:9.2.2]'));
+    assert.ok(extract.spans.some((s) => s.marks.includes('xref_extract')));
+    assert.ok(
+      extract.spans.some((s) => s.marks.includes('b') && extract.text.slice(s.start, s.end) === '20'),
+    );
+    assert.ok(extract.text.includes('listed sources'), 'inline clickable terms stay in the sentence');
+    const printed = JSON.stringify(t1.blocks);
+    for (const label of [
+      'Copy link',
+      'Link to section',
+      'UpCodes Diagrams',
+      'Start Free Trial',
+      'Code Compare',
+    ])
+      assert.ok(!printed.includes(label), label);
+    assert.ok(
+      !t1.blocks.some((x) => x.type === 'gap'),
+      'the boundary was confirmed by the next heading',
+    );
+    assert.deepEqual(t1.meta.heuristicsUsed, ['interactive_text_kept']);
+    assert.equal(detail.needsReview, true);
+
+    // 2. No address given: the chapter was learned from the first pull and is still loaded.
+    const plan2 = await quick(A.id, target(E, '695.4(B)'));
+    const job2 = await finished(plan2);
+    assert.deepEqual(
+      viewerLoads(a),
+      [fixture.chapter6],
+      'a loaded chapter is reused without a page load',
+    );
+    assert.ok(clock.sleeps.includes(1500), 'the short settle between extractions');
+    const t2 = tree(job2.pullId);
+    assert.deepEqual(
+      t2.blocks.filter((x) => x.type === 'heading').map((x) => x.marker),
+      ['(B)', '(1)', '(2)'],
+    );
+    assert.deepEqual(
+      t2.blocks.filter((x) => x.variant === 'titled').map((x) => [x.marker, x.title, x.titleTerminator]),
+      [
+        ['(a)', 'General', '.'],
+        ['(b)', 'Feeder Sources', '.'],
+      ],
+    );
+    const pull2 = await ws.pull(job2.pullId);
+    assert.equal(
+      pull2.needsReview,
+      false,
+      'a clean automated pull needs no review: ' +
+        JSON.stringify(pull2.checks.filter((c) => c.status !== 'pass' && c.status !== 'skipped')),
+    );
+    assert.equal(pull2.status, 'verified');
+    assert.deepEqual(pull2.references, ['700.12']);
+
+    // A deeper request with no heading of its own is narrowed, and says so.
+    const plan3 = await quick(A.id, target(E, '695.4(B)(1)(a)'));
+    const job3 = await finished(plan3);
+    assert.match(job3.note, /no separate heading/i);
+    assert.equal((await ws.pull(job3.pullId)).target.section, '695.4(B)(1)');
+
+    // 3. A code never seen before: read its contents once, then find the chapter by convention.
+    const plan4 = await quick(A.id, target(F, '903.4', { textBasis: 'model_via_unamended_page' }));
+    const job4 = await finished(plan4);
+    assert.deepEqual(viewerLoads(a).slice(1), [fixture.fire, fixture.chapter9]);
+    const t4 = tree(job4.pullId);
+    assert.deepEqual(
+      t4.blocks.filter((x) => x.type === 'heading').map((x) => [x.marker, x.text]),
+      [
+        ['903.4', 'Sample system supervision and alarms.'],
+        ['903.4.1', 'Monitoring.'],
+        ['903.4.2', 'Alarms.'],
+      ],
+      'run-in headings split from their paragraphs; the section ends before SECTION 904',
+    );
+    assert.deepEqual(
+      t4.blocks.filter((x) => x.type === 'list_item').map((x) => x.marker),
+      ['1.', '2.'],
+    );
+    const pull4 = await ws.pull(job4.pullId);
+    assert.equal(pull4.isModelText, true);
+    assert.equal(pull4.banner, 'Adopts Without Amendments');
+    assert.equal(pull4.headerLine, 'Example Fire Code 2024 · Chapter 9');
+    assert.equal(pull4.needsReview, false);
+    // Model text is only ever claimed from a banner read on the page.
+    const amendedPlan = await quick(A.id, target(E, '695.5', { textBasis: 'model_via_unamended_page' }));
+    const refused = await finished(amendedPlan, 'blocked');
+    assert.match(refused.detail, /unamended adoption banner/);
+
+    // 4. A batch: jobs on the loaded chapter go first, and every page load is paced.
+    const before = a.state.requests.length;
+    const batch = await ws.draft({
+      mode: 'quick',
+      request: '',
+      accountId: A.id,
+      includeDocx: false,
+      forceRefresh: false,
+      target: target(E, '700.12'),
+    });
+    const { randomUUID } = require('node:crypto');
+    batch.items.push(
+      { ...batch.items[0], id: randomUUID(), section: '695.5' },
+      { ...batch.items[0], id: randomUUID(), section: '700.16' },
+    );
+    await ws.approve(batch);
+    await until('batch', (s) =>
+      s.jobs.filter((j) => j.planId === batch.id).every((j) => j.status === 'complete'),
+    );
+    assert.deepEqual(
+      a.state.requests.slice(before),
+      [fixture.electrical, fixture.chapter7],
+      '695.5 was read from the chapter already open, then one contents read and one load served both 700 sections',
+    );
+    // The sign-in visit is the user's own. Every load after it was made by the queue.
+    const automated = a.times.filter((_, i) => a.state.requests[i].startsWith('/viewer/'));
+    const gaps = automated.slice(1).map((t, i) => t - automated[i]);
+    assert.equal(gaps.length, 5);
+    assert.ok(
+      Math.min(...gaps) >= 16_000,
+      'page loads are at least 12 s + jitter apart: ' + gaps.join(','),
+    );
+    await assert.rejects(ws.settings({ pacing: { minDelaySec: 1 } }), /minDelaySec|Too small|>=/);
+    await assert.rejects(ws.settings({ pacing: { maxPerHour: 500 } }));
+    assert.equal(ws.pacing.config().minDelaySec, 12);
+
+    // 5. A repeat request is served from the library: no page load.
+    const loads = a.state.requests.length;
+    const again = await quick(A.id, target(E, '695.5'));
+    assert.equal(jobFor(await ws.state(), again).fromCache, true);
+    assert.equal(a.state.requests.length, loads);
+
+    // 6. Sign-in expires on A. A stops; B carries on; nothing moves from A to B.
+    await ws.account('open', B.id);
+    await ws.account('done', B.id);
+    a.state.expired = true;
+    const stuck = await quick(A.id, target(E, '695.1'), { forceRefresh: true });
+    const fine = await quick(B.id, target(E, '700.1'), {
+      sourceUrl: fixture.origin + fixture.chapter6,
+    });
+    const blocked = await finished(stuck, 'blocked');
+    assert.equal(blocked.blockedReason, 'session_expired');
+    await finished(fine);
+    let state = await ws.state();
+    assert.equal(state.accounts.find((x) => x.id === A.id).status, 'expired');
+    assert.equal(jobFor(state, stuck).accountId, A.id);
+    assert.ok(!b.state.requests.includes(fixture.chapter6 + '-never') && viewerLoads(b).length === 1);
+    assert.ok(notices.some(([title]) => /Sign-in needed for Account A/.test(title)));
+    const attempts = jobFor(state, stuck).attempt;
+    await new Promise((resolve) => setTimeout(resolve, 700));
+    assert.equal(
+      jobFor(await ws.state(), stuck).attempt,
+      attempts,
+      'a blocked job is never retried by itself',
+    );
+    // Retry does nothing until the user has signed in again.
+    await ws.job('retry', blocked.id);
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    assert.equal(jobFor(await ws.state(), stuck).status, 'queued');
+    a.state.expired = false;
+    await ws.account('open', A.id);
+    // Choosing Done while the sign-in form is still showing leaves the account waiting.
+    await ws.account('done', A.id);
+    assert.equal((await ws.state()).accounts.find((x) => x.id === A.id).status, 'needs_login');
+    await ws.account('open', A.id);
+    await ws.driver.show(A.id, 'Account A', fixture.origin + '/home'); // the user signs in
+    await ws.account('done', A.id);
+    await finished(stuck);
+
+    // 7. A rate limit stops the whole site until the user resumes.
+    a.state.limited = true;
+    const limited = await quick(A.id, target(E, '700.16'), { forceRefresh: true });
+    assert.equal((await finished(limited, 'blocked')).blockedReason, 'rate_limited');
+    state = await ws.state();
+    assert.equal(state.automation.sitePaused, true);
+    const held = await quick(B.id, target(E, '695.3'), { forceRefresh: true });
+    await new Promise((resolve) => setTimeout(resolve, 700));
+    assert.equal(
+      jobFor(await ws.state(), held).status,
+      'queued',
+      'no account pulls while the site is paused',
+    );
+    a.state.limited = false;
+    await ws.pause(false);
+    await finished(held);
+    await ws.account('resume', A.id);
+    await ws.job('retry', jobFor(await ws.state(), limited).id);
+    await finished(limited);
+
+    // 8. A network fault is retried later, with a delay. Nothing else is.
+    a.state.offline = 1;
+    const flaky = await quick(A.id, target(E, '700.1'), { forceRefresh: true });
+    const delayed = await until('network backoff', (s) => {
+      const job = jobFor(s, flaky);
+      return job && job.status === 'queued' && job.attempt === 1 && /Network problem/.test(job.detail)
+        ? job
+        : undefined;
+    });
+    assert.ok(delayed);
+    clock.t += 31_000;
+    ws.scheduler.wake();
+    assert.equal((await finished(flaky)).attempt, 2);
+
+    // 9. A section that is not on the page is a stop, with the reason and what to do.
+    const missing = await quick(A.id, target(E, '695.99'));
+    const absent = await finished(missing, 'blocked');
+    assert.equal(absent.blockedReason, 'not_found');
+    assert.match(absent.detail, /not printed/);
+    // Only the user can move a stopped job to another of their accounts.
+    await ws.job('reassign', absent.id, B.id);
+    const moved = await finished(missing, 'blocked');
+    assert.equal(moved.accountId, B.id);
+    assert.ok(store.logs().some((row) => row.event === 'manual_reassign'));
+
+    // 10. Purchase and sign-up addresses are never loaded, by the app or by a link on the page.
+    await assert.rejects(ws.driver.open(A.id, fixture.origin + '/pricing'), /outside/);
+    await ws.driver.evaluate(A.id, () => {
+      const link = document.querySelector('a[href="/pricing"]');
+      if (link) link.click();
+      return true;
+    });
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    for (const site of [a, b])
+      assert.ok(!site.state.requests.some((p) => /pricing|signup|checkout/.test(p)));
+
+    // 11. The diagnostics outline describes structure and carries no text.
+    const outline = JSON.stringify(await ws.driver.evaluate(A.id, readOutline));
+    assert.ok(outline.includes('"heading":true'));
+    for (const word of ['placeholder', 'Sample', 'sample']) assert.ok(!outline.includes(word), word);
+
+    // 12. Assisted mode: nothing navigates by itself. The user selects, the same checks apply.
+    await ws.settings({ automationMode: 'assistive' });
+    const loadsBefore = a.state.requests.length;
+    const byHand = await quick(A.id, target(E, '700.12'), {
+      forceRefresh: true,
+      sourceUrl: fixture.origin + fixture.chapter7,
+    });
+    await new Promise((resolve) => setTimeout(resolve, 600));
+    const manual = jobFor(await ws.state(), byHand);
+    assert.equal(manual.status, 'queued');
+    assert.equal(a.state.requests.length, loadsBefore);
+    await ws.job('open', manual.id);
+    await ws.driver.evaluate(A.id, () => {
+      const start = document.getElementById('700.12');
+      const end = document.getElementById('700.16');
+      const range = document.createRange();
+      range.setStartBefore(start);
+      range.setEndBefore(end);
+      const selection = getSelection();
+      selection.removeAllRanges();
+      selection.addRange(range);
+      return true;
+    });
+    await ws.job('capture', manual.id);
+    const captured = jobFor(await ws.state(), byHand);
+    assert.equal(captured.status, 'complete');
+    assert.deepEqual(tree(captured.pullId).meta.heuristicsUsed, ['user_selected_section_boundary']);
+    await ws.account('done', A.id);
+    await ws.settings({ automationMode: 'automated' });
+
+    // 13. A capture interrupted by a crash returns to the queue for the same account.
+    const interrupted = await quick(A.id, target(E, '700.16'), { forceRefresh: true });
+    await finished(interrupted);
+    store.run(
+      "UPDATE queue_jobs SET status='extracting',attempt=1 WHERE id=?",
+      jobFor(await ws.state(), interrupted).id,
+    );
+    await ws.stop();
+    store.db.close();
+    const reopened = new Store(dbFile, path.join(project, 'src', 'db', 'migrations'));
+    const recovered = reopened.jobs().find((j) => j.planId === interrupted);
+    assert.equal(recovered.status, 'queued');
+    assert.equal(recovered.accountId, A.id);
+    assert.equal(
+      reopened.pulls().filter((p) => p.target.section === '700.16').length,
+      1,
+      'nothing half-saved',
+    );
+    reopened.db.close();
+    console.log(
+      'Passed automated pulls: exact address, learned and conventional chapter lookup, contents read, chapter reuse, pacing limits, ' +
+        'run-in and semantic headings, lists, titled paragraphs, amendments, narrowed subsection, model-text banner, library reuse, ' +
+        'expired session without account switching, site-wide rate-limit stop, network retry, not-found stop, manual reassignment, ' +
+        'forbidden addresses, text-free diagnostics, assisted capture and crash recovery.',
+    );
+  } finally {
+    await ws.stop().catch(() => {});
+    try {
+      store.db.close();
+    } catch {}
+    if (path.dirname(path.resolve(workDir)) === path.resolve(os.tmpdir())) {
+      try {
+        fs.rmSync(workDir, { recursive: true, force: true, maxRetries: 1 });
+      } catch (err) {
+        if (!['EPERM', 'EBUSY', 'ENOTEMPTY'].includes(err.code)) throw err;
+      }
+    }
+  }
+}
+exercise().then(
+  () => app.exit(0),
+  (error) => {
+    console.error(error.stack);
+    app.exit(1);
+  },
+);

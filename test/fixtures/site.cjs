@@ -1,0 +1,185 @@
+// A synthetic code site for offline tests. It reproduces page structures (semantic headings with
+// CSS-counter lists, and bold run-in headings in plain blocks) with invented placeholder text.
+// No licensed text appears here.
+const origin = 'https://up.codes';
+const electrical = '/viewer/california/example-electrical-code-2022';
+const fire = '/viewer/colorado/example-fire-code-2024';
+const chapter6 = electrical + '/chapter/6/special-equipment';
+const chapter7 = electrical + '/chapter/7/special-conditions';
+const chapter9 = fire + '/chapter/9/fire-protection';
+
+const page = (title, body, head = '') =>
+  `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>${title}</title>${head}</head><body>${body}</body></html>`;
+const chrome = (search) => `<header><a href="/">UpCodes</a>
+  <form><input placeholder="Search ${search}"></form>
+  <a href="/pricing">Start Free Trial</a><button aria-label="Open user menu">AB</button></header>`;
+const footer = `<footer><a href="/terms">Terms of Service</a> <a href="/privacy">Privacy Policy</a></footer>`;
+
+const home = page(
+  'UpCodes',
+  `<header><button>Log out</button></header><main><h1>Welcome back, fixture</h1>
+   <a href="/codes/california">California</a> <a href="/pricing">Start Free Trial</a></main>`,
+);
+const codesCalifornia = page(
+  'California Codes | UpCodes',
+  `${chrome('codes')}<main><h1>California Codes</h1><ul>
+   <li><a href="${electrical}">Example Electrical Code 2022</a> <span>Adopts With Amendments</span></li>
+   <li><a href="/viewer/california/example-building-code-2022">Example Building Code 2022</a></li>
+   <li><a href="/pricing">Upgrade your plan</a></li></ul></main>${footer}`,
+);
+const codesColorado = page(
+  'Colorado Codes | UpCodes',
+  `${chrome('codes')}<main><h1>Colorado Codes</h1><ul>
+   <li><a href="${fire}">Example Fire Code 2024</a> <span>Adopts Without Amendments</span></li></ul></main>${footer}`,
+);
+const electricalRoot = page(
+  'Example Electrical Code 2022 | UpCodes',
+  `${chrome('Example Electrical Code 2022')}<main><h1>Example Electrical Code 2022</h1><nav><ol>
+   <li><a href="${electrical}/chapter/1/general">Chapter 1 General</a></li>
+   <li><a href="${chapter6}">Chapter 6 Special Equipment</a>
+     <a href="${chapter6}#695.3">695.3 Placeholder Sources</a></li>
+   <li><a href="${chapter7}">Chapter 7 Special Conditions</a></li></ol></nav></main>${footer}`,
+);
+const fireRoot = page(
+  'Example Fire Code 2024 | UpCodes',
+  `${chrome('Example Fire Code 2024')}<main><h1>Example Fire Code 2024</h1>
+   <div class="toc"><a href="${fire}/chapter/1/scope">Chapter 1 Scope</a>
+   <a href="${chapter9}">Chapter 9 Fire Protection and Life Safety Samples</a></div></main>${footer}`,
+);
+
+const listStyles = `<style>
+  .content-root ol.u-list-parenthesized{counter-reset:list-item list}
+  .content-root .u-list-parenthesized>li{list-style:none;position:relative}
+  .content-root .u-list-parenthesized>li:before{counter-increment:list;position:absolute;left:-20px;content:"(" counter(list,decimal) ")"}
+  ol.alpha{list-style:lower-alpha}
+  .amend{font-style:italic}
+  .sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
+  .term{color:#667;cursor:pointer}
+</style>`;
+// Semantic headings, sections that wrap subsections, CSS-counter list markers, italic amendments.
+const chapterSix = page(
+  'Chapter 6 Special Equipment | Example Electrical Code 2022 | UpCodes',
+  `${chrome('Example Electrical Code 2022')}
+  <div class="adoption"><span>Adopts With Amendments</span> <span>NFPA 70, 2020</span></div>
+  <nav class="sidebar"><a href="${chapter6}#695.3">695.3 Placeholder Sources for Sample Pumps</a>
+    <a href="${chapter6}#695.4">695.4 Continuity of Sample Power</a></nav>
+  <main>
+  <h1>Chapter 6 Special Equipment</h1>
+  <h2 class="article">Article 695 Fire Pumps</h2>
+  <table><caption>Adopting Agency</caption><thead><tr><th>Adopting Agency</th><th>BSC</th><th>SFM</th><th>HCD</th><th>OSHPD</th></tr></thead>
+    <tbody><tr><td>Adopt entire article</td><td>X</td><td>X</td><td></td><td>X</td></tr></tbody></table>
+  <h2 id="695.1">695.1 Scope</h2><p>This sample article covers the placeholder installation of sample pumps.</p>
+  <h2 id="695.3">695.3 Placeholder Sources for Sample Pumps <button class="link">Copy link</button><span class="sr">Link to section</span></h2>
+  <p>Sample pumps shall have a dependable placeholder source. <span class="amend">[OSPHD 1, 1R, 2, 3, 4 &amp; 5] Such placeholder source shall consist of a first sample feed and a second sample feed.</span></p>
+  <p>Informational Note: See the sample annex for guidance on judging placeholder reliability.</p>
+  <section id="695.3_(A)"><h3>(A) Individual Sources</h3><div class="content-root">
+    <p>Where dependable, a sample pump shall use one of the following <span class="term" role="button" tabindex="0">listed</span> sources. [<b>20</b>:9.2.2]</p>
+    <h4>(1) Sample Service Connection</h4><p>A sample pump may be fed by a separate sample service. [<b>20</b>:9.2.2(1)]</p>
+    <h4>(2) On-Site Sample Facility</h4><p>A sample pump may be fed by an on-site sample facility described in 695.3(A)(1).</p>
+  </div></section>
+  <section id="695.3_(B)"><h3>(B) Multiple Sources</h3><div class="content-root">
+    <p>If one dependable source is unavailable, the supply shall be one of the following:</p>
+    <ol class="u-list-parenthesized"><li>First listed sample combination</li>
+      <li>Second listed sample combination<ol class="alpha"><li>Nested first sample</li><li>Nested second sample</li></ol></li></ol>
+    <p>Exception: A second source is not required for the placeholder case in 695.4(B)(2).</p>
+  </div></section>
+  <button class="diagram">UpCodes Diagrams (3)</button>
+  <h2 id="695.4">695.4 Continuity of Sample Power</h2>
+  <p>Sample circuits shall be arranged as covered in <a href="${chapter6}#695.4_(A)">695.4(A)</a> or (B).</p>
+  <section><h3>(A) Direct Connection</h3><p>The sample conductors shall connect the source directly to the sample controller.</p></section>
+  <section><h3>(B) Connection Through Sample Means</h3>
+    <h4>(1) Number of Sample Means</h4>
+    <p style="text-indent:14px">(a) <i>General.</i> A single sample means shall be permitted between the source and the controller.</p>
+    <p style="text-indent:14px">(b) <i>Feeder Sources</i>. For sample systems a second means shall be permitted.</p>
+    <h4>(2) Sample Device Selection</h4><p>The sample device shall be chosen to carry the placeholder current. See Section 700.12 for standby samples.</p>
+  </section>
+  <section><h3>(C) Sample Disconnects</h3><p>A sample disconnect shall be lockable in the closed position.</p></section>
+  <h2 id="695.5">695.5 Sample Transformers</h2><p>A sample transformer shall be rated for the placeholder load.</p>
+  <h2 class="article">Article 700 Emergency Samples</h2>
+  <h2 id="700.1">700.1 Scope</h2><p>This sample article covers emergency placeholder systems.</p>
+  </main><aside><h2>Related</h2><p>Code Compare</p></aside>${footer}`,
+  listStyles,
+);
+const chapterSeven = page(
+  'Chapter 7 Special Conditions | Example Electrical Code 2022 | UpCodes',
+  `${chrome('Example Electrical Code 2022')}<div><span>Adopts With Amendments</span></div><main>
+   <h1>Chapter 7 Special Conditions</h1><h2 class="article">Article 700 Emergency Samples</h2>
+   <h2 id="700.12">700.12 Standby Samples</h2><p>Standby samples shall start within the placeholder time.</p>
+   <h2 id="700.16">700.16 Sample Illumination</h2><p>Sample illumination shall be arranged for the placeholder area.</p></main>${footer}`,
+);
+// Plain blocks, bold run-in headings, uppercase group headings, numbered conditions as plain lines.
+const chapterNine = page(
+  'Chapter 9 | Example Fire Code 2024 | UpCodes',
+  `<div class="top"><a href="/">UpCodes</a> <a href="/pricing">Start Free Trial</a></div>
+  <div class="banner">Adopts Without Amendments</div>
+  <div class="chap">Chapter 9 Fire Protection and Life Safety Samples</div>
+  <div class="content">
+  <div class="group"><b>Section 903 Automatic Sample Systems</b></div>
+  <div class="sec"><b>[F] 903.1 General.</b> Automatic sample systems shall comply with this placeholder section.</div>
+  <div class="sec"><b>903.2 Where required.</b> Approved sample systems shall be provided in the placeholder locations.</div>
+  <div class="sec sub"><b>903.2.1 Group A.</b> A sample system shall be provided throughout placeholder assembly areas.</div>
+  <div class="exc"><b>Exception:</b> Sample rooms not exceeding the placeholder area.</div>
+  <div class="sec"><b>903.3 Installation requirements.</b> Sample systems shall be designed as described in 903.3.1 through 903.3.8.</div>
+  <div class="sec"><b>903.4 Sample system supervision and alarms.</b> Valves controlling the sample supply shall be supervised where any of these apply:</div>
+  <div class="item">1. First numbered sample condition.</div>
+  <div class="item">2. Second numbered sample condition.</div>
+  <div class="sec sub"><b>903.4.1 Monitoring.</b> Alarm, supervisory and trouble samples shall be distinctly different.</div>
+  <div class="sec sub"><b>903.4.2 Alarms.</b> An approved audible sample device shall be connected to each placeholder system.</div>
+  <div class="group"><b>Section 904 Alternative Sample Systems</b></div>
+  <div class="sec"><b>904.1 General.</b> Alternative sample systems shall comply with this placeholder section.</div>
+  </div><div class="foot">Terms of Service</div>`,
+  '<style>.group{text-transform:uppercase}.sub{margin-left:18px}.item{margin-left:24px}</style>',
+);
+const signIn = page(
+  'Sign in | UpCodes',
+  `<main><h1>Sign in</h1><form><input type="email"><input type="password"></form></main>`,
+);
+const paywall = page(
+  'Chapter 6 | Example Electrical Code 2022 | UpCodes',
+  `<main><h1>Chapter 6</h1><div role="dialog"><h2>Subscription required</h2><a href="/pricing">Start Free Trial</a></div></main>`,
+);
+const challenge = page('Just a moment...', `<main><h1>Verify you are human</h1></main>`);
+
+/** Route table. `state` lets a test change what the site answers, the way a live site changes. */
+function createSite() {
+  const state = {
+    requests: [],
+    expired: false,
+    limited: false,
+    paywalled: false,
+    challenged: false,
+    offline: 0,
+  };
+  const html = (body, status = 200) =>
+    new Response(body, { status, headers: { 'Content-Type': 'text/html; charset=utf-8' } });
+  const routes = {
+    '/': home,
+    '/home': home,
+    '/codes/california': codesCalifornia,
+    '/codes/colorado': codesColorado,
+    [electrical]: electricalRoot,
+    [fire]: fireRoot,
+    [chapter6]: chapterSix,
+    [chapter7]: chapterSeven,
+    [chapter9]: chapterNine,
+    '/login': signIn,
+  };
+  function handle(request) {
+    const url = new URL(request.url);
+    state.requests.push(url.pathname);
+    if (state.offline > 0) {
+      state.offline--;
+      return Response.error();
+    }
+    if (state.limited) return html('Too many requests', 429);
+    if (url.pathname.startsWith('/viewer/')) {
+      if (state.expired) return html(signIn);
+      if (state.paywalled) return html(paywall);
+      if (state.challenged) return html(challenge);
+    }
+    const body = routes[url.pathname.replace(/\/$/, '') || '/'];
+    return body ? html(body) : html(page('Not found', '<h1>Page not found</h1>'), 404);
+  }
+  return { state, handle };
+}
+module.exports = { origin, electrical, fire, chapter6, chapter7, chapter9, createSite };

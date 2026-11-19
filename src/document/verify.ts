@@ -82,13 +82,21 @@ export function verifySource({
     });
   for (const hint of tree.meta.heuristicsUsed) warnings.push({ code: 'heuristic', message: hint });
   const previous = new Map<number, ReturnType<typeof ordinal>>();
-  let gaps = 0;
+  let gaps = 0,
+    headingSeen = false;
   for (const [i, b] of tree.blocks.entries()) {
     if (b.type === 'heading') {
       for (const d of previous.keys()) if (d > b.depth) previous.delete(d);
       const old = previous.get(b.depth),
         current = ordinal(b.marker);
-      if (current && current.value !== (old && old.kind === current.kind ? old.value + 1 : 1))
+      // A subsection pull begins at its own marker, e.g. (B), not at the first of its series.
+      const opening = !headingSeen && tree.meta.scope.kind === 'subsection';
+      headingSeen = true;
+      if (
+        current &&
+        !opening &&
+        current.value !== (old && old.kind === current.kind ? old.value + 1 : 1)
+      )
         warnings.push({
           code: 'marker_sequence',
           message: 'Check the source heading sequence at ' + b.marker + '.',
