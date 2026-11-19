@@ -1,5 +1,5 @@
 import type { WebContents } from 'electron';
-import type { DomCapture, VisibleLine } from './dom';
+import type { DomCapture, VisibleLine } from './page';
 
 interface PseudoElement {
   pseudoType: string;

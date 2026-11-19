@@ -1,0 +1,246 @@
+import type { Block, Scope, SectionTree } from '../document/tree';
+import type { CrossReference } from '../document/references';
+import type { OutlineEntry } from '../extract/page';
+import type { BlockReason, TextBasis } from '../shared/bridge';
+
+export type AccessMode = 'assistive' | 'automated';
+
+export interface CaptureTarget {
+  jurisdiction: string;
+  codeId: string;
+  edition: string;
+  section: string;
+  scope?: Scope;
+  textBasis?: TextBasis;
+}
+export interface SourceCapture {
+  tree: SectionTree;
+  rawLines: string[];
+  boundaryConfirmed: boolean;
+  /** A visible remark for the job and viewer. Never rendered into a document. */
+  note?: string;
+  /** The canonical unit actually captured when a deeper request had no heading of its own. */
+  narrowedSection?: string;
+  /** Markers and short titles printed on the page, for the local catalog. */
+  outline?: OutlineEntry[];
+  adoptionTable?: Extract<Block, { type: 'table' }>;
+}
+export interface ViewerIdentity {
+  jurisdiction: string;
+  codeId: string;
+  chapter?: string;
+  chapterSlug?: string;
+  anchor: string;
+  sourceUrl: string;
+  /** The chapter page without its fragment. Jobs that share it can reuse one page load. */
+  chapterUrl: string;
+}
+export interface SessionState {
+  state: 'signed_in' | 'signed_out' | 'unknown';
+  reason: string;
+}
+export interface BlockedSignal {
+  reason: BlockReason;
+  detail: string;
+}
+/** A state in which the app must stop: never retried automatically, never moved to another account. */
+export class BlockedError extends Error {
+  constructor(
+    public readonly reason: BlockReason,
+    message: string,
+  ) {
+    super(message);
+    this.name = 'BlockedError';
+  }
+}
+/** Assisted capture found nothing highlighted. The caller may read the section from the open page instead. */
+export class NoSelection extends BlockedError {
+  constructor(message: string) {
+    super('user_action_required', message);
+    this.name = 'NoSelection';
+  }
+}
+/** The requested heading is not printed on the loaded page. The caller may try another address. */
+export class SectionNotFound extends Error {
+  constructor(
+    message: string,
+    public readonly outline: OutlineEntry[] = [],
+  ) {
+    super(message);
+    this.name = 'SectionNotFound';
+  }
+}
+/**
+ * Automated browsing is stopped: the queue is paused, the site asked for a pause, or automation
+ * is off. Nothing was loaded. The work waits; it is not a fault and not a block on the account.
+ */
+export class Halted extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'Halted';
+  }
+}
+/** The user opened this account's window while app code was using its page. The work waits. */
+export class TakenByUser extends Error {
+  constructor() {
+    super('The account window is open. Choose Done in it to let CodePull continue.');
+    this.name = 'TakenByUser';
+  }
+}
+/** A transient transport failure. The queue retries these with a delay. */
+export class NetworkError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'NetworkError';
+  }
+}
+
+export interface JurisdictionInfo {
+  slug: string;
+  name: string;
+}
+export interface CodeInfo {
+  jurisdiction: string;
+  codeId: string;
+  title: string;
+  edition: string;
+}
+export interface TocChapter {
+  /** The chapter designation in the address, e.g. `6`. */
+  n: string;
+  slug: string;
+  title: string;
+}
+export interface ChapterOutline {
+  chapter: TocChapter;
+  sections: OutlineEntry[];
+}
+/** What is already known locally about a code. Resolving an address never loads a page. */
+export interface CatalogView {
+  chapters: TocChapter[];
+  outlines: ChapterOutline[];
+}
+export interface ResolvedUrl {
+  url: string;
+  chapterUrl: string;
+  /** `exact_pattern`: supplied address. `catalog`: the section was seen on this chapter. `guess`: by numbering convention. */
+  confidence: 'exact_pattern' | 'catalog' | 'guess';
+}
+export interface OpenedPage {
+  finalUrl: string;
+  chapterUrl: string;
+  loadedAt: string;
+  /** The chapter was already loaded and no page load was spent. */
+  reused: boolean;
+}
+export interface PageMeta {
+  jurisdiction: string;
+  codeId: string;
+  edition: string;
+  title?: string;
+  chapterLabel?: string;
+  adoptionBannerRaw?: string;
+  adoptionStatus: 'with_amendments' | 'without_amendments' | 'unknown';
+  outline: OutlineEntry[];
+  sourceUrl: string;
+}
+export interface SearchHit {
+  kind: 'code' | 'chapter' | 'section';
+  jurisdiction: string;
+  codeId: string;
+  section?: string;
+  title: string;
+  chapter?: TocChapter;
+}
+export interface Log {
+  (event: string, data?: Record<string, unknown>): void;
+}
+
+/** The slice of the browser a site module may use. Every page load passes through pacing first. */
+export interface SiteDriver {
+  open(
+    accountId: string,
+    url: string,
+    opts?: { timeoutMs?: number; signal?: AbortSignal },
+  ): Promise<{ status: number; url: string }>;
+  currentUrl(accountId: string): string;
+  status(accountId: string): number;
+  /** Milliseconds since the account's page loaded, or Infinity when no page is open. */
+  pageAge(accountId: string): number;
+  isLoading(accountId: string): boolean;
+  /** Run an app-owned function in the page's isolated world with the shared DOM reader. */
+  evaluate<T>(accountId: string, main: Function, args?: unknown[]): Promise<T>;
+  waitFor<T>(
+    accountId: string,
+    main: Function,
+    args: unknown[],
+    until: (value: T) => boolean,
+    opts: { timeoutMs: number; pollMs?: number; signal?: AbortSignal },
+  ): Promise<T | undefined>;
+  /** Resolve list markers that only exist once the page is laid out. */
+  renderedMarkers(accountId: string, capture: import('../extract/page').DomCapture): Promise<void>;
+  /** A short settle between two extractions from the same loaded page. */
+  settle(accountId: string, signal?: AbortSignal): Promise<void>;
+  /** What is showing is not a readable page. The next read of it must load it afresh. */
+  invalidate(accountId: string): void;
+}
+export interface PageCtx {
+  driver: SiteDriver;
+  accountId: string;
+  signal?: AbortSignal;
+  log: Log;
+}
+
+/** Main-process contract for a site module. Every read stays pinned to the supplied account. */
+export interface SiteAdapter {
+  readonly id: string;
+  readonly displayName: string;
+  /** Bump on any change to observable extraction behaviour. Stored with every pull. */
+  readonly version: string;
+  /** Release switch. A disabled adapter is never offered or driven. */
+  readonly enabled: boolean;
+  readonly supportedModes: readonly AccessMode[];
+  readonly allowedHosts: readonly string[];
+  /** Extra hosts allowed only while the user is signing in by hand. */
+  readonly loginAllowedHosts: readonly string[];
+  /** Purchase, trial and sign-up addresses. Never loaded, in any mode. */
+  readonly forbiddenUrlPatterns: readonly RegExp[];
+  readonly loginUrl: string;
+  readonly homeUrl: string;
+
+  permittedNavigation(url: string, interactive?: boolean): boolean;
+  /** The pages app code may load by itself: codes, chapters and code lists. Nothing else. */
+  permittedAutomated(url: string): boolean;
+  /** Why the site sent an automated load to an address that was refused. */
+  refusedDestination(url: string): BlockReason;
+  parseViewerURL(url: string): ViewerIdentity | null;
+  listJurisdictions(): JurisdictionInfo[];
+  /** Pure. Ordered candidates; the first is preferred. */
+  resolveUrl(target: CaptureTarget, known: CatalogView): ResolvedUrl[];
+
+  /** One page load: the site's list of codes for a jurisdiction. */
+  listCodes(ctx: PageCtx, jurisdiction: string): Promise<CodeInfo[]>;
+  /** One page load: the chapters of a code. */
+  readToc(ctx: PageCtx, code: { jurisdiction: string; codeId: string }): Promise<TocChapter[]>;
+  /** Read-only. Never submits a form. */
+  checkSession(ctx: PageCtx): Promise<SessionState>;
+  detectBlocked(ctx: PageCtx): Promise<BlockedSignal | null>;
+  /** True when this chapter is loaded in the account's view and fresh enough to read as it is. */
+  isLoaded(ctx: PageCtx, url: ResolvedUrl): boolean;
+  /** Navigate and wait for the page to render. Throws BlockedError on a stop state. */
+  openSection(
+    ctx: PageCtx,
+    url: ResolvedUrl,
+    opts?: { reuseLoadedChapter?: boolean },
+  ): Promise<OpenedPage>;
+  extractPageMeta(ctx: PageCtx, opened: OpenedPage, edition: string): Promise<PageMeta>;
+  /** DOM to verified-ready tree. Throws SectionNotFound when the heading is not on the page. */
+  extractSection(ctx: PageCtx, opened: OpenedPage, target: CaptureTarget): Promise<SourceCapture>;
+  /** Assisted mode: read what the user highlighted in the visible account window. */
+  captureSelection(
+    ctx: PageCtx,
+    target: CaptureTarget,
+    confirmedBanner?: string,
+  ): Promise<SourceCapture>;
+  findCrossReferences(tree: SectionTree): CrossReference[];
+}

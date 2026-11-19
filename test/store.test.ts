@@ -8,9 +8,12 @@ import { Store, exactKey, now, type StoredResult } from '../src/db/store';
 import { type SectionTree } from '../src/document/tree';
 import type { Plan, Target } from '../src/shared/bridge';
 import { completedPullDetail, localDateStamp, reviewLabel } from '../src/shared/pull-status';
-import { draft as draftSchema, plan as planSchema } from '../src/shared/validation';
-import Anthropic from '@anthropic-ai/sdk';
-import { outputCapacity } from '../src/agent/model-capacity';
+import {
+  draft as draftSchema,
+  mergeSettings,
+  plan as planSchema,
+  settingsPatch,
+} from '../src/shared/validation';
 
 const target: Target = {
   jurisdiction: 'california',
@@ -38,60 +41,81 @@ function workspace(t: TestContext) {
     },
   };
 }
-test('opening a legacy workspace removes retired models and preserves supported choices and other preferences', (t) => {
+test('the model list is whatever the key offers, and a role falls back to the shipped preference', (t) => {
   const setup = workspace(t);
-  const old = 'claude-sonnet-4-6';
-  const opus = 'claude-opus-5-5';
-  const sonnet = 'claude-sonnet-5-5';
-  setup.db.set(
-    'models',
-    [old, opus, sonnet, opus].map((id) => ({ id, name: id })),
+  const offered = ['model-b', 'model-a', 'model-c'].map((id) => ({
+    id,
+    name: id,
+    maxOutputTokens: 64000,
+  }));
+  const prefer = (role: 'agent' | 'planner') => (role === 'agent' ? 'model-a' : 'model-c');
+  setup.db.setModels(offered, prefer);
+  assert.deepEqual(
+    setup.db.models().map((m) => m.id),
+    ['model-b', 'model-a', 'model-c'],
   );
-  setup.db.set('preferences', {
-    model: old,
-    plannerModel: opus,
-    maxItems: 17,
-    maxOutputTokens: 2048,
-    stalenessDays: 12,
-  });
-  const store = setup.reopen();
-  assert.deepEqual(store.get('models', []), [
-    { id: sonnet, name: 'Claude Sonnet 5.5' },
-    { id: opus, name: 'Claude Opus 5.5' },
-  ]);
-  assert.equal(store.settings().model, sonnet);
-  assert.equal(store.settings().plannerModel, opus);
-  assert.equal(store.settings().stalenessDays, 12);
-  assert.equal('maxItems' in store.settings(), false);
-  assert.equal('maxOutputTokens' in store.settings(), false);
-  store.set('models', [{ id: old }]);
-  const empty = setup.reopen();
-  assert.deepEqual(empty.get('models', []), []);
-  assert.equal(empty.settings().model, '');
-  assert.equal(empty.settings().plannerModel, '');
+  assert.equal(setup.db.settings().model, 'model-a');
+  assert.equal(setup.db.settings().plannerModel, 'model-c');
+  // A saved choice the key still offers is kept; one it no longer offers is replaced.
+  setup.db.setModels(offered.slice(0, 2), prefer);
+  assert.equal(setup.db.settings().model, 'model-a');
+  assert.equal(setup.db.settings().plannerModel, 'model-b');
+  const db = setup.reopen();
+  assert.equal(db.models().length, 2);
+  db.setModels([]);
+  assert.equal(db.settings().model, '');
 });
-test('legacy model catalogs acquire the provider output maximum once and preserve it on reopen', async (t) => {
-  const setup = workspace(t);
-  setup.db.setModels([{ id: 'claude-opus-5-5' }, { id: 'claude-sonnet-5-5' }]);
-  const [sonnet, opus] = setup.db.models();
-  let provided: number | null = null;
-  let requests = 0;
-  const client = new Anthropic({
-    apiKey: 'fixture-key',
-    fetch: async (input) => {
-      requests++;
-      assert.equal(new URL(String(input)).pathname, '/v1/models/' + opus!.id);
-      return Response.json({ id: opus!.id, max_tokens: provided });
-    },
+test('rule_R15_pacing_enforced_below_agent: saved settings are clamped to the hard limits', (t) => {
+  const { db } = workspace(t);
+  assert.equal(db.settings().automationMode, 'assistive', 'nothing is opened automatically by default');
+  assert.equal(db.settings().automationAcknowledged, false);
+  assert.equal(db.settings().textSharing, 'outline');
+  assert.deepEqual(db.settings().pacing, {
+    minDelaySec: 12,
+    jitterSec: 8,
+    maxPerHour: 40,
+    maxPerDay: 250,
+    intraChapterDelayMs: 1500,
+    activeWorkers: 2,
   });
-  await assert.rejects(outputCapacity(client, setup.db, opus!), /did not report an output maximum/);
-  assert.equal(setup.db.models()[1]?.maxOutputTokens, undefined);
-  provided = 131072;
-  assert.equal(await outputCapacity(client, setup.db, opus!), provided);
-  assert.equal(setup.db.settings().model, sonnet!.id);
-  const reopened = setup.reopen();
-  assert.equal(await outputCapacity(client, reopened, reopened.models()[1]!), provided);
-  assert.equal(requests, 2);
+  // A hand-edited database cannot push pacing or budgets past their limits.
+  db.set('preferences', {
+    pacing: {
+      minDelaySec: 0,
+      maxPerHour: 9999,
+      maxPerDay: 99999,
+      intraChapterDelayMs: 1,
+      activeWorkers: 50,
+    },
+    budgets: { maxPlanItems: 500, requestIterations: 1000 },
+    automationMode: 'turbo',
+    stalenessDays: 30,
+  });
+  const s = db.settings();
+  assert.deepEqual(
+    [
+      s.pacing.minDelaySec,
+      s.pacing.maxPerHour,
+      s.pacing.maxPerDay,
+      s.pacing.intraChapterDelayMs,
+      s.pacing.activeWorkers,
+    ],
+    [6, 120, 600, 500, 4],
+  );
+  assert.equal(s.budgets.maxPlanItems, 60);
+  assert.equal(s.budgets.requestIterations, 40);
+  assert.equal(s.automationMode, 'assistive');
+  assert.equal(s.stalenessDays, 30);
+  // Automated access stored without the acknowledgment is not automated access.
+  db.set('preferences', { automationMode: 'automated' });
+  assert.equal(db.settings().automationMode, 'assistive');
+  db.set('preferences', { automationMode: 'automated', automationAcknowledged: true });
+  assert.equal(db.settings().automationMode, 'automated');
+  assert.throws(() => settingsPatch.parse({ pacing: { minDelaySec: 5 } }));
+  assert.throws(() => settingsPatch.parse({ pacing: { maxPerHour: 121 } }));
+  assert.throws(() => settingsPatch.parse({ budgets: { maxPlanItems: 61 } }));
+  assert.deepEqual(mergeSettings(s, { pacing: { minDelaySec: 20 } }).pacing.minDelaySec, 20);
+  assert.equal(mergeSettings(s, { pacing: { minDelaySec: 20 } }).pacing.maxPerHour, 120);
 });
 function draft(
   db: Store,
@@ -162,7 +186,7 @@ function jobFor(db: Store, p: Plan) {
   return db.jobs().find((j) => j.planId === p.id)!;
 }
 
-test('large requests and structured proposals survive review and approval with legacy settings', (t) => {
+test('large requests and structured proposals survive review and approval', (t) => {
   const { db } = workspace(t);
   db.set('preferences', { maxItems: 1, maxOutputTokens: 2048 });
   const account = db.addAccount('QA');
@@ -254,8 +278,9 @@ test('inconclusive checks expose their reason without presenting stale sign-in o
   const fs = workspace(t);
   const id = fs.db.addAccount('Session fixture');
   assert.equal(fs.db.account(id).status, 'needs_login');
+  // A check that proves nothing does not turn an account that needs a sign-in into a usable one.
   fs.db.session(id, 'unknown', 'Open the account window.');
-  assert.equal(fs.db.account(id).status, 'unconfirmed');
+  assert.equal(fs.db.account(id).status, 'needs_login');
   fs.db.session(id, 'signed_in', 'Signed in.');
   assert.equal(fs.db.account(id).status, 'ok');
   fs.db.session(id, 'unknown', 'Open the user menu and check again.');
@@ -267,9 +292,15 @@ test('inconclusive checks expose their reason without presenting stale sign-in o
   db.session(id, 'unknown', 'Access denied.');
   assert.equal(db.account(id).status, 'blocked');
   assert.equal(db.account(id).sessionCheckReason, 'Access denied.');
+  // Reading a page never clears a stop, whatever the page shows. Only Resume does.
+  db.session(id, 'signed_in', 'Signed in.');
+  assert.equal(db.account(id).status, 'blocked');
+  db.session(id, 'signed_out', 'Sign in to continue.');
+  assert.equal(db.account(id).status, 'blocked');
+  assert.equal(db.account(id).sessionCheckReason, undefined);
+  db.setAccountStatus(id, 'ok');
   db.session(id, 'signed_out', 'Sign in to continue.');
   assert.equal(db.account(id).status, 'needs_login');
-  assert.equal(db.account(id).sessionCheckReason, undefined);
 });
 
 test('rule_R10_no_account_rotation and rule_R11_blocked_not_retried across restart', (t) => {

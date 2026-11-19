@@ -1,0 +1,396 @@
+import { blockedByStatus } from '../../browser/policy';
+import { findCrossReferences } from '../../document/references';
+import { buildCapture } from '../../extract/build-tree';
+import {
+  harvestLinks,
+  readIdentity,
+  readLocated,
+  readSelection,
+  renderProbe,
+  type DomCapture,
+  type LocateSpec,
+  type PageError,
+} from '../../extract/page';
+import {
+  BlockedError,
+  NetworkError,
+  NoSelection,
+  SectionNotFound,
+  type BlockedSignal,
+  type CaptureTarget,
+  type CodeInfo,
+  type OpenedPage,
+  type PageCtx,
+  type PageMeta,
+  type ResolvedUrl,
+  type SiteAdapter,
+  type TocChapter,
+} from '../adapter';
+import { inspectSession } from './session';
+import {
+  ADAPTER_VERSION,
+  HOME,
+  allowedHosts,
+  anchorFor,
+  codeRootUrl,
+  codesIndexUrl,
+  forbidden,
+  isViewer,
+  loginAllowedHosts,
+  parseViewerURL,
+  permittedAutomated,
+  permittedNavigation,
+  refusedDestination,
+  resolveUrl,
+  splitSection,
+} from './urls';
+
+const NAME = 'UpCodes';
+const states =
+  'Alabama,Alaska,Arizona,Arkansas,California,Colorado,Connecticut,Delaware,Florida,Georgia,Hawaii,Idaho,Illinois,Indiana,Iowa,Kansas,Kentucky,Louisiana,Maine,Maryland,Massachusetts,Michigan,Minnesota,Mississippi,Missouri,Montana,Nebraska,Nevada,New Hampshire,New Jersey,New Mexico,New York,North Carolina,North Dakota,Ohio,Oklahoma,Oregon,Pennsylvania,Rhode Island,South Carolina,South Dakota,Tennessee,Texas,Utah,Vermont,Virginia,Washington,West Virginia,Wisconsin,Wyoming'.split(
+    ',',
+  );
+const adoptionLabel = (text: string) =>
+  /^Adopts (?:With|Without) Amendments(?:$|[\s:,—–-])/i.test(text) && text.length <= 250;
+const edition = (slug: string, label: string) =>
+  (slug.match(/(?:19|20)\d{2}/g) ?? label.match(/(?:19|20)\d{2}/g) ?? []).at(-1) ?? '';
+const titled = (slug: string) =>
+  slug
+    .split('-')
+    .map((w) =>
+      w.length <= 3 && !/\d/.test(w) ? w.toUpperCase() : w.charAt(0).toUpperCase() + w.slice(1),
+    )
+    .join(' ');
+type Probe = ReturnType<typeof renderProbe>;
+type Link = { path: string; label: string };
+
+function locateSpec(target: CaptureTarget): LocateSpec {
+  const kind = target.scope?.kind ?? 'section';
+  const { base, path } = splitSection(target.section);
+  const anchor = anchorFor(target);
+  return {
+    section: base,
+    path,
+    scope: kind === 'custom' ? 'section' : kind,
+    anchors: [...new Set([base, anchor, 'section-' + base].filter(Boolean))],
+  };
+}
+function pageFailure(error: PageError): never {
+  if (error.error === 'section_not_found') throw new SectionNotFound(error.message, error.outline);
+  throw new BlockedError(
+    error.error === 'no_selection' || error.error === 'invalid'
+      ? 'user_action_required'
+      : 'layout_changed',
+    error.message,
+  );
+}
+async function settled(ctx: PageCtx, timeoutMs = 30_000) {
+  return ctx.driver.waitFor<Probe>(
+    ctx.accountId,
+    renderProbe,
+    [1200],
+    (p) => p.stable && (p.headings > 0 || p.quietFor > 6000),
+    { timeoutMs, pollMs: 300, signal: ctx.signal },
+  );
+}
+async function links(ctx: PageCtx, pattern: RegExp): Promise<Link[]> {
+  const found = await ctx.driver.waitFor<Link[]>(
+    ctx.accountId,
+    harvestLinks,
+    [4000],
+    (all) => all.some((l) => pattern.test(l.path.split('#')[0]!)),
+    { timeoutMs: 20_000, pollMs: 400, signal: ctx.signal },
+  );
+  return found ?? [];
+}
+
+/** What the page itself shows: a sign-in form, a human check, an access notice, a slow-down notice. */
+async function readStop(ctx: PageCtx): Promise<BlockedSignal | null> {
+  let health: ReturnType<typeof inspectSession>;
+  try {
+    health = await ctx.driver.evaluate<ReturnType<typeof inspectSession>>(ctx.accountId, inspectSession);
+  } catch {
+    return null;
+  }
+  if ('blocked' in health && health.blocked) return { reason: health.blocked, detail: health.reason };
+  if (health.state === 'signed_out') return { reason: 'session_expired', detail: health.reason };
+  return null;
+}
+async function detectBlocked(ctx: PageCtx): Promise<BlockedSignal | null> {
+  const status = ctx.driver.status(ctx.accountId);
+  const byStatus = blockedByStatus(status, NAME);
+  // A human check is often served with an error status. Read the page before believing the status,
+  // because a check stops every account and a denied page stops one.
+  const shown = byStatus || status >= 400 ? await readStop(ctx) : null;
+  if (shown?.reason === 'challenge') return shown;
+  if (byStatus) return { reason: byStatus.reason, detail: byStatus.message };
+  return shown ?? (await readStop(ctx));
+}
+async function stopIfBlocked(ctx: PageCtx) {
+  const blocked = await detectBlocked(ctx);
+  if (blocked) throw new BlockedError(blocked.reason, blocked.detail);
+}
+/** Judge a page that has just loaded by what it shows and by its status. Throws on every stop. */
+async function judgeLoad(ctx: PageCtx, status: number) {
+  if (status >= 400) {
+    const shown = await readStop(ctx);
+    if (shown?.reason === 'challenge') throw new BlockedError('challenge', shown.detail);
+  }
+  const stop = blockedByStatus(status, NAME);
+  if (stop) throw stop;
+  // A server fault is the site's trouble, not the account's. It is retried later, a few times.
+  if (status >= 500)
+    throw new NetworkError(NAME + ' answered with a server error (' + status + '). Trying again later.');
+}
+/** Load an index or contents page. Throws on every stop state. */
+async function openPlain(ctx: PageCtx, url: string) {
+  const result = await ctx.driver.open(ctx.accountId, url, { signal: ctx.signal });
+  await judgeLoad(ctx, result.status);
+  return result;
+}
+
+export const upcodes: SiteAdapter = Object.freeze({
+  id: 'upcodes',
+  displayName: NAME,
+  version: ADAPTER_VERSION,
+  enabled: true,
+  supportedModes: Object.freeze(['automated', 'assistive'] as const),
+  allowedHosts,
+  loginAllowedHosts,
+  forbiddenUrlPatterns: Object.freeze([forbidden]),
+  // The sign-in address has not been confirmed. The user starts from the home page.
+  loginUrl: HOME,
+  homeUrl: HOME,
+  permittedNavigation,
+  permittedAutomated,
+  refusedDestination,
+  parseViewerURL,
+  isViewer,
+  adoptionLabel,
+  findCrossReferences,
+  resolveUrl,
+  listJurisdictions: () => [
+    ...states.map((name) => ({ slug: name.toLowerCase().replace(/ /g, '-'), name })),
+    { slug: 'nfpa', name: 'NFPA model codes' },
+  ],
+
+  async listCodes(ctx: PageCtx, jurisdiction: string): Promise<CodeInfo[]> {
+    await openPlain(ctx, codesIndexUrl(jurisdiction));
+    const root = /^\/viewer\/[\w-]+\/[\w-]+\/?$/;
+    const all = await links(ctx, root);
+    await stopIfBlocked(ctx);
+    const codes = new Map<string, CodeInfo>();
+    for (const link of all) {
+      const match = /^\/viewer\/([\w-]+)\/([\w-]+)(?:\/|$)/.exec(link.path.split('#')[0]!);
+      if (!match) continue;
+      const key = match[1] + '/' + match[2];
+      const exact = root.test(link.path.split('#')[0]!);
+      const known = codes.get(key);
+      if (known && !(exact && link.label)) continue;
+      codes.set(key, {
+        jurisdiction: match[1]!.toLowerCase(),
+        codeId: match[2]!.toLowerCase(),
+        title: (exact && link.label) || known?.title || titled(match[2]!),
+        edition: edition(match[2]!, link.label),
+      });
+    }
+    return [...codes.values()];
+  },
+
+  async readToc(ctx: PageCtx, code: { jurisdiction: string; codeId: string }): Promise<TocChapter[]> {
+    // codeRootUrl refuses anything that is not a short name, so the pattern below holds no
+    // character with a meaning of its own.
+    await openPlain(ctx, codeRootUrl(code.jurisdiction, code.codeId));
+    const pattern = new RegExp(
+      '^/viewer/' + code.jurisdiction + '/' + code.codeId + '/chapter/([\\w.-]+)/([\\w%-]+)/?$',
+      'i',
+    );
+    const all = await links(ctx, pattern);
+    await stopIfBlocked(ctx);
+    const chapters = new Map<string, TocChapter>();
+    for (const link of all) {
+      const match = pattern.exec(link.path.split('#')[0]!);
+      if (!match) continue;
+      const key = match[1] + '/' + match[2];
+      const known = chapters.get(key);
+      // Prefer the label of the chapter link itself over a section link inside the chapter.
+      if (!known || (!link.path.includes('#') && link.label.length > known.title.length))
+        chapters.set(key, {
+          n: match[1]!,
+          slug: match[2]!,
+          title: known?.title || link.label || titled(match[2]!),
+        });
+    }
+    return [...chapters.values()];
+  },
+
+  async checkSession(ctx: PageCtx) {
+    const blocked = blockedByStatus(ctx.driver.status(ctx.accountId), NAME);
+    if (blocked)
+      return {
+        state: blocked.reason === 'session_expired' ? ('signed_out' as const) : ('unknown' as const),
+        reason: blocked.message,
+      };
+    try {
+      const { state, reason } = await ctx.driver.evaluate<ReturnType<typeof inspectSession>>(
+        ctx.accountId,
+        inspectSession,
+      );
+      return { state, reason };
+    } catch {
+      return { state: 'unknown' as const, reason: 'The account page is still loading.' };
+    }
+  },
+  detectBlocked,
+
+  isLoaded(ctx: PageCtx, resolved: ResolvedUrl): boolean {
+    const { driver, accountId } = ctx;
+    const status = driver.status(accountId);
+    return (
+      parseViewerURL(driver.currentUrl(accountId))?.chapterUrl === resolved.chapterUrl &&
+      status >= 200 &&
+      status < 400 &&
+      !driver.isLoading(accountId) &&
+      driver.pageAge(accountId) < 10 * 60_000
+    );
+  },
+
+  async openSection(ctx: PageCtx, resolved, opts = {}): Promise<OpenedPage> {
+    const { driver, accountId } = ctx;
+    const reused = !!opts.reuseLoadedChapter && upcodes.isLoaded(ctx, resolved);
+    if (reused) await driver.settle(accountId, ctx.signal);
+    try {
+      if (!reused) {
+        const result = await driver.open(accountId, resolved.url, { signal: ctx.signal });
+        await judgeLoad(ctx, result.status);
+      }
+      const probe = await settled(ctx);
+      await stopIfBlocked(ctx);
+      const finalUrl = driver.currentUrl(accountId);
+      const identity = parseViewerURL(finalUrl);
+      const wanted = parseViewerURL(resolved.chapterUrl);
+      // Sent somewhere that is not a code page at all: the home page, an account page, a notice.
+      // That is not "this section does not exist", so no search is started for it.
+      if (!identity || !wanted)
+        throw new BlockedError(
+          'layout_changed',
+          NAME +
+            ' showed a different kind of page instead of the code. Open the account window to see what it says.',
+        );
+      if (identity.jurisdiction !== wanted.jurisdiction || identity.codeId !== wanted.codeId)
+        throw new BlockedError(
+          'not_found',
+          NAME + ' opened a different code than the one requested. Check the code and jurisdiction.',
+        );
+      if (!probe || !probe.headings)
+        throw new BlockedError(
+          'layout_changed',
+          'The page finished loading without any numbered section headings. It may need sign-in, or its layout has changed.',
+        );
+      return { finalUrl, chapterUrl: identity.chapterUrl, loadedAt: new Date().toISOString(), reused };
+    } catch (error) {
+      // What is showing is a stop page or an unreadable one, even if it sits at the chapter's
+      // address. The next pull must load the chapter afresh, not read this again.
+      if (error instanceof BlockedError) driver.invalidate(accountId);
+      throw error;
+    }
+  },
+
+  async extractPageMeta(ctx: PageCtx, opened: OpenedPage, wantedEdition: string): Promise<PageMeta> {
+    const identity = parseViewerURL(opened.finalUrl);
+    if (!identity) throw new BlockedError('layout_changed', 'The open page is not a code viewer page.');
+    const page = await ctx.driver.evaluate<ReturnType<typeof readIdentity>>(
+      ctx.accountId,
+      readIdentity,
+      [wantedEdition],
+    );
+    const banner = page.adoption;
+    return {
+      jurisdiction: identity.jurisdiction,
+      codeId: identity.codeId,
+      edition: edition(identity.codeId, page.title ?? ''),
+      title: page.title,
+      chapterLabel: page.chapter,
+      adoptionBannerRaw: banner,
+      adoptionStatus: !banner
+        ? 'unknown'
+        : /^Adopts Without Amendments/i.test(banner)
+          ? 'without_amendments'
+          : 'with_amendments',
+      outline: page.outline,
+      sourceUrl: identity.chapterUrl,
+    };
+  },
+
+  async extractSection(ctx: PageCtx, opened: OpenedPage, target: CaptureTarget) {
+    const { driver, accountId } = ctx;
+    const url = driver.currentUrl(accountId);
+    const identity = parseViewerURL(url);
+    const data = await driver.evaluate<DomCapture | PageError>(accountId, readLocated, [
+      locateSpec(target),
+      target.edition,
+    ]);
+    if ('error' in data) pageFailure(data);
+    await driver.renderedMarkers(accountId, data);
+    if (driver.currentUrl(accountId) !== url || driver.isLoading(accountId))
+      throw new BlockedError('layout_changed', 'The page changed during capture. The pull was stopped.');
+    if (Buffer.byteLength(JSON.stringify(data)) > 5_000_000)
+      throw new BlockedError('layout_changed', 'The section exceeds the capture size limit.');
+    // Provenance names the section itself, whichever fragment the reused chapter page was opened with.
+    const anchor = anchorFor(target);
+    const source = identity && {
+      ...identity,
+      anchor,
+      sourceUrl: identity.chapterUrl + (anchor ? '#' + encodeURI(anchor) : ''),
+    };
+    ctx.log('extract.section', {
+      lines: data.lines.length,
+      signals: data.signals,
+      reused: opened.reused,
+    });
+    return buildCapture(source, target, data, ADAPTER_VERSION);
+  },
+
+  async captureSelection(ctx: PageCtx, target: CaptureTarget, confirmedBanner?: string) {
+    const { driver, accountId } = ctx;
+    const url = driver.currentUrl(accountId);
+    const stop = blockedByStatus(driver.status(accountId), NAME);
+    if (stop) throw stop;
+    await stopIfBlocked(ctx);
+    if (!parseViewerURL(url))
+      throw new BlockedError(
+        'user_action_required',
+        'Open the codebook viewer and select the requested section.',
+      );
+    if (driver.isLoading(accountId))
+      throw new BlockedError(
+        'user_action_required',
+        'Wait for the selected viewer page to finish loading.',
+      );
+    let data: DomCapture | PageError;
+    try {
+      data = await driver.evaluate<DomCapture | PageError>(accountId, readSelection, [
+        target.edition,
+        confirmedBanner,
+      ]);
+    } catch (error) {
+      throw new BlockedError(
+        'user_action_required',
+        error instanceof Error ? error.message : 'The viewer could not read the selection.',
+      );
+    }
+    if ('error' in data) {
+      if (data.error === 'no_selection') throw new NoSelection(data.message);
+      throw new BlockedError('user_action_required', data.message);
+    }
+    await driver.renderedMarkers(accountId, data);
+    if (driver.currentUrl(accountId) !== url || driver.isLoading(accountId))
+      throw new BlockedError(
+        'layout_changed',
+        'The page changed during capture. Select the section again.',
+      );
+    if (Buffer.byteLength(JSON.stringify(data)) > 5_000_000)
+      throw new BlockedError('layout_changed', 'The selected section exceeds the capture size limit.');
+    return buildCapture(parseViewerURL(url), target, data, ADAPTER_VERSION);
+  },
+} satisfies SiteAdapter & { isViewer(url: string): boolean; adoptionLabel(text: string): boolean });

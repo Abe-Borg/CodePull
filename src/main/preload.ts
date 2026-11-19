@@ -5,11 +5,14 @@ const bridge: Bridge = {
   state: () => invoke('state'),
   draft: (data, runId) => invoke('draft', data, runId),
   stopDraft: (runId) => invoke('stopDraft', runId),
+  startRun: (input) => invoke('startRun', input),
+  answerRun: (runId, answer) => invoke('answerRun', runId, answer),
+  stopRun: (runId) => invoke('stopRun', runId),
   knownReferences: (items) => invoke('knownReferences', items),
   savePlan: (p) => invoke('savePlan', p),
   approve: (p) => invoke('approve', p),
   account: (action, id, label) => invoke('account', action, id, label),
-  job: (action, id) => invoke('job', action, id),
+  job: (action, id, accountId) => invoke('job', action, id, accountId),
   pause: (p) => invoke('pause', p),
   derivePartial: (id, retained, reason) => invoke('derivePartial', id, retained, reason),
   importSample: () => invoke('importSample'),
@@ -23,6 +26,9 @@ const bridge: Bridge = {
   settings: (patch) => invoke('settings', patch),
   key: (action, key) => invoke('key', action, key),
   search: (query) => invoke('search', query),
+  catalog: (action: string, ...rest: unknown[]) => invoke('catalog', action, ...rest),
+  diagnostics: (action, accountId) => invoke('diagnostics', action, accountId),
+  wipeAll: (confirm) => invoke('wipeAll', confirm),
   subscribe: (listener) => {
     const handler = () => listener();
     ipcRenderer.on('codepull:changed', handler);

@@ -1,37 +1,368 @@
-import { app, dialog, safeStorage, shell } from 'electron';
+import { app, dialog, Notification, safeStorage, session, shell } from 'electron';
 import fs from 'node:fs/promises';
 import { existsSync, readFileSync, renameSync, writeFileSync, rmSync } from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
+import JSZip from 'jszip';
 import { z } from 'zod';
+import {
+  createRuntime,
+  listModels,
+  loadAgentAssets,
+  pickModel,
+  publicApiError,
+  sanitizeError,
+  type AgentAssets,
+  type AgentRuntime,
+} from '../agent';
+import type { RunRecord } from '../agent/services';
+import { ElectronViewDriver, pacedDriver, type SitePolicy } from '../browser/driver';
+import { Pacing, systemClock, type Clock } from '../browser/pacing';
+import { partitionFor } from '../browser/policy';
 import { expandReferences, knownReferences } from '../db/xrefs';
-import { Store, now } from '../db/store';
-import { draft as draftSchema, id, item, plan as planSchema, settingsPatch } from '../shared/validation';
-import type { Bridge, Plan, PlanItem, State, Model, Target } from '../shared/bridge';
-import { draftPlan, listModels, publicApiError, sanitizeError } from '../agent/planner';
-import { BlockedError } from '../browser/policy';
-import { getSiteAdapter } from '../browser/registry';
+import { Store, exactKey, now } from '../db/store';
 import { derivePartialSection } from '../document/partial';
-import { loadReference, sampleFile, validateTree, VerificationError, type Scope } from '../document';
+import { loadReference, sampleFile, validateTree, VerificationError } from '../document';
+import { readOutline } from '../extract/page';
+import { captureTarget, PullService } from '../pull/pull-service';
+import { Scheduler } from '../queue/scheduler';
+import type {
+  AgentRun,
+  Bridge,
+  CatalogCode,
+  CatalogJurisdiction,
+  Job,
+  Model,
+  Plan,
+  PlanItem,
+  State,
+  Target,
+} from '../shared/bridge';
+import {
+  draft as draftSchema,
+  id,
+  item,
+  mergeSettings,
+  plan as planSchema,
+  runRequest,
+  settingsPatch,
+} from '../shared/validation';
+import {
+  BlockedError,
+  Halted,
+  NoSelection,
+  SectionNotFound,
+  type PageCtx,
+  type SiteAdapter,
+} from '../sites/adapter';
+import { Catalog } from '../sites/catalog';
+import { getSiteAdapter } from '../sites/registry';
+import { createAgentServices } from './agent-services';
 import { Library } from './library';
+import { createLog, scrubText, type AppLog } from './log';
+import { parseExact } from './resolver';
 import { zipBundle } from './zip-bundle';
 
+const SITE = 'upcodes';
 const requiredLabel = z.string().trim().min(1).max(100);
+export interface WorkspaceOptions {
+  /** Time source for pacing. Tests pass a virtual clock. */
+  clock?: Clock;
+  notify?: (title: string, body: string) => void;
+  assetsDir?: string;
+  /** Tests pass a recorded Anthropic client. */
+  clientFactory?: (key: string) => unknown;
+  /** How often an open account window is checked for a completed sign-in. */
+  signInPollMs?: number;
+}
+
 export class Workspace implements Omit<Bridge, 'subscribe'> {
   readonly libraryService: Library;
+  readonly driver: ElectronViewDriver;
+  readonly pacing: Pacing;
+  readonly siteCatalog: Catalog;
+  readonly pulls: PullService;
+  readonly scheduler: Scheduler;
+  readonly log: AppLog;
+  private adapter: SiteAdapter;
+  private assets: AgentAssets;
+  private runtime: AgentRuntime;
+  private agent: ReturnType<typeof createAgentServices>;
   private memoryKey: string | undefined;
   private keyFile: string;
   private sampleTask: Promise<string> | null = null;
-  private activeAccounts = new Set<string>();
-  private activeDrafts = new Map<string, { controller: AbortController; work: Promise<Plan> }>();
+  private manual = new Set<string>();
+  /** Accounts whose window the user opened. The queue leaves them alone until Done. */
+  private browsing = new Set<string>();
+  private watching = new Set<string>();
+  /** Accounts whose watch window the user hid. It stays hidden until the option is set again. */
+  private unwatched = new Set<string>();
+  private timer?: NodeJS.Timeout;
+  private lastHealthCheck = 0;
   constructor(
     readonly store: Store,
     private dataDir: string,
     private referenceDir: string,
     private changed: () => void,
+    private options: WorkspaceOptions = {},
   ) {
     this.keyFile = path.join(dataDir, 'anthropic-key.bin');
+    this.log = createLog(store);
+    this.adapter = getSiteAdapter(SITE);
     this.libraryService = new Library(store, path.join(dataDir, 'artifacts'), app.getVersion());
+    // Beside the compiled code in every layout: a checkout, a packaged app and a test run.
+    this.assets = loadAgentAssets(options.assetsDir ?? path.resolve(__dirname, '../../assets'));
+    this.driver = new ElectronViewDriver(() => this.adapter as SiteAdapter & SitePolicy);
+    const clock = options.clock ?? systemClock;
+    this.pacing = new Pacing(store, () => store.settings().pacing, clock, changed);
+    this.siteCatalog = new Catalog(store);
+    const label = (accountId: string) =>
+      store.accounts().find((a) => a.id === accountId)?.label ?? 'Account';
+    this.pulls = new PullService({
+      library: this.libraryService,
+      catalog: this.siteCatalog,
+      driver: pacedDriver(this.driver, this.pacing, label, () => this.halted()),
+      pacing: this.pacing,
+      adapter: getSiteAdapter,
+      log: (component, event, data, refs) => this.log(component, event, data, refs),
+      userBrowsing: (accountId) => this.browsing.has(accountId),
+      now: () => clock.now(),
+    });
+    this.scheduler = new Scheduler({
+      store,
+      library: this.libraryService,
+      pulls: this.pulls,
+      pacing: this.pacing,
+      catalog: this.siteCatalog,
+      adapter: getSiteAdapter,
+      settings: () => store.settings(),
+      loadedPage: (accountId) => this.driver.currentUrl(accountId),
+      userBrowsing: (accountId) => this.browsing.has(accountId) || this.manual.has(accountId),
+      notify: (title, body) => this.notify(title, body),
+      changed,
+      log: (component, event, data, refs) => this.log(component, event, data, refs),
+      sanitize: sanitizeError,
+      now: () => clock.now(),
+      started: (accountId) => {
+        // Only on request: the user asked to watch pulls as they happen.
+        if (!store.settings().showBrowser || this.unwatched.has(accountId)) return;
+        if (this.driver.isWindowVisible(accountId)) return;
+        // Show the window without loading anything: the pull's own paced page load fills it.
+        void this.driver
+          .show(accountId, label(accountId), undefined, false, false)
+          .then(() =>
+            this.driver.announce(
+              accountId,
+              'CodePull is pulling with this account. You can watch. Choose Done to hide this window.',
+            ),
+          )
+          .catch(() => {});
+      },
+      findPage: (job, signal) => this.findPage(job, signal),
+    });
+    this.agent = createAgentServices({
+      store,
+      library: this.libraryService,
+      catalog: this.siteCatalog,
+      pulls: this.pulls,
+      adapter: this.adapter,
+      settings: () => store.settings(),
+      blockAccount: (accountId, error) => this.applyBlock(accountId, error),
+      wake: () => this.scheduler.wake(),
+      changed,
+      requestText: (runId) => store.runs.get(runId)?.request ?? '',
+      halted: () => this.halted(),
+      userBrowsing: (accountId) => this.browsing.has(accountId),
+    });
+    this.runtime = createRuntime({
+      services: this.agent.services,
+      runs: store.runs,
+      settings: () => store.settings(),
+      apiKey: () => this.apiKey(),
+      siteNotes: () => this.assets.siteNotes,
+      pricing: () => this.assets.pricing,
+      secrets: () => [],
+      changed,
+      clientFactory: options.clientFactory as never,
+      assets: this.assets,
+      models: () => store.models(),
+    });
+    this.driver.on({
+      done: (accountId) => {
+        if (this.scheduler.isWorking(accountId) && !this.browsing.has(accountId))
+          this.unwatched.add(accountId);
+        void this.accountDone(accountId).catch(() => {});
+      },
+      changed,
+      controlled: (accountId) => !this.browsing.has(accountId),
+    });
+  }
+  /** Begin background work: recover interrupted state and start the queue. */
+  start() {
+    void this.libraryService.sweepOrphans().catch(() => {});
+    this.runtime.recover();
+    this.scheduler.wake();
+    this.timer = setInterval(() => this.housekeeping(), 60_000);
+    this.timer.unref?.();
+  }
+  async stop() {
+    clearInterval(this.timer);
+    this.driver.quitting = true;
+    // The queue first: a job that is waiting on a search for its page goes back to the queue.
+    await this.scheduler.stop();
+    await this.runtime.stopAll();
+    await this.agent.dispose();
+    await this.closeAccountWindows();
+  }
+  /** Close every account window. None of them is the user's any more. */
+  async closeAccountWindows() {
+    this.browsing.clear();
+    this.watching.clear();
+    await this.driver.closeAll();
+  }
+  private housekeeping() {
+    this.driver.sweep();
+    this.scheduler.wake();
+    // While an account has queued work and a page open, re-read its session about every half hour.
+    if (Date.now() - this.lastHealthCheck < 30 * 60_000) return;
+    this.lastHealthCheck = Date.now();
+    for (const accountId of this.store.runnableAccounts()) {
+      if (
+        !this.driver.has(accountId) ||
+        this.scheduler.isWorking(accountId) ||
+        this.browsing.has(accountId)
+      )
+        continue;
+      void this.adapter
+        .checkSession(this.ctx(accountId))
+        .then((s) => {
+          if (s.state !== 'signed_out') return;
+          this.store.session(accountId, s.state, s.reason);
+          this.store.setAccountStatus(accountId, 'expired');
+          this.notify('Sign-in needed', 'Sign in again to continue pulling with this account.');
+          this.changed();
+        })
+        .catch(() => {});
+    }
+  }
+  /**
+   * A bounded Claude run for a section the catalog could not place: search the code's contents,
+   * confirm the page, pull and save. Returns the saved pull when it is the unit that was asked for.
+   */
+  private async findPage(job: Job, signal: AbortSignal): Promise<string | undefined> {
+    const settings = this.store.settings();
+    if (!settings.acceptedTerms || !(await this.apiKey())) return;
+    if (!this.store.models().some((m) => m.id === settings.model)) return;
+    const t = job.target;
+    const { runId, done } = this.runtime.start({
+      kind: 'fallback_nav',
+      userText:
+        `Find and pull one section. The software could not place § ${t.section} of the code ` +
+        `"${t.codeId}" (edition ${t.edition}, jurisdiction "${t.jurisdiction}") from its own catalog. ` +
+        `Search that code's contents with site_search, confirm the chapter with open_page, then call ` +
+        `get_section naming section ${t.section} and save_pull. Text basis: ${t.textBasis}. ` +
+        `If the section is not on the site, say so and stop.`,
+      options: { accountId: job.accountId, includeDocx: false, forceRefresh: true },
+      model: settings.model,
+    });
+    this.log('queue', 'fallback_nav.started', {}, { jobId: job.id, runId });
+    const halt = () => this.runtime.stop(runId);
+    signal.addEventListener('abort', halt, { once: true });
+    if (signal.aborted) halt();
+    try {
+      const run = await done;
+      // Nobody is watching this run, so a question about its limits is answered with "stop".
+      // Reaching a limit is an answer of its own: the search ran and did not find the page.
+      if (run.status === 'awaiting_user') this.runtime.stop(runId);
+      // Stopped from outside before it finished: the app is closing, or the search was halted.
+      else if (run.status === 'cancelled') throw new Halted('The search for the page was cut short.');
+      for (const pullId of run.result.pullIds) {
+        const row = this.store.one("SELECT * FROM pulls WHERE id=? AND status='active'", pullId);
+        if (
+          row &&
+          exactKey(this.store.summary(row).target) === exactKey(t) &&
+          (t.textBasis !== 'model_via_unamended_page' || row.is_model_text)
+        )
+          return pullId;
+      }
+    } finally {
+      signal.removeEventListener('abort', halt);
+      this.agent.forgetRun(runId);
+    }
+    return;
+  }
+  /**
+   * While the user has an account window open, read the session every two seconds and say when
+   * sign-in is confirmed. Only the code site's own pages are read: a third-party sign-in page is
+   * left alone.
+   */
+  private watchSignIn(accountId: string) {
+    if (this.watching.has(accountId)) return;
+    this.watching.add(accountId);
+    let confirmed = 0;
+    const timer = setInterval(() => {
+      if (!this.browsing.has(accountId) || !this.driver.has(accountId)) {
+        this.watching.delete(accountId);
+        return clearInterval(timer);
+      }
+      let host = '';
+      try {
+        host = new URL(this.driver.currentUrl(accountId)).hostname;
+      } catch {
+        // No page yet.
+      }
+      if (!this.adapter.allowedHosts.includes(host) || this.driver.isLoading(accountId)) {
+        confirmed = 0;
+        return;
+      }
+      void this.adapter
+        .checkSession(this.ctx(accountId))
+        .then((s) => {
+          confirmed = s.state === 'signed_in' ? confirmed + 1 : 0;
+          if (confirmed !== 2 || !this.browsing.has(accountId)) return;
+          this.store.session(accountId, s.state, s.reason);
+          this.driver.announce(accountId, 'Signed in. Choose Done to return to CodePull.');
+          this.log('site', 'session.confirmed', {}, { accountId });
+          this.changed();
+        })
+        .catch(() => {});
+    }, this.options.signInPollMs ?? 2000);
+    timer.unref?.();
+  }
+  private notify(title: string, body: string) {
+    this.log('app', 'notice', { title });
+    if (this.options.notify) return this.options.notify(title, body);
+    try {
+      if (Notification.isSupported()) new Notification({ title, body: body.slice(0, 240) }).show();
+    } catch {
+      // The in-app banner carries the same message.
+    }
+  }
+  private ctx(accountId: string, signal?: AbortSignal): PageCtx {
+    return {
+      driver: pacedDriver(this.driver, this.pacing, () => 'Account'),
+      accountId,
+      signal,
+      log: (event, data) => this.log('site', event, data, { accountId }),
+    };
+  }
+  /** Record a stop state on the account. Shared by the queue's rules and Claude's tools. */
+  private applyBlock(accountId: string, error: BlockedError) {
+    const account = this.store.accounts().find((a) => a.id === accountId);
+    if (!account) return;
+    if (['session_expired', 'paywall', 'challenge', 'rate_limited'].includes(error.reason)) {
+      this.store.setAccountStatus(accountId, error.reason === 'session_expired' ? 'expired' : 'blocked');
+      this.notify(
+        error.reason === 'session_expired'
+          ? 'Sign-in needed for ' + account.label
+          : account.label + ' was stopped',
+        error.message,
+      );
+    }
+    if (error.reason === 'challenge' || error.reason === 'rate_limited')
+      this.scheduler.setSitePaused(true);
+    this.log('site', 'blocked', { reason: error.reason }, { accountId }, 'warn');
+    this.changed();
   }
   private async encryption() {
     return (
@@ -45,24 +376,59 @@ export class Workspace implements Omit<Bridge, 'subscribe'> {
       return (await safeStorage.decryptStringAsync(readFileSync(this.keyFile))).result;
     return undefined;
   }
+  private runView(r: RunRecord): AgentRun {
+    return {
+      id: r.id,
+      kind: r.kind,
+      status: r.status,
+      request: r.request,
+      log: r.log.slice(-60),
+      question: r.question,
+      summary: r.summary,
+      planId: r.result.planId,
+      pullIds: r.result.pullIds,
+      jobIds: r.result.jobIds,
+      usage: r.usage,
+      model: r.model,
+      createdAt: r.createdAt,
+      updatedAt: r.updatedAt,
+    };
+  }
   async state(): Promise<State> {
     const usage = this.store.one(
-      'SELECT SUM(input_tokens+cache_read_tokens+cache_write_tokens) i,SUM(output_tokens) o FROM agent_runs WHERE created_at>=?',
+      'SELECT SUM(input_tokens+cache_read_tokens+cache_write_tokens) i,SUM(output_tokens) o,SUM(est_cost_usd) c FROM agent_runs WHERE created_at>=?',
       now().slice(0, 7) + '-01',
     );
+    const settings = this.store.settings();
     return {
-      accounts: this.store.accounts(),
+      accounts: this.store.accounts().map((a) => ({
+        ...a,
+        windowOpen: this.driver.isWindowVisible(a.id),
+        working: this.scheduler.isWorking(a.id),
+        pace: this.pacing.snapshot(a.id),
+      })),
       jobs: this.store.jobs(),
       plans: this.store.plans(),
       pulls: this.store.pulls(),
-      settings: this.store.settings(),
+      settings,
       paused: this.store.get('paused', false),
       models: this.store.models(),
       hasKey: !!(this.memoryKey || existsSync(this.keyFile)),
       keyStorage: (await this.encryption()) ? 'OS-encrypted storage' : 'Memory for this session',
-      usage: { input: Number(usage?.i ?? 0), output: Number(usage?.o ?? 0) },
+      usage: {
+        input: Number(usage?.i ?? 0),
+        output: Number(usage?.o ?? 0),
+        estCostUsd: Number(usage?.c ?? 0),
+      },
       version: app.getVersion(),
       sampleAvailable: true,
+      runs: this.store.runs.list(12).map((r) => this.runView(r)),
+      automation: {
+        mode: settings.automationMode,
+        sitePaused: this.scheduler.sitePaused,
+        activeWorkers: this.scheduler.activeWorkers(),
+        adapterVersion: this.adapter.version,
+      },
     };
   }
   async key(action: 'set' | 'remove' | 'models', value?: string) {
@@ -79,7 +445,7 @@ export class Workspace implements Omit<Bridge, 'subscribe'> {
     if (!key) throw Error('Enter an Anthropic API key first.');
     let models: Model[];
     try {
-      models = await listModels(key);
+      models = await listModels(key, this.options.clientFactory as never);
     } catch (e) {
       throw publicApiError(e);
     }
@@ -88,7 +454,7 @@ export class Workspace implements Omit<Bridge, 'subscribe'> {
         this.store.setModels([]);
         this.changed();
       }
-      throw Error('CodePull requires a key with access to Claude Sonnet 5.5 or Claude Opus 5.5.');
+      throw Error('This key cannot see any Claude model. Check the key and its workspace.');
     }
     if (action === 'set') {
       if (await this.encryption()) {
@@ -102,42 +468,265 @@ export class Workspace implements Omit<Bridge, 'subscribe'> {
         this.memoryKey = undefined;
       } else this.memoryKey = key;
     }
-    this.store.setModels(models);
+    this.store.setModels(models, (role, available) =>
+      pickModel(role, available, this.assets.modelDefaults),
+    );
     this.changed();
   }
   async settings(patch: Parameters<Bridge['settings']>[0]) {
     const values = settingsPatch.parse(patch);
     const models = this.store.models();
     for (const model of [values.model, values.plannerModel])
-      if (model && !models.some((m) => m.id === model))
-        throw Error('Select an available Claude Sonnet 5.5 or Opus 5.5 model.');
-    this.store.set('preferences', { ...this.store.settings(), ...values });
+      if (model && !models.some((m) => m.id === model)) throw Error('Select a model your key can use.');
+    // The site asks automated tools to stay away. Automated access is the user's informed choice.
+    if (
+      values.automationMode === 'automated' &&
+      !(values.automationAcknowledged ?? this.store.settings().automationAcknowledged)
+    )
+      throw Error(
+        'Automated access needs your acknowledgment first. Read the note under Automated in Settings and tick it.',
+      );
+    this.store.set('preferences', mergeSettings(this.store.settings(), values));
+    this.log('app', 'settings.saved', { keys: Object.keys(values) });
+    // Turning automation off is a stop, not a wind-down: the pull in flight returns to the queue.
+    if (
+      values.automationMode === 'assistive' ||
+      values.acceptedTerms === false ||
+      values.automationAcknowledged === false
+    )
+      this.haltWorkers();
+    if (values.showBrowser !== undefined) this.unwatched.clear();
+    this.scheduler.wake();
     this.changed();
   }
-  async draft(input: Parameters<Bridge['draft']>[0], runId: string = randomUUID()) {
-    const req = draftSchema.parse(input);
-    id.parse(runId);
-    if (this.activeDrafts.has(runId)) throw Error('This draft is already running.');
-    const controller = new AbortController();
-    const work = this.apiKey().then((key) =>
-      draftPlan(this.store, req, key, undefined, controller.signal),
-    );
-    this.activeDrafts.set(runId, { controller, work });
-    try {
-      return await work;
-    } finally {
-      this.activeDrafts.delete(runId);
-      this.changed();
-    }
+  /** Stop every pull in flight. Each returns to the queue for the same account. */
+  private haltWorkers() {
+    for (const a of this.store.accounts()) this.scheduler.interrupt(a.id);
   }
-  async stopDraft(runId: string) {
-    this.activeDrafts.get(id.parse(runId))?.controller.abort();
+  /**
+   * Why app code may not load a page right now, if it may not. One answer for the queue, Claude's
+   * tools and catalog reads, checked again under every automated page load.
+   */
+  private halted(): string | undefined {
+    const s = this.store.settings();
+    if (!s.acceptedTerms) return 'Review and accept the source-access notice in Settings first.';
+    if (s.automationMode !== 'automated')
+      return 'Assisted mode is on: CodePull does not open pages by itself.';
+    if (this.scheduler.sitePaused)
+      return 'Pulling is paused for every account: the site asked for a human check or asked CodePull to slow down. The user must resume it.';
+    if (this.store.get('paused', false)) return 'Pulling is paused. The user must resume the queue.';
+    return undefined;
+  }
+  /** The user is taking an account's window: nothing else may use its page until they are done. */
+  private yieldTo(accountId: string) {
+    this.browsing.add(accountId);
+    this.scheduler.interrupt(accountId);
+    this.pulls.interrupt(accountId);
+  }
+  private requireSiteNotice() {
+    if (!this.store.settings().acceptedTerms)
+      throw Error(
+        'Review the source-access notice in Settings before opening or pulling from a live source.',
+      );
+  }
+  private resolver() {
+    return { catalog: this.siteCatalog, store: this.store, adapter: this.adapter };
+  }
+  /** A draft for one exact target. No model and no page load. */
+  private explicitPlan(
+    target: Target,
+    request: string,
+    accountId: string,
+    includeDocx: boolean,
+    forceRefresh: boolean,
+    sourceUrl?: string,
+    previous?: Plan,
+  ): Plan {
+    return {
+      id: previous?.id ?? randomUUID(),
+      title: 'Section ' + target.section + ' · ' + target.edition,
+      request,
+      createdAt: previous?.createdAt ?? now(),
+      status: 'draft',
+      mode: 'quick',
+      maxXrefDepth: previous?.maxXrefDepth ?? 0,
+      maxXrefTotal: previous?.maxXrefTotal,
+      reviewedReferenceKeys: previous?.reviewedReferenceKeys,
+      accountId,
+      includeDocx,
+      facts: [],
+      questions: [],
+      items: [
+        {
+          ...target,
+          id: randomUUID(),
+          reason: 'Requested section',
+          included: true,
+          forceRefresh,
+          sourceUrl,
+          origin: 'user',
+        },
+      ],
+    };
+  }
+  async draft(input: Parameters<Bridge['draft']>[0]) {
+    const req = draftSchema.parse(input);
+    const previous = req.previousPlanId ? this.store.plan(req.previousPlanId) : undefined;
+    if (previous && previous.status !== 'draft') throw Error('Only a draft can be revised.');
+    const exact = req.target
+      ? { target: req.target, sourceUrl: req.sourceUrl }
+      : parseExact(req.request, this.resolver());
+    if (!exact)
+      throw Error(
+        'This request needs Claude to work out the code and section. Choose Start, or enter the exact section.',
+      );
+    const plan = this.explicitPlan(
+      exact.target,
+      req.request,
+      req.accountId,
+      req.includeDocx,
+      req.forceRefresh,
+      req.sourceUrl ?? exact.sourceUrl,
+      previous,
+    );
+    this.store.tx(() => this.store.writeDraft(plan, !previous));
+    this.changed();
+    return plan;
+  }
+  async stopDraft() {}
+  async startRun(input: Parameters<Bridge['startRun']>[0]): Promise<string> {
+    const req = runRequest.parse(input);
+    if (!req.request && !req.target) throw Error('Enter a request or project description.');
+    const options = {
+      accountId: req.accountId || undefined,
+      includeDocx: req.includeDocx,
+      forceRefresh: req.forceRefresh,
+      sourceUrl: req.sourceUrl,
+      previousPlanId: req.previousPlanId,
+    };
+    const exact =
+      req.target && req.mode === 'quick'
+        ? { target: req.target, sourceUrl: req.sourceUrl }
+        : req.mode === 'quick'
+          ? parseExact(req.request, this.resolver())
+          : undefined;
+    if (exact) {
+      // The fast path: an exact request is queued by code alone.
+      if (!req.accountId) throw Error('Choose a source account.');
+      const plan = this.explicitPlan(
+        exact.target,
+        req.request,
+        req.accountId,
+        req.includeDocx,
+        req.forceRefresh,
+        req.sourceUrl ?? exact.sourceUrl,
+      );
+      this.store.tx(() => this.store.writeDraft(plan, true));
+      this.store.approve(plan);
+      const jobs = this.store.jobs().filter((j) => j.planId === plan.id);
+      const cached = jobs.filter((j) => j.fromCache);
+      const at = now();
+      const t = exact.target;
+      const run: RunRecord = {
+        id: randomUUID(),
+        kind: 'request',
+        status: 'complete',
+        request: req.request || t.codeId + ' ' + t.edition + ' § ' + t.section,
+        model: '',
+        messages: [],
+        log: [
+          {
+            at,
+            text:
+              'Resolved without Claude: ' + t.codeId + ' § ' + t.section + ' (' + t.jurisdiction + ').',
+          },
+          {
+            at,
+            text: cached.length
+              ? 'Already in the library. No page was loaded.'
+              : this.store.settings().automationMode === 'automated'
+                ? 'Queued. The pull runs at a human pace.'
+                : 'Queued for capture by hand in the pull queue.',
+          },
+        ],
+        summary: cached.length
+          ? '§ ' + t.section + ' is already in your library.'
+          : '§ ' + t.section + ' is in the pull queue.',
+        result: {
+          planId: plan.id,
+          pullIds: jobs.flatMap((j) => (j.pullId ? [j.pullId] : [])),
+          jobIds: jobs.filter((j) => !j.fromCache).map((j) => j.id),
+        },
+        options,
+        usage: { iterations: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0, estCostUsd: 0 },
+        promptHash: '',
+        createdAt: at,
+        updatedAt: at,
+      };
+      this.store.runs.create(run);
+      this.scheduler.wake();
+      this.changed();
+      return run.id;
+    }
+    const settings = this.store.settings();
+    if (!settings.acceptedTerms)
+      throw Error('Review and accept the data-use notice in Settings to use Claude.');
+    if (!(await this.apiKey()))
+      throw Error('Add your Anthropic API key in Settings, or enter an exact section.');
+    const model = req.mode === 'project' ? settings.plannerModel || settings.model : settings.model;
+    if (!this.store.models().some((m) => m.id === model))
+      throw Error('Refresh models in Settings and select a model your key can use.');
+    const previous = req.previousPlanId ? this.store.plan(req.previousPlanId) : undefined;
+    if (previous && previous.status !== 'draft') throw Error('Only a draft can be revised.');
+    const { runId, done } = this.runtime.start({
+      kind: req.mode === 'project' ? 'project_plan' : 'request',
+      userText: req.request,
+      context: previous
+        ? {
+            corrected_facts: previous.facts,
+            answered_questions: previous.questions,
+            previous_plan_id: previous.id,
+          }
+        : undefined,
+      options,
+      model,
+    });
+    if (previous) this.agent.seedPlan(runId, previous.id);
+    this.follow(runId, done);
+    this.changed();
+    return runId;
+  }
+  /**
+   * Follow a run to its next stop. A run that pauses for an answer keeps the facts and plan it has
+   * gathered; they are dropped only when it ends.
+   */
+  private follow(runId: string, done: Promise<RunRecord>) {
+    void done
+      .then(
+        (run) => run.status,
+        () => undefined,
+      )
+      .then((status) => {
+        if (status !== 'awaiting_user') this.agent.forgetRun(runId);
+        this.scheduler.wake();
+        this.changed();
+      });
+  }
+  async answerRun(runId: string, answer: string) {
+    const text = z.string().trim().min(1).max(2000).parse(answer);
+    const { done } = this.runtime.answer(id.parse(runId), text);
+    this.follow(runId, done);
+    this.changed();
+  }
+  async stopRun(runId: string) {
+    this.runtime.stop(id.parse(runId));
+    // A run stopped while it waited for an answer has no loop left to end it.
+    if (this.store.runs.get(runId)?.status !== 'running') this.agent.forgetRun(runId);
+    this.changed();
   }
   stopAllDrafts() {
-    if (!this.activeDrafts.size) return;
-    const drafts = [...this.activeDrafts.values()];
-    for (const { controller } of drafts) controller.abort();
-    return Promise.allSettled(drafts.map(({ work }) => work));
+    if (!this.runtime.active().length) return;
+    return this.runtime.stopAll();
   }
   async savePlan(plan: Plan) {
     const p = planSchema.parse(plan);
@@ -150,20 +739,39 @@ export class Workspace implements Omit<Bridge, 'subscribe'> {
   }
   async approve(plan: Plan) {
     this.store.approve(planSchema.parse(plan));
+    this.log('queue', 'plan.approved', { items: plan.items.filter((i) => i.included).length });
+    this.scheduler.wake();
     this.changed();
   }
   async pause(paused: boolean) {
     this.store.set('paused', z.boolean().parse(paused));
+    // Resuming is the user's acknowledgement of a challenge or rate limit.
+    if (!paused) this.scheduler.setSitePaused(false);
+    else this.haltWorkers();
+    this.scheduler.wake();
     this.changed();
   }
-  private requireSiteNotice() {
-    if (!this.store.settings().acceptedTerms)
-      throw Error(
-        'Review the source-access notice in Settings before opening or capturing a live source.',
-      );
+  /** The user finished with an account window: confirm the session and let the queue continue. */
+  private async accountDone(accountId: string) {
+    this.browsing.delete(accountId);
+    const account = this.store.accounts().find((a) => a.id === accountId);
+    if (!account) return;
+    if (this.driver.has(accountId)) {
+      const s = await this.adapter.checkSession(this.ctx(accountId));
+      this.store.session(accountId, s.state, s.reason);
+      // An unconfirmed session may proceed: the first page that asks for sign-in stops the account.
+      // An account stopped on a paywall, a human check or a slow-down stays stopped: closing its
+      // window is not the user saying it is dealt with. Only Resume clears that.
+      if (s.state !== 'signed_out' && account.status !== 'blocked')
+        this.store.setAccountStatus(accountId, 'ok');
+    }
+    this.scheduler.wake();
+    this.changed();
   }
   async account(action: Parameters<Bridge['account']>[0], accountId: string, label?: string) {
-    z.enum(['add', 'rename', 'default', 'check', 'remove', 'open']).parse(action);
+    z.enum(['add', 'rename', 'default', 'check', 'remove', 'open', 'done', 'clear', 'resume']).parse(
+      action,
+    );
     if (action === 'add') {
       this.store.addAccount(requiredLabel.parse(label));
       this.changed();
@@ -184,96 +792,186 @@ export class Workspace implements Omit<Bridge, 'subscribe'> {
         break;
       case 'open':
         this.requireSiteNotice();
-        await getSiteAdapter('upcodes').open(a.id, a.label);
+        this.yieldTo(a.id);
+        try {
+          await this.driver.show(
+            a.id,
+            a.label,
+            this.driver.has(a.id) ? undefined : this.adapter.loginUrl,
+          );
+        } catch (e) {
+          // A window that is showing is the user's until Done, even if its page did not load.
+          if (this.driver.isWindowVisible(a.id)) this.watchSignIn(a.id);
+          else this.browsing.delete(a.id);
+          throw e;
+        }
+        this.watchSignIn(a.id);
+        break;
+      case 'done':
+        this.driver.hide(a.id);
+        await this.accountDone(a.id);
         break;
       case 'check': {
-        const s = await getSiteAdapter('upcodes').checkSession(a.id);
+        if (!this.driver.has(a.id)) {
+          this.store.session(a.id, 'unknown', 'Open the account browser to check the current session.');
+          break;
+        }
+        const s = await this.adapter.checkSession(this.ctx(a.id));
         this.store.session(a.id, s.state, s.reason);
         break;
       }
+      case 'resume': {
+        if (this.driver.has(a.id)) {
+          const s = await this.adapter.checkSession(this.ctx(a.id));
+          this.store.session(a.id, s.state, s.reason);
+          if (s.state === 'signed_out') throw Error('Sign in to ' + a.label + ' first.');
+        }
+        this.store.setAccountStatus(a.id, 'ok');
+        this.log('queue', 'account.resumed', {}, { accountId: a.id });
+        this.scheduler.wake();
+        break;
+      }
+      case 'clear':
+        if (this.scheduler.isWorking(a.id)) throw Error('Wait for the current pull to finish first.');
+        this.browsing.delete(a.id);
+        await this.driver.closeAccount(a.id, true);
+        this.store.setAccountStatus(a.id, 'needs_login');
+        this.store.session(a.id, 'unknown', 'Browser data cleared. Sign in again.');
+        break;
       case 'remove':
         this.store.removeAccount(a.id);
-        await getSiteAdapter('upcodes').closeAccount(a.id, true);
+        this.browsing.delete(a.id);
+        this.pacing.forget(a.id);
+        await this.driver.closeAccount(a.id, true);
         break;
     }
     this.changed();
   }
-  async job(action: Parameters<Bridge['job']>[0], jobId: string) {
-    z.enum(['open', 'capture', 'retry', 'cancel']).parse(action);
-    const j = this.store.job(id.parse(jobId)),
-      a = this.store.account(j.accountId);
+  /** The best page to show for a job: the address on the request, else the chapter the catalog knows. */
+  private pageFor(j: { planId: string; itemId: string; target: Target }): string | undefined {
+    const stored = this.store.plan(j.planId).items.find((i) => i.id === j.itemId)?.sourceUrl;
+    if (stored) return stored;
+    return this.adapter.resolveUrl(
+      captureTarget(j.target),
+      this.siteCatalog.view(SITE, j.target.jurisdiction, j.target.codeId),
+    )[0]?.url;
+  }
+  async job(action: Parameters<Bridge['job']>[0], jobId: string, accountId?: string) {
+    z.enum(['open', 'capture', 'retry', 'cancel', 'reassign']).parse(action);
+    const j = this.store.job(id.parse(jobId));
     if (action === 'cancel') {
-      if (!['queued', 'blocked', 'failed', 'extracting', 'checking'].includes(j.status))
+      if (!['queued', 'blocked', 'failed', 'searching', 'extracting', 'checking'].includes(j.status))
         throw Error('This job is already finished.');
       this.store.tx(() => this.store.finish(j.id, 'cancelled', 'Cancelled by user.'));
+      this.scheduler.cancel(j.id);
       this.changed();
       return;
     }
-    if (this.store.get('paused', false)) throw Error('Resume the queue before continuing.');
+    if (action === 'reassign') {
+      // The only way a job changes account, and only on this explicit request.
+      const next = this.store.account(id.parse(accountId));
+      this.store.reassignJob(j.id, next.id);
+      this.log('queue', 'manual_reassign', {}, { jobId: j.id, accountId: next.id }, 'warn');
+      this.scheduler.wake();
+      this.changed();
+      return;
+    }
     if (action === 'retry') {
       if (!['blocked', 'failed'].includes(j.status))
         throw Error('Only blocked or failed jobs can be retried.');
-      this.store.tx(() => {
-        this.store.run(
-          "UPDATE queue_jobs SET status='queued',blocked_reason=NULL,finished_at=NULL,updated_at=?,blocked_detail='Reopen the source, select the section, then capture.' WHERE id=?",
-          now(),
-          j.id,
-        );
-        this.store.run(
-          "UPDATE plans SET status='approved',completed_at=NULL WHERE id IN (SELECT plan_id FROM pull_items WHERE id IN (SELECT item_id FROM job_items WHERE job_id=?))",
-          j.id,
-        );
-        this.store.run(
-          'UPDATE pull_items SET result=NULL,result_detail=NULL WHERE id IN (SELECT item_id FROM job_items WHERE job_id=?)',
-          j.id,
-        );
-        this.store.run(
-          "UPDATE accounts SET status='needs_login' WHERE id=? AND status IN ('blocked','expired')",
-          a.id,
-        );
-      });
+      this.store.retryJob(j.id);
+      this.scheduler.wake();
       this.changed();
       return;
     }
-    if (j.status !== 'queued') throw Error('The job must be queued for this action.');
     this.requireSiteNotice();
+    const a = this.store.account(j.accountId);
     if (action === 'open') {
-      const i = this.store.plan(j.planId).items.find((i) => i.id === j.itemId);
-      await getSiteAdapter('upcodes').open(a.id, a.label, i?.sourceUrl);
+      if (!['queued', 'blocked', 'failed'].includes(j.status))
+        throw Error('This job is not waiting for you.');
+      this.yieldTo(a.id);
+      try {
+        await this.driver.show(a.id, a.label, this.pageFor(j));
+      } catch (e) {
+        if (!this.driver.isWindowVisible(a.id)) this.browsing.delete(a.id);
+        throw e;
+      }
+      this.changed();
       return;
     }
-    if (['blocked', 'expired'].includes(a.status))
-      throw Error('Resolve the block and retry the affected job first.');
-    if (this.activeAccounts.has(a.id) || this.activeAccounts.size >= 2)
+    // Capture by hand: what the user highlighted in the account window.
+    if (!['queued', 'blocked', 'failed'].includes(j.status))
+      throw Error('This job is already running or finished.');
+    if (j.target.scope === 'custom')
+      throw Error('Capture the complete section before choosing a custom scope.');
+    if (this.manual.has(a.id) || this.manual.size >= 2)
       throw Error('Another capture is in progress. Wait for it to finish.');
-    this.activeAccounts.add(a.id);
-    this.store.run(
-      "UPDATE queue_jobs SET status='extracting',attempt=attempt+1,updated_at=?,blocked_detail='Reading the selected source.' WHERE id=?",
-      now(),
-      j.id,
-    );
+    if (!this.store.moveJob(j.id, j.status, 'extracting', 'Reading the selected source.', true))
+      throw Error('The queue has already started this job.');
+    // Capturing is the user using this account's page. Whatever else was using it stops.
+    this.yieldTo(a.id);
+    this.manual.add(a.id);
     this.changed();
     try {
-      if (j.target.scope === 'custom')
-        throw Error('Capture the complete section before choosing a custom scope.');
-      const scope: Scope =
-        j.target.scope === 'subsection'
-          ? { kind: 'subsection', marker: j.target.section.slice(j.target.section.indexOf('(')) }
-          : { kind: j.target.scope };
-      const capture = await getSiteAdapter('upcodes').capture(a.id, { ...j.target, scope });
+      const capture = await this.pulls.exclusive(a.id, async () => {
+        const ctx = this.ctx(a.id);
+        try {
+          return await this.adapter.captureSelection(
+            ctx,
+            captureTarget(j.target),
+            this.driver.confirmedBanner(a.id),
+          );
+        } catch (error) {
+          // Nothing highlighted: read the requested section from the page the user opened.
+          const open = this.adapter.parseViewerURL(this.driver.currentUrl(a.id));
+          if (!(error instanceof NoSelection) || !open?.chapter) throw error;
+          try {
+            return await this.adapter.extractSection(
+              ctx,
+              {
+                finalUrl: this.driver.currentUrl(a.id),
+                chapterUrl: open.chapterUrl,
+                loadedAt: now(),
+                reused: true,
+              },
+              captureTarget(j.target),
+            );
+          } catch (inner) {
+            if (inner instanceof SectionNotFound)
+              throw new BlockedError(
+                'user_action_required',
+                '§ ' +
+                  j.target.section +
+                  ' is not printed on the open page. Open its chapter, or highlight the section, then capture again.',
+              );
+            throw inner;
+          }
+        }
+      });
       if (this.store.job(j.id).status === 'cancelled') return;
-      this.store.run(
-        "UPDATE queue_jobs SET status='checking',updated_at=?,blocked_detail='Verifying the source, PDF and Word document.' WHERE id=?",
-        now(),
-        j.id,
+      // A page the user opened teaches the catalog what that chapter prints, exactly as a page the
+      // queue opened would. The next request for a section on it leads straight there.
+      this.pulls.learn(
+        SITE,
+        this.adapter,
+        this.driver.currentUrl(a.id),
+        capture,
+        capture.tree.meta.chapterLabel,
       );
+      this.store.moveJob(j.id, 'extracting', 'checking', 'Verifying the source, PDF and Word document.');
       this.changed();
-      await this.libraryService.publish(capture, j.target, a.id, a.label, false, (pullId) => {
+      // The page may print no separate heading for a deep subsection; the enclosing unit is what was read.
+      const effective: Target = capture.narrowedSection
+        ? { ...j.target, section: capture.narrowedSection }
+        : j.target;
+      await this.libraryService.publish(capture, effective, a.id, a.label, false, (pullId) => {
         if (this.store.job(j.id).status === 'cancelled') throw Error('Capture cancelled.');
         this.store.finish(j.id, 'complete', 'Capture saved.', null, pullId);
-        for (const item of this.store.all('SELECT item_id FROM job_items WHERE job_id=?', j.id))
-          expandReferences(this.store, String(item.item_id), capture.tree);
+        if (capture.note) this.store.jobNote(j.id, capture.note);
+        for (const linked of this.store.all('SELECT item_id FROM job_items WHERE job_id=?', j.id))
+          expandReferences(this.store, String(linked.item_id), capture.tree);
       });
+      this.scheduler.wake();
     } catch (e) {
       if (this.store.job(j.id).status === 'cancelled') return;
       const reason =
@@ -283,24 +981,13 @@ export class Workspace implements Omit<Bridge, 'subscribe'> {
             ? 'verification_failed'
             : null;
       const msg = sanitizeError(e);
-      this.store.tx(() => {
-        this.store.finish(j.id, reason ? 'blocked' : 'failed', msg, reason);
-        if (
-          reason === 'session_expired' ||
-          reason === 'paywall' ||
-          reason === 'challenge' ||
-          reason === 'rate_limited'
-        )
-          this.store.run(
-            'UPDATE accounts SET status=? WHERE id=?',
-            reason === 'session_expired' ? 'expired' : 'blocked',
-            a.id,
-          );
-        if (reason === 'challenge' || reason === 'rate_limited') this.store.set('paused', true);
-      });
+      this.store.tx(() => this.store.finish(j.id, reason ? 'blocked' : 'failed', msg, reason));
+      if (e instanceof BlockedError) this.applyBlock(a.id, e);
       throw Error(msg);
     } finally {
-      this.activeAccounts.delete(a.id);
+      this.manual.delete(a.id);
+      // The account stays the user's while its window is showing. Done hands it back.
+      if (!this.driver.isWindowVisible(a.id)) this.browsing.delete(a.id);
       this.changed();
     }
   }
@@ -380,7 +1067,17 @@ export class Workspace implements Omit<Bridge, 'subscribe'> {
     return this.store.pulls(z.string().parse(query));
   }
   async library(action: Parameters<Bridge['library']>[0], pullId: string) {
-    z.enum(['review', 'delete', 'refresh', 'reveal', 'rerender']).parse(action);
+    z.enum(['review', 'delete', 'refresh', 'reveal', 'rerender', 'prune', 'emptyTrash']).parse(action);
+    if (action === 'prune') {
+      await this.libraryService.prune(this.store.settings().keepVersions);
+      this.changed();
+      return;
+    }
+    if (action === 'emptyTrash') {
+      await this.libraryService.emptyTrash();
+      this.changed();
+      return;
+    }
     const r = this.store.pullRow(id.parse(pullId));
     switch (action) {
       case 'review':
@@ -393,29 +1090,28 @@ export class Workspace implements Omit<Bridge, 'subscribe'> {
         shell.showItemInFolder(this.libraryService.file(pullId, 'pdf'));
         break;
       case 'rerender':
-        await this.libraryService.rerender(pullId);
+        await this.libraryService.rerender(pullId, {
+          includeAdoptionTable: this.store.settings().includeAdoptionTable,
+        });
         break;
       case 'refresh': {
         if (r.is_sample || r.derived_from)
-          throw Error('Refresh the original live section to create a new selection.');
+          throw Error('Refresh the original live section to pull it again.');
         const p = this.store.summary(r);
         const account = this.store.accounts().find((a) => a.id === r.account_id);
         if (!account)
           throw Error('The source account was removed. Start a new request with your chosen account.');
-        const plan = await draftPlan(
-          this.store,
-          {
-            mode: 'quick',
-            request: 'Refresh § ' + p.target.section,
-            accountId: account.id,
-            includeDocx: true,
-            forceRefresh: true,
-            target: p.target,
-            sourceUrl: p.sourceUrl,
-          },
-          undefined,
+        const plan = this.explicitPlan(
+          p.target,
+          'Refresh § ' + p.target.section,
+          account.id,
+          true,
+          true,
+          p.sourceUrl,
         );
+        this.store.tx(() => this.store.writeDraft(plan, true));
         this.store.approve(plan);
+        this.scheduler.wake();
         break;
       }
     }
@@ -474,5 +1170,150 @@ export class Workspace implements Omit<Bridge, 'subscribe'> {
     if (save.canceled || !save.filePath) return false;
     await zipBundle(folder, JSON.parse(String(row.summary_json)).archive, save.filePath);
     return true;
+  }
+  async catalog(action: 'jurisdictions'): Promise<CatalogJurisdiction[]>;
+  async catalog(
+    action: 'codes',
+    jurisdiction: string,
+    accountId?: string,
+    refresh?: boolean,
+  ): Promise<CatalogCode[]>;
+  async catalog(
+    action: 'jurisdictions' | 'codes',
+    jurisdiction?: string,
+    accountId?: string,
+    refresh?: boolean,
+  ): Promise<CatalogJurisdiction[] | CatalogCode[]> {
+    if (z.enum(['jurisdictions', 'codes']).parse(action) === 'jurisdictions')
+      return this.adapter.listJurisdictions();
+    const slug = z
+      .string()
+      .trim()
+      .toLowerCase()
+      .regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/)
+      .parse(jurisdiction);
+    const account = accountId ? this.store.accounts().find((a) => a.id === accountId) : undefined;
+    // Reading the site's index is a page load: only in automated mode, with a usable account.
+    const mayBrowse =
+      !this.halted() &&
+      account &&
+      !this.browsing.has(account.id) &&
+      account.status !== 'needs_login' &&
+      account.status !== 'expired' &&
+      account.status !== 'blocked';
+    try {
+      const result = await this.pulls.listCodes(mayBrowse ? account.id : undefined, slug, !!refresh);
+      return result.codes.map((c) => ({
+        jurisdiction: c.jurisdiction,
+        codeId: c.codeId,
+        title: c.title,
+        edition: c.edition,
+      }));
+    } catch (e) {
+      if (e instanceof BlockedError && account) this.applyBlock(account.id, e);
+      throw Error(sanitizeError(e));
+    } finally {
+      this.changed();
+    }
+  }
+  async diagnostics(action: 'export' | 'outline', accountId?: string) {
+    if (z.enum(['export', 'outline']).parse(action) === 'outline') {
+      const a = this.store.account(id.parse(accountId));
+      if (!this.driver.has(a.id)) throw Error('Open the account window on the page to describe first.');
+      const outline = await this.driver.evaluate(a.id, readOutline);
+      const save = await dialog.showSaveDialog({
+        title: 'Save page outline (structure only, no text)',
+        defaultPath: 'codepull-page-outline.json',
+        filters: [{ name: 'JSON', extensions: ['json'] }],
+      });
+      if (save.canceled || !save.filePath) return false;
+      await fs.writeFile(
+        save.filePath,
+        JSON.stringify({ adapter: this.adapter.version, ...(outline as object) }, null, 1),
+      );
+      return true;
+    }
+    const save = await dialog.showSaveDialog({
+      title: 'Export diagnostics (no code text, no credentials)',
+      defaultPath: 'codepull-diagnostics.zip',
+      filters: [{ name: 'ZIP archive', extensions: ['zip'] }],
+    });
+    if (save.canceled || !save.filePath) return false;
+    const zip = new JSZip();
+    const state = await this.state();
+    zip.file(
+      'environment.json',
+      JSON.stringify(
+        {
+          app: app.getVersion(),
+          adapter: this.adapter.version,
+          electron: process.versions.electron,
+          chrome: process.versions.chrome,
+          node: process.versions.node,
+          platform: process.platform + ' ' + process.arch,
+          settings: { ...state.settings },
+          automation: state.automation,
+          keyStorage: state.keyStorage,
+          counts: {
+            accounts: state.accounts.length,
+            pulls: state.pulls.length,
+            plans: state.plans.length,
+            jobs: state.jobs.length,
+          },
+        },
+        null,
+        2,
+      ),
+    );
+    zip.file(
+      'queue.json',
+      JSON.stringify(
+        state.jobs.map((j) => ({
+          status: j.status,
+          blockedReason: j.blockedReason,
+          attempt: j.attempt,
+          target: j.target,
+          detail: scrubText(j.detail, 200),
+          updatedAt: j.updatedAt,
+        })),
+        null,
+        1,
+      ),
+    );
+    zip.file(
+      'logs.jsonl',
+      this.store
+        .logs(5000)
+        .reverse()
+        .map((r) => JSON.stringify(r))
+        .join('\n'),
+    );
+    await fs.writeFile(
+      save.filePath,
+      await zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' }),
+    );
+    return true;
+  }
+  /** Remove everything this app stored on this computer, then quit. */
+  async wipeAll(confirm: 'WIPE') {
+    z.literal('WIPE').parse(confirm);
+    await this.stop();
+    for (const a of this.store.all('SELECT id FROM accounts')) {
+      try {
+        const profile = session.fromPartition(partitionFor(String(a.id)));
+        await profile.clearData();
+        await profile.clearCache();
+      } catch {
+        // A profile that was never opened has nothing to clear.
+      }
+    }
+    this.store.db.close();
+    rmSync(this.keyFile, { force: true });
+    this.memoryKey = undefined;
+    await fs.rm(path.join(this.dataDir, 'artifacts'), { recursive: true, force: true });
+    for (const name of await fs.readdir(this.dataDir).catch(() => [] as string[]))
+      if (/^app\.db/.test(name)) await fs.rm(path.join(this.dataDir, name), { force: true });
+    app.relaunch();
+    app.exit(0);
   }
 }

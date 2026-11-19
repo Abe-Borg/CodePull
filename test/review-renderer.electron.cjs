@@ -1,336 +1,308 @@
-// Run after npm run build with npm run test:review.
+// The real renderer over a real Workspace, driven by clicks and read from the DOM. The window uses
+// the app's preload and the IPC handlers the app registers; the Workspace runs on a virtual clock
+// with a recorded Claude and the synthetic site. Run after `npm run build` with `npm run test:review`.
+// Screenshots go to CODEPULL_UI_SHOTS, or to a folder in the system temp directory.
+const { app, BrowserWindow, dialog, ipcMain, session } = require('electron');
 const assert = require('node:assert/strict');
-const { randomUUID } = require('node:crypto');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { app, BrowserWindow, ipcMain } = require('electron');
+const { pathToFileURL } = require('node:url');
+const JSZip = require('jszip');
+const { ZodError } = require('zod');
 const { Store } = require('../dist/db/store');
 const { Workspace } = require('../dist/main/workspace');
+const { sanitizeError } = require('../dist/agent');
+const { pacingLimits, budgetLimits } = require('../dist/shared/validation');
+const fixture = require('./fixtures/site.cjs');
+const { createOldWorkspace } = require('./fixtures/old-workspace.cjs');
 
 const project = path.resolve(__dirname, '..');
-const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'codepull-review-ui-'));
-app.setPath('userData', profile);
+const workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'codepull-renderer-'));
+const shots = process.env.CODEPULL_UI_SHOTS || path.join(os.tmpdir(), 'codepull-ui-shots');
+app.setPath('userData', path.join(workDir, 'browser-profile'));
 app.disableHardwareAcceleration();
 app.on('window-all-closed', () => {});
+// No window appears on screen. An account window still reports itself open after `show`, so the
+// renderer offers the same controls it offers a user who has that window in front of them.
+app.on('browser-window-created', (_event, window) => {
+  let open = false;
+  window.show = () => void (open = true);
+  window.showInactive = () => void (open = true);
+  window.hide = () => void (open = false);
+  window.focus = () => {};
+  window.isVisible = () => open;
+});
+delete process.env.ANTHROPIC_API_KEY;
 
-// Invented clause text with the same two-subsection/five-marker layout as the historical capture.
-const subsections = [
-  {
-    marker: '(A)',
-    title: 'Covered',
-    clauses: ['Controller supply wiring.', 'Dedicated disconnect equipment.'],
+// Virtual time: a pacing wait advances the clock at once. `hold` keeps one wait open, the way a
+// real wait stays open, so the countdown and a cancellation can be observed.
+const clock = {
+  t: Date.now(),
+  hold: false,
+  now() {
+    return this.t;
   },
-  {
-    marker: '(B)',
-    title: 'Not covered',
-    clauses: [
-      'Routine pump inspection.',
-      'Pressure maintenance controls.',
-      'Upstream transfer equipment.',
-    ],
+  random: () => 0.25,
+  async sleep(ms, signal) {
+    if (signal?.aborted) throw new Error('Cancelled.');
+    if (this.hold && ms > 2000)
+      await new Promise((resolve, reject) => {
+        this.release = resolve;
+        signal?.addEventListener('abort', () => reject(new Error('Cancelled.')), { once: true });
+      });
+    this.t += ms;
   },
-];
+};
+const KEY = 'sk-ant-fixture-key-000000000000000000000000';
 
-function seed(store) {
-  const accountId = store.addAccount('Fixture account');
-  const createdAt = new Date().toISOString();
-  const target = {
-    edition: '2022',
-    jurisdiction: 'california',
-    codeId: 'ca-electric-code-2022',
-    section: '695.1',
-    scope: 'section',
-    textBasis: 'jurisdiction_adopted',
+/** A recorded model. Each turn is a function of the request so far, so it can use what tools returned. */
+function recordedClaude() {
+  const state = { turns: [], calls: [], models: [] };
+  const results = (body) => {
+    const last = body.messages[body.messages.length - 1];
+    if (!last || last.role !== 'user' || typeof last.content === 'string') return [];
+    return last.content
+      .filter((block) => block.type === 'tool_result')
+      .map((block) => {
+        const text =
+          typeof block.content === 'string'
+            ? block.content
+            : block.content.map((c) => c.text ?? '').join('');
+        try {
+          return JSON.parse(text);
+        } catch {
+          return { raw: text };
+        }
+      });
   };
-  const pullId = randomUUID();
-  const sections = subsections.flatMap(({ marker, title, clauses }) => [
-    { id: 'h' + marker, type: 'heading', marker, text: title, depth: 1, spans: [] },
-    ...clauses.flatMap((text, index) => [
-      {
-        id: 'gap' + marker + index,
-        type: 'gap',
-        depth: 1,
-        reason: 'extraction_unsupported_node',
-        detail: 'The source list marker was unavailable.',
-      },
-      { id: 'clause' + marker + index, type: 'paragraph', depth: 1, variant: 'body', text, spans: [] },
-    ]),
-  ]);
-  const capture = {
-    id: pullId,
-    target,
-    isSample: false,
-    accountId,
-    accountLabel: 'Fixture account',
-    rawLines: [
-      '695.1 Scope',
-      ...subsections.flatMap(({ marker, title, clauses }) => [marker + ' ' + title, ...clauses]),
-      'See Article 430.',
-    ],
-    artifacts: [],
-    appVersion: 'fixture',
-    report: { checks: {}, stats: { gaps: 5 }, status: 'verified_with_warnings', warnings: [] },
-    tree: {
-      schemaVersion: 1,
-      meta: {
-        codeTitle: 'California Electrical Code 2022',
-        headerLine: 'California Electrical Code 2022',
-        jurisdiction: target.jurisdiction,
-        codeId: target.codeId,
-        edition: target.edition,
-        targetCanonical: target.section,
-        scope: { kind: 'section' },
-        sourceUrl: 'https://up.codes/viewer/california/ca-electric-code-2022',
-        pulledAt: createdAt,
-        extractorVersion: 'fixture',
-        heuristicsUsed: [],
-      },
-      blocks: [
-        { id: 'h', type: 'heading', depth: 0, text: 'Scope', marker: '695.1', spans: [] },
-        ...sections,
-        {
-          id: 'p',
-          type: 'note',
-          kind: 'informational_note',
-          depth: 0,
-          text: 'See Article 430.',
-          spans: [],
+  const factory = (key) => {
+    assert.equal(key, KEY);
+    return {
+      models: {
+        list() {
+          const items = state.models.map((id) => ({
+            id,
+            display_name: id,
+            max_tokens: 64000,
+            lifecycle: 'active',
+            capabilities: { effort: { supported: true } },
+          }));
+          return {
+            async *[Symbol.asyncIterator]() {
+              yield* items;
+            },
+          };
         },
-      ],
-    },
+      },
+      beta: {
+        messages: {
+          stream(body, options) {
+            const index = state.calls.length;
+            state.calls.push(JSON.parse(JSON.stringify(body)));
+            const turn = state.turns.shift();
+            return {
+              currentMessage: undefined,
+              async finalMessage() {
+                if (!turn) throw new Error('The recording has no turn ' + index + '.');
+                const spec = turn(results(body), body);
+                // A turn that does not answer until the request is cancelled.
+                if (spec === hang)
+                  await new Promise((_resolve, reject) => {
+                    const stop = () => reject(new Error('Request was aborted.'));
+                    if (options?.signal?.aborted) stop();
+                    else options?.signal?.addEventListener('abort', stop, { once: true });
+                  });
+                const calls = Array.isArray(spec) ? spec : [];
+                const content =
+                  typeof spec === 'string'
+                    ? [{ type: 'text', text: spec }]
+                    : calls.map((call, i) => ({ type: 'tool_use', id: `toolu_${index}_${i}`, ...call }));
+                return {
+                  id: 'msg_' + index,
+                  type: 'message',
+                  role: 'assistant',
+                  model: String(body.model),
+                  content,
+                  stop_reason: calls.length ? 'tool_use' : 'end_turn',
+                  stop_sequence: null,
+                  usage: {
+                    input_tokens: 1200,
+                    output_tokens: 150,
+                    cache_read_input_tokens: 0,
+                    cache_creation_input_tokens: 0,
+                  },
+                };
+              },
+            };
+          },
+        },
+      },
+    };
   };
-  store.saveResult(capture);
-  const planId = randomUUID();
-  store.writeDraft(
-    {
-      id: planId,
-      accountId,
-      createdAt,
-      title: 'Review fixture',
-      mode: 'project',
-      status: 'draft',
-      request: 'Pull 695.1 only.',
-      includeDocx: false,
-      facts: [],
-      questions: [],
-      items: [
-        {
-          ...target,
-          id: randomUUID(),
-          included: true,
-          forceRefresh: false,
-          reason: 'Requested section.',
-        },
-      ],
-    },
-    true,
-  );
-  return { planId, capture };
+  return { state, factory };
 }
+const call = (name, input) => ({ name, input });
+const hang = Symbol('a turn that never answers');
 
-async function reviewInRenderer(approved, expectedExcerpts) {
-  const text = (element) => element?.innerText.trim();
-  function find(selector, matches) {
-    return [...document.querySelectorAll(selector)].find(
-      (el) => el.getClientRects().length && matches(el),
+/** Installed in the page once. Everything here looks at what a user can see and clicks what a user can click. */
+function pageTools() {
+  const text = (el) => (el?.innerText ?? '').replace(/\s+/g, ' ').trim();
+  const shown = (el) => !!el && el.getClientRects().length > 0;
+  // While a dialog is open, only the dialog can be used.
+  const scope = () => document.querySelector('dialog[open]') ?? document;
+  const all = (selector, root) => [...(root ?? scope()).querySelectorAll(selector)].filter(shown);
+  const find = (selector, test = () => true, root) => all(selector, root).find(test);
+  const button = (name, root) =>
+    find(
+      'button',
+      (el) => (text(el) === name || el.getAttribute('aria-label') === name) && !el.disabled,
+      root,
     );
+  async function waitFor(label, read, timeout = 30000) {
+    const end = Date.now() + timeout;
+    for (;;) {
+      let value;
+      try {
+        value = read();
+      } catch {
+        value = undefined;
+      }
+      if (value) return value;
+      if (Date.now() > end)
+        throw Error(
+          'Missing in the UI: ' + label + '.\nVisible text: ' + text(document.body).slice(0, 2800),
+        );
+      await new Promise((resolve) => setTimeout(resolve, 40));
+    }
   }
-  async function waitFor(label, read) {
-    const deadline = Date.now() + 6000;
-    do {
-      const result = read();
-      if (result) return result;
-      await new Promise((resolve) => setTimeout(resolve, 30));
-    } while (Date.now() < deadline);
-    throw Error('Missing UI state: ' + label + '. Visible text: ' + document.body.innerText);
+  const resolve = (root) => (typeof root === 'function' ? root() : root);
+  async function click(name, root, timeout) {
+    (await waitFor('the button "' + name + '"', () => button(name, resolve(root)), timeout)).click();
   }
-  const button = (name) => find('button', (el) => text(el) === name && !el.disabled);
-  const checkbox = (label) =>
-    find('label', (el) => text(el).includes(label))?.querySelector('input[type=checkbox]');
-  const approval = () => button('Approve & queue');
-  if (!approved) {
-    (await waitFor('settings navigation', () => button('Settings'))).click();
-    const selectors = [];
-    for (const label of ['Quick request model', 'Project planning model']) {
-      const picker = await waitFor(label, () =>
-        find('label', (el) => text(el).startsWith(label))?.querySelector('select'),
-      );
-      const options = [...picker.options].map((option) => option.value + ' ' + option.text);
-      if (
-        options.length !== 2 ||
-        !options.includes('claude-sonnet-5-5 Claude Sonnet 5.5') ||
-        !options.includes('claude-opus-5-5 Claude Opus 5.5') ||
-        picker.value !== 'claude-sonnet-5-5'
+  const control = (label, root) =>
+    find('label', (el) => text(el).startsWith(label), root)?.querySelector('input,select,textarea');
+  function type(el, value) {
+    const proto =
+      el instanceof HTMLTextAreaElement
+        ? HTMLTextAreaElement.prototype
+        : el instanceof HTMLSelectElement
+          ? HTMLSelectElement.prototype
+          : HTMLInputElement.prototype;
+    Object.getOwnPropertyDescriptor(proto, 'value').set.call(el, value);
+    el.dispatchEvent(new Event(el instanceof HTMLSelectElement ? 'change' : 'input', { bubbles: true }));
+  }
+  async function fill(label, value, root) {
+    const el = await waitFor('the field "' + label + '"', () => control(label, resolve(root)));
+    type(el, value);
+    return el;
+  }
+  const has = (words) => text(document.body).includes(words);
+  function expect(words, where) {
+    const source = where ? text(where) : text(document.body);
+    for (const entry of [].concat(words))
+      if (!(entry instanceof RegExp ? entry.test(source) : source.includes(entry)))
+        throw Error('Expected to read: ' + entry + '\nRead: ' + source.slice(0, 2800));
+  }
+  async function go(name) {
+    (
+      await waitFor('the navigation item ' + name, () =>
+        find('nav button', (el) => text(el).startsWith(name), document),
       )
-        throw Error('Unexpected upgraded options or selection for ' + label + ': ' + options);
-      selectors.push(picker);
-    }
-    if (/Maximum plan items|Maximum output tokens/.test(document.body.innerText))
-      throw Error('Settings still offers retired planning limits.');
-    const projectModel = selectors[1];
-    projectModel.value = 'claude-opus-5-5';
-    projectModel.dispatchEvent(new Event('change', { bubbles: true }));
-    (await waitFor('save model preferences', () => button('Save settings'))).click();
-    await waitFor('saved model preferences', () =>
-      document.body.innerText.includes('Workspace settings saved.'),
-    );
+    ).click();
+    await waitFor('the ' + name + ' page', () => find('h1', (el) => text(el) === name, document));
   }
-  async function openGaps() {
-    const summary = await waitFor('five-gap review summary', () =>
-      find('summary', (el) => text(el) === 'Needs review · 5 gaps'),
-    );
-    summary.click();
-    await waitFor('all five distinct gap details inline', () => {
-      const lines = [...summary.parentElement.querySelectorAll('li')].map(text);
-      return (
-        lines.length === 5 &&
-        new Set(lines).size === 5 &&
-        lines.every(
-          (line, i) =>
-            line.includes('Missing list numbers or bullets') && line.includes(expectedExcerpts[i]),
-        )
-      );
-    });
-  }
-  (await waitFor('project navigation', () => button('Project plans'))).click();
-  (await waitFor('saved fixture plan', () => button('Review fixture'))).click();
-  if (approved) {
-    await waitFor(
-      'approved plan with the original reuse result',
-      () =>
-        find('h1', (el) => text(el) === 'Plan details') &&
-        document.body.innerText.includes('Reused from library') &&
-        document.body.innerText.includes('1 reused library pull'),
-    );
-    await openGaps();
-    return;
-  }
-  const article = await waitFor('Article 430 suggestion', () => checkbox('Article 430'));
-  if (article.checked) throw Error('A suggested reference was selected by default.');
-  const docx = checkbox('Include DOCX with PDF');
-  if (!docx || docx.checked) throw Error('Expected editable output options.');
-  docx.click();
-  await openGaps();
-  if (!docx.checked || !text(find('h1', (el) => text(el) === 'Review plan')))
-    throw Error('Opening gap details lost the draft edit or left the review screen.');
-  article.click();
-  await waitFor(
-    'two selected items',
-    () => approval() && document.body.innerText.includes('2 selected'),
-  );
-  checkbox('Article 430').click();
-  await waitFor(
-    'one selected target and selected-only approval',
-    () =>
-      approval() &&
-      document.body.innerText.includes('1 selected') &&
-      document.body.innerText.includes('Approval includes only the selected targets.'),
-  );
-  approval().click();
-  await waitFor('one reused section in the queue', () => {
-    const rows = [...document.querySelectorAll('.job-row')];
-    return (
-      rows.length === 1 &&
-      text(rows[0]).includes('§ 695.1') &&
-      text(rows[0]).includes('Reused library pull from')
-    );
-  });
-  await openGaps();
-}
-
-async function checkStopPlanning(ws, win, store) {
-  const originalFetch = globalThis.fetch;
-  let started = false;
-  let aborted = false;
-  const notes = 'Fixture project description. '.repeat(2500);
-  const model = { id: 'claude-opus-5-5', display_name: 'Claude Opus 5.5', max_tokens: 128000 };
-  globalThis.fetch = async (url, init) => {
-    const endpoint = new URL(url);
-    assert.equal(endpoint.origin, 'https://api.anthropic.com');
-    if (endpoint.pathname === '/v1/models')
-      return Response.json({ data: [model], first_id: model.id, last_id: model.id, has_more: false });
-    if (endpoint.pathname === '/v1/models/' + model.id) return Response.json(model);
-    assert.equal(endpoint.pathname, '/v1/messages');
-    const body = JSON.parse(init.body);
-    assert.equal(body.model, model.id);
-    assert.equal(body.max_tokens, model.max_tokens);
-    assert.equal(body.stream, true);
-    assert.equal(JSON.parse(body.messages[0].content).request, notes.trim());
-    started = true;
-    return new Promise((_resolve, reject) => {
-      init.signal.addEventListener(
-        'abort',
-        () => {
-          aborted = true;
-          reject(init.signal.reason);
-        },
-        { once: true },
-      );
-    });
+  const idle = () =>
+    waitFor('the action to finish', () => !document.querySelector('.working-indicator'));
+  const panel = () => find('[aria-label="Request progress"]');
+  // Each request has its own panel. Marking the one that is showing tells the next one from it.
+  const markShown = () => panel()?.setAttribute('data-earlier', '');
+  const fresh = () => {
+    const shownRun = panel();
+    return shownRun && !shownRun.hasAttribute('data-earlier') && shownRun;
   };
-  try {
-    await ws.key('set', 'fixture-key-for-cancellation');
-    await ws.settings({ acceptedTerms: true });
-    const before = store.plans().map((plan) => plan.id);
-    const renderer = (code) => win.webContents.executeJavaScript(code);
-    await renderer("document.querySelector('nav button').click()");
-    await renderer(`
-      const area = document.querySelector('.request-text');
-      if (area.maxLength !== -1) throw Error('Legacy request length limit still active.');
-      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(area, ${JSON.stringify(notes)});
-      area.dispatchEvent(new Event('input', { bubbles: true }));
-    `);
-    await renderer("document.querySelector('.request-text').closest('form').requestSubmit()");
-    const deadline = Date.now() + 10000;
-    while (!started && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 25));
-    assert.ok(started, 'large project request reached the streaming client');
-    await renderer(
-      `[...document.querySelectorAll('.working-indicator button')].find(b => b.textContent === 'Stop planning').click()`,
-    );
-    let stopped = false;
-    const stopDeadline = Date.now() + 6000;
-    while (!stopped && Date.now() < stopDeadline) {
-      stopped = await renderer(
-        "document.querySelector('.toast')?.textContent.includes('Planning stopped.')",
-      );
-      if (!stopped) await new Promise((resolve) => setTimeout(resolve, 25));
-    }
-    assert.ok(aborted && stopped, 'stopping planning aborts the provider request and settles the UI');
-    assert.equal(
-      store.one('SELECT status FROM agent_runs ORDER BY rowid DESC LIMIT 1').status,
-      'cancelled',
-    );
-    assert.deepEqual(
-      store.plans().map((plan) => plan.id),
-      before,
-    );
-    assert.equal(await renderer("document.querySelector('.request-text').value"), notes);
-  } finally {
-    ws.stopAllDrafts();
-    globalThis.fetch = originalFetch;
+  /** Words that belong to the code, not to the people using it. Progress lines come from the main process. */
+  function plainCopy() {
+    const copy = document.body.cloneNode(true);
+    copy.querySelectorAll('.run-log, .run-summary, iframe').forEach((el) => el.remove());
+    const found = /\b(adapter|candidate|ref|refs)\b/i.exec(copy.innerText);
+    if (found) throw Error('Jargon in the page text: "' + found[0] + '" on ' + text(find('h1')));
   }
+  /** Fill the exact-section form and start. Resolves when the panel shows the request. */
+  async function startExact(request) {
+    const {
+      section,
+      account,
+      refresh = false,
+      scope: wanted,
+      jurisdiction = 'california',
+      code = 'example-electrical-code-2022',
+      edition = '2022',
+      basis = 'jurisdiction_adopted',
+      sourceUrl = '',
+    } = request;
+    await go('New request');
+    const quick = find('.segmented button', (el) => text(el) === 'Quick pull');
+    if (quick.getAttribute('aria-pressed') !== 'true') quick.click();
+    await waitFor(
+      'the exact-section switch',
+      () => button('Enter exact section') || button('Use a written request'),
+    );
+    button('Enter exact section')?.click();
+    await fill('Jurisdiction', jurisdiction);
+    await fill('Code', code);
+    await fill('Edition (year)', edition);
+    await fill('Section', section);
+    type(control('Scope'), wanted ?? (section.includes('(') ? 'subsection' : 'section'));
+    type(control('Text basis'), basis);
+    const accounts = control('Source account');
+    type(accounts, [...accounts.options].find((o) => o.text.startsWith(account)).value);
+    const options = find('details.request-options');
+    if (!options.open) options.querySelector('summary').click();
+    const again = await waitFor('the pull-again option', () => control('Pull again even if'));
+    if (again.checked !== refresh) again.click();
+    await fill('Source page address', sourceUrl);
+    markShown();
+    await click('Start');
+    await waitFor(
+      'the request for § ' + section,
+      () =>
+        fresh() &&
+        text(fresh()).includes('§ ' + section + ' (') &&
+        text(fresh()).includes('Resolved without Claude'),
+    );
+  }
+  window.t = {
+    text,
+    all,
+    find,
+    button,
+    waitFor,
+    click,
+    control,
+    type,
+    fill,
+    has,
+    expect,
+    go,
+    idle,
+    panel,
+    markShown,
+    fresh,
+    plainCopy,
+    startExact,
+  };
 }
 
 async function exercise() {
   await app.whenReady();
-  const database = path.join(profile, 'review.db');
-  const migrations = path.join(project, 'src/db/migrations');
-  const legacy = new Store(database, migrations);
-  legacy.set('models', [
-    { id: 'claude-sonnet-4-6', name: 'Claude Sonnet 4.6' },
-    { id: 'claude-opus-5-5', name: 'Claude Opus 5.5' },
-    { id: 'claude-haiku-4-5', name: 'Claude Haiku 4.5' },
-    { id: 'claude-sonnet-5-5', name: 'Claude Sonnet 5.5' },
-  ]);
-  legacy.set('preferences', {
-    ...legacy.settings(),
-    model: 'claude-haiku-4-5',
-    plannerModel: 'claude-sonnet-4-6',
-  });
-  legacy.db.close();
-  const store = new Store(database, migrations);
-  const { planId, capture } = seed(store);
+  fs.mkdirSync(shots, { recursive: true });
+  // The workspace begins as one made by 0.1.3 and holds that version's planner runs. One of them
+  // waited on a question kept in a form this version does not use. Every screen below runs on it.
+  const migrations = path.join(project, 'src', 'db', 'migrations');
+  createOldWorkspace(path.join(workDir, 'app.db'), migrations, ['agent_runs']);
+  const store = new Store(path.join(workDir, 'app.db'), migrations);
+  const claude = recordedClaude();
   const win = new BrowserWindow({
     width: 1390,
     height: 920,
@@ -346,76 +318,1616 @@ async function exercise() {
       preload: path.join(project, 'dist/main/preload.js'),
     },
   });
-  const ws = new Workspace(store, profile, path.join(project, 'reference'), () =>
-    win.webContents.send('codepull:changed'),
+  const notices = [];
+  // Anything the page complains about: a blocked script, a failed render, a warning from the framework.
+  const complaints = [];
+  win.webContents.on('console-message', (event, ...legacy) => {
+    const level = event.level ?? legacy[0];
+    if (['warning', 'error', 2, 3].includes(level)) complaints.push(String(event.message ?? legacy[1]));
+  });
+  const ws = new Workspace(
+    store,
+    workDir,
+    path.join(project, 'reference'),
+    () => {
+      if (!win.isDestroyed()) win.webContents.send('codepull:changed');
+    },
+    {
+      clock,
+      notify: (title, body) => notices.push([title, body]),
+      assetsDir: path.join(project, 'assets'),
+      clientFactory: claude.factory,
+    },
   );
-  for (const method of [
+  // The same channels, frame check and error wording as src/main/index.ts.
+  const page = path.join(project, 'dist/ui/index.html');
+  for (const name of [
     'state',
-    'settings',
-    'knownReferences',
-    'pull',
-    'approve',
     'draft',
     'stopDraft',
-  ]) {
-    ipcMain.handle('codepull:' + method, (_event, ...args) => ws[method](...args));
+    'startRun',
+    'answerRun',
+    'stopRun',
+    'catalog',
+    'diagnostics',
+    'wipeAll',
+    'knownReferences',
+    'savePlan',
+    'approve',
+    'account',
+    'job',
+    'pause',
+    'derivePartial',
+    'importSample',
+    'pull',
+    'library',
+    'exportPull',
+    'exportIndex',
+    'bundle',
+    'revealBundle',
+    'zipBundle',
+    'settings',
+    'key',
+    'search',
+  ])
+    ipcMain.handle('codepull:' + name, async (event, ...args) => {
+      if (
+        event.sender !== win.webContents ||
+        event.senderFrame !== win.webContents.mainFrame ||
+        event.senderFrame.url.split('#')[0] !== pathToFileURL(page).href
+      )
+        throw Error('Untrusted workspace frame.');
+      try {
+        return await ws[name](...args);
+      } catch (e) {
+        if (e instanceof ZodError)
+          throw Error(
+            e.issues
+              .map((i) => i.path.join('.') + ' ' + i.message)
+              .slice(0, 3)
+              .join('. '),
+          );
+        throw Error(sanitizeError(e));
+      }
+    });
+
+  const ui = (fn, ...args) =>
+    win.webContents.executeJavaScript(`(${fn.toString()})(...${JSON.stringify(args)})`, true);
+  const saved = [];
+  /**
+   * A picture for a person to look at: the window as it is, or with `whole` the page from top to
+   * bottom. Notifications that would cover the page are dismissed first. A failed capture never
+   * fails the test.
+   */
+  async function shot(name, whole = false) {
+    const run = (code) => win.webContents.executeJavaScript(code);
+    try {
+      await run("document.querySelector('.toast button')?.click()");
+      if (whole) {
+        const height = await run('Math.ceil(document.documentElement.scrollHeight)');
+        win.setContentSize(1390, Math.max(920, Math.min(height, 9000)));
+        await new Promise((resolve) => setTimeout(resolve, 200));
+      }
+      await run(
+        'new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => done(true))))',
+      );
+      const image = await win.webContents.capturePage();
+      if (image.isEmpty()) throw Error('the capture was empty');
+      fs.writeFileSync(path.join(shots, name), image.toPNG());
+      saved.push(name);
+    } catch (e) {
+      console.log('Screenshot skipped: ' + name + ' (' + (e?.message ?? e) + ')');
+    } finally {
+      if (whole) win.setContentSize(1390, 920);
+    }
   }
-  const excerpts = subsections.flatMap(({ marker, clauses }) =>
-    clauses.map((text) => '§ 695.1' + marker + ' · “' + text + '”'),
-  );
-  const review = (approved) =>
-    win.webContents.executeJavaScript(
-      '(' + reviewInRenderer.toString() + ')(' + approved + ',' + JSON.stringify(excerpts) + ')',
+  const until = async (label, check, timeoutMs = 60_000) => {
+    const end = Date.now() + timeoutMs;
+    for (;;) {
+      const state = await ws.state();
+      const value = await check(state);
+      if (value) return value;
+      if (Date.now() > end)
+        throw new Error(
+          'Timed out waiting for ' +
+            label +
+            '. Jobs: ' +
+            JSON.stringify(
+              state.jobs.map((j) => [j.target.section, j.status, j.blockedReason, j.detail]),
+            ) +
+            ' Accounts: ' +
+            JSON.stringify(state.accounts.map((a) => [a.label, a.status, a.working, a.windowOpen])) +
+            ' Runs: ' +
+            JSON.stringify(state.runs.map((r) => [r.status, r.summary])),
+        );
+      await new Promise((resolve) => setTimeout(resolve, 120));
+    }
+  };
+  /** The newest job for a section in the given state. */
+  const jobIn = (section, ...statuses) =>
+    until('a ' + statuses.join(' or ') + ' pull of § ' + section, (s) =>
+      s.jobs.find((j) => j.target.section === section && statuses.includes(j.status)),
     );
+  const serve = (accountId) => {
+    const site = fixture.createSite();
+    session
+      .fromPartition('persist:acct-' + accountId)
+      .protocol.handle('https', (request) => site.handle(request));
+    return site;
+  };
+  const tree = (pullId) => JSON.parse(String(store.pullRow(pullId).tree_json));
+
   try {
-    await win.loadFile(path.join(project, 'dist/ui/index.html'));
-    await review(false);
-    assert.equal(store.settings().model, 'claude-sonnet-5-5');
-    assert.equal(store.settings().plannerModel, 'claude-opus-5-5');
-    const plan = store.plan(planId);
-    assert.equal(plan.includeDocx, true, 'review preserved the output edit through approval');
+    ws.start();
+    claude.state.models = ['claude-opus-5-5', 'claude-sonnet-5-5'];
+    await win.loadFile(page);
+    await ui(pageTools);
+
+    // 1. First run: the checklist shows the real state of the three things a workspace needs.
+    await ui(async () => {
+      const t = window.t;
+      await t.waitFor('the New request page', () => t.find('h1', (el) => t.text(el) === 'New request'));
+      const steps = await t.waitFor('the setup checklist', () => {
+        const items = t.all('[aria-label="Setup checklist"] li');
+        return items.length === 3 && items;
+      });
+      if (steps.some((li) => li.dataset.done !== 'false'))
+        throw Error('A new workspace shows a finished setup step.');
+      t.expect([
+        'Set up CodePull',
+        '0 of 3 done',
+        'Anthropic API key',
+        'Not added',
+        'The library and exact section requests work without a key.',
+        'Source-access notice',
+        'Not reviewed yet',
+        'UpCodes account',
+        'No account yet',
+        'CodePull never sees your password.',
+      ]);
+      if (document.querySelector('.banner')) throw Error('A new workspace shows a banner.');
+      // Requests made in the earlier version are closed. None is listed and none waits for an answer.
+      if (t.has('Recent requests') || t.panel())
+        throw Error('A request from the earlier version is shown.');
+      const chips = t.all('.topbar .chip').map(t.text);
+      if (chips[0] !== 'Claude · 0 tokens · est. $0.00 this month' || chips[1] !== 'No account yet')
+        throw Error('Unexpected top bar: ' + chips.join(' | '));
+      t.plainCopy();
+    });
+    await shot('01-request.png');
+    await ui(async () => {
+      const t = window.t;
+      // Without the notice, a plain-language request is refused with the reason and a way forward.
+      await t.fill('Your request', 'fire pump power sources');
+      await t.click('Start');
+      await t.waitFor('the refusal', () =>
+        t.find('.global-message', (el) => t.text(el).includes('accept the data-use notice in Settings')),
+      );
+      await t.fill('Your request', '');
+    });
+    assert.equal(claude.state.calls.length, 0, 'nothing was sent before the notice was accepted');
+
+    // A screen that cannot be drawn says so and leaves the other screens working. The record used
+    // here is the one that used to leave the window empty: a question that is not in this
+    // version's form.
+    {
+      const realState = ws.state.bind(ws);
+      const quiet = complaints.length;
+      ws.state = async () => {
+        const state = await realState();
+        const at = new Date(clock.now()).toISOString();
+        const damaged = {
+          id: '00000000-0000-4000-8000-000000000001',
+          kind: 'request',
+          status: 'awaiting_user',
+          request: 'a request with a damaged record',
+          log: [],
+          question: ['Which county is the site in?'],
+          pullIds: [],
+          jobIds: [],
+          usage: { iterations: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0, estCostUsd: 0 },
+          model: '',
+          createdAt: at,
+          updatedAt: at,
+        };
+        return { ...state, runs: [damaged] };
+      };
+      win.webContents.send('codepull:changed');
+      await ui(async () => {
+        const t = window.t;
+        await t.waitFor('the notice that the screen could not be shown', () =>
+          t.has('CodePull could not show this screen'),
+        );
+        t.expect([
+          'This is a display problem. Nothing in your library, plans or queue was changed.',
+          'Details:',
+        ]);
+        if (!t.button('Try again')) throw Error('There is no way to try again.');
+      });
+      await shot('01b-screen-not-shown.png');
+      await ui(async () => {
+        const t = window.t;
+        await t.go('Library');
+        if (t.has('CodePull could not show this screen'))
+          throw Error('One screen that could not be drawn took the others with it.');
+        await t.go('Settings');
+      });
+      ws.state = realState;
+      win.webContents.send('codepull:changed');
+      await ui(async () => {
+        const t = window.t;
+        t.find('nav button', (el) => t.text(el).startsWith('New request'), document).click();
+        // The page comes back once the record it is given can be drawn.
+        await t.waitFor('the New request page again', () => {
+          if (t.find('h1', (el) => t.text(el) === 'New request')) return true;
+          t.button('Try again')?.click();
+          return false;
+        });
+        if (t.has('CodePull could not show this screen')) throw Error('The notice stayed.');
+      });
+      const during = complaints.splice(quiet);
+      assert.ok(during.length, 'the failure was logged');
+      assert.ok(
+        during.every((line) => /Cannot read properties|options|ScreenGuard|RunPanel/.test(line)),
+        'only the damaged record was complained about: ' + during.join(' | '),
+      );
+    }
+
+    // 2. Settings: the key and its models, the limits, a refused value, and the notice.
+    const fields = await ui(async (key) => {
+      const t = window.t;
+      await t.click('Add key');
+      await t.waitFor('the Settings page', () => t.find('h1', (el) => t.text(el) === 'Settings'));
+      const model = () => document.querySelector('select[name="model"]');
+      const planner = () => document.querySelector('select[name="plannerModel"]');
+      if (!model().disabled || !t.has('Add a key to list its models'))
+        throw Error('Models are offered before a key is saved.');
+      await t.fill('Anthropic API key', key);
+      await t.click('Save key');
+      await t.waitFor('the saved key', () => t.has('API key saved.') && !model().disabled);
+      const offered = [...model().options].map((o) => o.value);
+      if (offered.join() !== 'claude-opus-5-5,claude-sonnet-5-5')
+        throw Error('The model list is not the list the key offers: ' + offered);
+      if (model().value !== 'claude-sonnet-5-5' || planner().value !== 'claude-opus-5-5')
+        throw Error('Unexpected role defaults: ' + model().value + ', ' + planner().value);
+      t.expect(['Key saved', 'Model for requests', 'Model for project plans']);
+      if (JSON.stringify(await window.codepull.state()).includes(key))
+        throw Error('The key reached the renderer.');
+
+      // What Claude may see, one sentence each.
+      const sharing = t.all('input[name="textSharing"]');
+      if (sharing.length !== 3 || sharing.find((i) => i.checked).value !== 'outline')
+        throw Error('Unexpected text-sharing choices.');
+      t.expect([
+        'Section headings and code text stay on this computer.',
+        'Claude also gets heading titles',
+        'up to 800 characters at a time',
+        'The cost is an estimate',
+      ]);
+
+      // A value below the hard limit is refused in place, and nothing is saved.
+      const delay = document.querySelector('input[name="pacing.minDelaySec"]');
+      t.type(delay, '3');
+      await t.click('Save settings');
+      await t.waitFor('the refused value', () =>
+        t.find('.field-error', (el) => t.text(el) === 'Enter a whole number from 6 to 600.'),
+      );
+      if (delay.getAttribute('aria-invalid') !== 'true') throw Error('The field is not marked invalid.');
+      t.expect('1 value is outside the limits. Nothing was saved.');
+      // The main process refuses the same value by itself.
+      const refusal = await window.codepull.settings({ pacing: { minDelaySec: 3 } }).then(
+        () => 'accepted',
+        (e) => e.message,
+      );
+      if (!/pacing\.minDelaySec/.test(refusal)) throw Error('The main process answered: ' + refusal);
+      // An allowed value that is quicker than the default carries a caution.
+      t.type(delay, '8');
+      await t.waitFor('the caution', () => t.has('Faster than the defaults.'));
+      t.type(delay, '12');
+      await t.waitFor('the caution to clear', () => !t.has('Faster than the defaults.'));
+
+      const numbers = t.all('input[type="number"]').map((input) => ({
+        name: input.name,
+        min: Number(input.min),
+        max: Number(input.max),
+        value: Number(input.value),
+        note: t.text(input.closest('label').querySelector('small')),
+      }));
+
+      // Assisted is where the app starts. Automated access is offered with the site's position
+      // stated, and cannot be saved without the acknowledgment.
+      const mode = (name) =>
+        t.find('label.choice', (el) => t.text(el).startsWith(name)).querySelector('input');
+      if (!mode('Assisted').checked || mode('Automated').checked)
+        throw Error('Assisted access is not the starting choice.');
+      if (t.has('UpCodes asks automated tools not to access its site.'))
+        throw Error('The caution shows before automated access is chosen.');
+      mode('Automated').click();
+      await t.waitFor('the caution', () =>
+        t.has('UpCodes asks automated tools not to access its site.'),
+      );
+      document.querySelector('input[name="acceptedTerms"]').click();
+      await t.click('Save settings');
+      await t.waitFor('the refusal', () =>
+        t.has('Automated access needs your acknowledgment. Nothing was saved.'),
+      );
+      t.expect('Tick this to use automated access, or choose Assisted.');
+      if (t.has('Notice accepted')) throw Error('Settings were saved without the acknowledgment.');
+      const refusedMode = await window.codepull.settings({ automationMode: 'automated' }).then(
+        () => 'accepted',
+        (e) => e.message,
+      );
+      if (!/needs your acknowledgment/.test(refusedMode))
+        throw Error('The main process answered: ' + refusedMode);
+      document.querySelector('input[name="automationAcknowledged"]').click();
+      await t.click('Save settings');
+      await t.waitFor('the saved settings', () => t.has('Settings saved.') && t.has('Notice accepted'));
+      t.expect([
+        'Everything is saved.',
+        'What leaves this computer',
+        'Requests to UpCodes',
+        'Anthropic API calls',
+        'UpCodes reader version',
+        'CodePull version',
+        'Export diagnostics',
+        'Wipe all data',
+        'never moves a pull to another account by itself',
+      ]);
+      // Wiping is behind typing the word.
+      await t.click('Wipe all data…');
+      const wipe = () => t.button('Wipe everything and restart');
+      await t.waitFor('the wipe dialog', () => t.has('Type WIPE to confirm'));
+      if (wipe()) throw Error('Wipe is offered before the word is typed.');
+      await t.fill('Type WIPE to confirm', 'wipe');
+      if (wipe()) throw Error('Wipe accepts the wrong word.');
+      await t.fill('Type WIPE to confirm', 'WIPE');
+      await t.waitFor('the armed wipe button', wipe);
+      await t.click('Keep my data');
+      t.plainCopy();
+      return numbers;
+    }, KEY);
+    // Every limit the page shows is the limit the main process enforces.
+    for (const [group, limits] of [
+      ['pacing', pacingLimits],
+      ['budgets', budgetLimits],
+    ])
+      for (const [key, limit] of Object.entries(limits)) {
+        const field = fields.find((f) => f.name === group + '.' + key);
+        assert.ok(field, group + '.' + key + ' is on the Settings page');
+        assert.deepEqual(
+          [field.min, field.max, field.value],
+          [limit.min, limit.max, limit.initial],
+          key,
+        );
+        assert.ok(
+          field.note.includes('default ' + limit.initial.toLocaleString()),
+          key + ' shows its default: ' + field.note,
+        );
+        if (group === 'pacing') assert.match(field.note, /^Hard limit: /, key);
+      }
+    assert.equal(store.settings().pacing.minDelaySec, 12, 'the refused value was not saved');
+    assert.equal(store.settings().acceptedTerms, true);
+    assert.equal(store.settings().automationMode, 'automated');
+    assert.equal(store.settings().automationAcknowledged, true);
+
+    // 3. An account: added, signed in by hand in its own window, confirmed with Done.
+    await ui(async () => {
+      const t = window.t;
+      await t.go('Accounts');
+      await t.click('Add account');
+      await t.fill('Name for this account', 'Work subscription');
+      await t.click('Add account');
+      await t.waitFor('the new account', () =>
+        t.find(
+          '.job-row',
+          (el) => el.dataset.account === 'Work subscription' && t.text(el).includes('Sign-in needed'),
+        ),
+      );
+      t.expect(['Default', 'Not checked yet', 'Page loads: 0 of 40 this hour · 0 of 250 today']);
+    });
+    const A = (await ws.state()).accounts[0];
+    const siteA = serve(A.id);
+    await ui(async () => {
+      const t = window.t;
+      const row = () => t.find('.job-row', (el) => el.dataset.account === 'Work subscription');
+      await t.click('Open sign-in window', row);
+      await t.waitFor('the open account window', () => t.text(row()).includes('Window open'));
+      t.expect('the queue leaves this account alone', row());
+      await t.click('Done, check sign-in', row);
+      await t.waitFor(
+        'the signed-in account',
+        () => t.text(row()).includes('Signed in') && !t.text(row()).includes('Window open'),
+      );
+      t.expect(
+        ['structure only, no text', 'Save page outline', 'Clear browser data'],
+        row().parentElement,
+      );
+      t.plainCopy();
+      await t.go('New request');
+      const steps = await t.waitFor('the finished checklist', () => {
+        const items = t.all('[aria-label="Setup checklist"] li');
+        return items.length === 3 && items.every((li) => li.dataset.done === 'true') && items;
+      });
+      t.expect(['Key saved', 'Accepted · automated access', '1 signed in'], steps[0].closest('section'));
+      t.expect('Work subscription', t.find('.topbar .account-indicator'));
+    });
+
+    // 4. An exact request from the form, through the queue, to the opened pull.
+    await ui(async () => {
+      const t = window.t;
+      await t.click('Enter exact section');
+      t.expect('Claude is not used and no API key is needed.');
+      const place = await t.fill('Jurisdiction', 'California');
+      await t.waitFor(
+        'the jurisdiction picked by name',
+        () => place.value === 'california' && t.has('No saved code list for California yet'),
+      );
+      await t.click('Read the list from UpCodes (one page load)');
+      await t.waitFor('the code list', () => t.has('2 saved codes for California'));
+      const code = await t.fill('Code', 'Example Electrical Code 2022');
+      await t.waitFor(
+        'the code picked by title, with its edition',
+        () =>
+          code.value === 'example-electrical-code-2022' && t.control('Edition (year)').value === '2022',
+      );
+      await t.fill('Section', '695.3');
+      await t.click('Start');
+      await t.waitFor('the outcome', () => t.panel() && t.text(t.panel()).includes('Finished'));
+      t.expect(
+        [
+          'Resolved without Claude: example-electrical-code-2022 § 695.3 (california).',
+          'Queued. The pull runs at a human pace.',
+          'Resolved without Claude. No tokens were used.',
+        ],
+        t.panel(),
+      );
+      await t.click('Open pull', t.panel, 90000);
+      await t.waitFor('the viewer', () => t.find('h1', (el) => t.text(el) === 'Section 695.3'));
+      t.expect([/Pulled .+ · Work subscription/, 'Needs review', 'As adopted by the jurisdiction']);
+      t.expect(/Source-standard pointers \(\d+\) · not followed/);
+      const cited = (section) => t.find('.reference-list li', (li) => li.dataset.reference === section);
+      t.expect('Part of this pull', cited('695.3(A)(1)'));
+      if (t.button('Queue pull', cited('695.3(A)(1)')))
+        throw Error('A part of this section is offered as a separate pull.');
+      await t.click('Queue pull', () => cited('695.4(B)(2)'));
+      await t.waitFor('the queued cross-reference', () => t.has('§ 695.4(B)(2) is in the pull queue.'));
+      await t.waitFor(
+        'the pulled cross-reference',
+        () =>
+          t.text(cited('695.4(B)(2)')).includes('In your library · pulled') &&
+          t.button('Open pull', cited('695.4(B)(2)')),
+        90000,
+      );
+      t.plainCopy();
+    });
+    await shot('06-viewer.png');
+    await shot('06-viewer-whole.png', true);
+    assert.deepEqual(
+      siteA.state.requests.filter((p) => !p.startsWith('/viewer/')),
+      ['/', '/codes/california'],
+      'the code list was read once, on request',
+    );
+    assert.equal(claude.state.calls.length, 0, 'exact requests never call Claude');
+
+    // Asking for the same section again is answered from the library: no page is loaded.
+    const loadsSoFar = siteA.state.requests.length;
+    await ui(async () => {
+      const t = window.t;
+      await t.startExact({ section: '695.3', account: 'Work subscription' });
+      t.expect(
+        [
+          'Already in the library. No page was loaded.',
+          '§ 695.3 is already in your library.',
+          /Already in your library · pulled \w+ \d+, \d{4}/,
+          'Already in library',
+        ],
+        t.panel(),
+      );
+      if (!t.button('Open pull', t.panel()))
+        throw Error('A saved section cannot be opened from the request.');
+    });
+    assert.equal(siteA.state.requests.length, loadsSoFar, 'the saved section loaded no page');
+
+    // A typed slug, a source page address and model text; then a subsection that the page prints
+    // without a heading of its own, which is narrowed and says so.
+    await ui(async (address) => {
+      const t = window.t;
+      await t.startExact({
+        section: '903.4',
+        account: 'Work subscription',
+        jurisdiction: 'colorado',
+        code: 'example-fire-code-2024',
+        edition: '2024',
+        basis: 'model_via_unamended_page',
+        sourceUrl: address,
+      });
+      t.expect([
+        'Colorado',
+        'No saved code list for Colorado yet. Type the code’s short name from the page address',
+      ]);
+      await t.waitFor('the fire code pull', () => t.button('Open pull', t.panel()), 90000);
+      await t.startExact({ section: '695.4(B)(1)(a)', account: 'Work subscription' });
+      await t.click('Open pull', t.panel, 90000);
+      await t.waitFor('the narrowed pull', () =>
+        t.find('h1', (el) => t.text(el) === 'Section 695.4(B)(1)'),
+      );
+      t.expect([
+        'Note on this pull:',
+        'The page prints no separate heading for § 695.4(B)(1)(a).',
+        'Notes are never printed in the documents.',
+      ]);
+    }, fixture.origin + fixture.chapter9);
+
+    // 5. A plain-language request: Claude asks one question, answered with an option button.
+    claude.state.turns = [
+      () => [
+        call('ask_user', {
+          question: 'Which edition of the Example Electrical Code?',
+          options: ['2022', '2019'],
+        }),
+      ],
+      (r) => {
+        assert.equal(r[0].user_answer ?? r[0].answer, '2022', JSON.stringify(r[0]));
+        return [
+          call('resolve_code', {
+            code_name: 'Example Electrical Code',
+            edition: '2022',
+            jurisdiction: 'california',
+            section: '695.4(B)',
+          }),
+        ];
+      },
+      (r) => [call('enqueue', { single: { ref: r[0].candidates[0].ref, account_id: A.id } })],
+      (r) => {
+        assert.equal(r[0].job_ids.length, 1, JSON.stringify(r[0]));
+        return 'Queued § 695.4(B). It will appear in the library when the pull finishes.';
+      },
+    ];
+    await ui(async () => {
+      const t = window.t;
+      await t.go('New request');
+      await t.click('Use a written request');
+      await t.fill('Your request', 'Example Electrical Code 695.4(B) in California');
+      await t.click('Start');
+      await t.waitFor('the question', () => t.panel() && t.text(t.panel()).includes('Waiting for you'));
+      t.expect(['Which edition of the Example Electrical Code?', 'Waiting for your answer.'], t.panel());
+      if (!t.button('2022', t.panel()) || !t.button('2019', t.panel()) || !t.button('Stop', t.panel()))
+        throw Error('The question does not offer its answers and Stop.');
+      if (!t.control('Or answer in your own words', t.panel()) || t.button('Send answer', t.panel()))
+        throw Error('The question needs a text field, with Send held back until something is typed.');
+      if (!t.find('.nav-item .nav-alert', () => true, document))
+        throw Error('The navigation does not show that a request is waiting.');
+      if (t.panel().querySelector('[role="log"]')?.getAttribute('aria-live') !== 'polite')
+        throw Error('The progress log is not a live region.');
+      t.panel().scrollIntoView({ block: 'start' });
+    });
+    await shot('02-run.png');
+    const asked = claude.state.calls.length;
+    await ui(async () => {
+      const t = window.t;
+      await t.click('2022', t.panel);
+      await t.waitFor('the finished request', () => t.text(t.panel()).includes('Finished'));
+      t.expect(
+        [
+          'You answered: 2022',
+          'Queued § 695.4(B). It will appear in the library when the pull finishes.',
+          /Claude · claude-sonnet-5-5 · 4 steps · [\d.,]+K? tokens · est\. /,
+        ],
+        t.panel(),
+      );
+      await t.waitFor('the pulled section', () => t.button('Open pull', t.panel()), 90000);
+      t.expect('Done', t.panel());
+      const usage = t.text(t.find('.topbar .token-meter'));
+      if (!/^Claude · [\d.]+K tokens · est\. (under )?\$[\d.]+ this month$/.test(usage))
+        throw Error('The usage chip reads: ' + usage);
+      t.expect(['Recent requests', 'Example Electrical Code 695.4(B) in California']);
+    });
+    assert.equal(asked, 1, 'nothing ran while the question was open');
+    assert.equal(claude.state.turns.length, 0, 'every recorded turn was used');
+
+    // A request that reaches its limit stops and asks. The user decides whether it continues.
+    await ui(async () => {
+      const t = window.t;
+      await t.go('Settings');
+      t.type(document.querySelector('input[name="budgets.requestIterations"]'), '2');
+      await t.waitFor('the unsaved change', () => t.has('You have unsaved changes.'));
+      await t.click('Save settings');
+      await t.waitFor('the saved limit', () => t.has('Everything is saved.'));
+      await t.idle();
+    });
+    assert.equal(store.settings().budgets.requestIterations, 2);
+    claude.state.turns = [
+      () => [call('search_library', { query: 'sample pump continuity' })],
+      () => [call('search_library', { query: 'sample pump power' })],
+      () => 'Both sections are already in your library.',
+    ];
+    await ui(async () => {
+      const t = window.t;
+      const fresh = t.fresh;
+      await t.go('New request');
+      await t.fill('Your request', 'What do I already have about sample pump continuity?');
+      t.markShown();
+      await t.click('Start');
+      await t.waitFor(
+        'the limit question',
+        () => fresh() && t.text(fresh()).includes('Waiting for you'),
+      );
+      t.expect(
+        [
+          'This run reached its limit of 2 tool rounds. Continue with another allowance of the same size?',
+          'Reached a limit. Waiting for your decision.',
+          'You can change these limits in Settings, under Claude.',
+        ],
+        fresh(),
+      );
+      const offered = t.all('button', fresh()).map(t.text);
+      if (offered.join() !== 'Continue,Stop') throw Error('The limit question offers: ' + offered);
+      if (t.all('input', fresh()).length) throw Error('A limit question offers free text.');
+      await t.click('Continue', fresh);
+      await t.waitFor('the continued request', () => t.text(fresh()).includes('Finished'));
+      t.expect(
+        ['Continuing with another allowance.', 'Both sections are already in your library.', '3 steps'],
+        fresh(),
+      );
+    });
+    assert.equal(claude.state.turns.length, 0);
+    await ws.settings({ budgets: { requestIterations: 14 } });
+
+    // A working request can be stopped, and a stopped or refused request can be picked up again.
+    claude.state.turns = [() => hang];
+    const beforeRefusal = claude.state.calls.length + 1;
+    await ui(async () => {
+      const t = window.t;
+      const fresh = t.fresh;
+      await t.fill('Your request', 'A slow question about standby samples');
+      t.markShown();
+      await t.click('Start');
+      await t.waitFor('the working request', () => fresh() && t.text(fresh()).includes('Working'));
+      t.expect('Pages load at a human pace, so this can take a minute.', fresh());
+      if (t.control('Your request').value !== '') throw Error('The form kept the started request.');
+      await t.click('Stop', fresh);
+      await t.waitFor(
+        'the stopped request',
+        () => t.text(fresh()).includes('Stopped') && !t.button('Stop', fresh()),
+      );
+      await t.click('Edit and start again', fresh);
+      await t.waitFor(
+        'the request back in the box',
+        () => t.control('Your request').value === 'A slow question about standby samples',
+      );
+      // A request that carries a password is refused before anything is sent.
+      await t.fill('Your request', 'fire pump sections, my password: hunter2-very-secret');
+      t.markShown();
+      await t.click('Start');
+      await t.waitFor(
+        'the refused request',
+        () => fresh() && t.text(fresh()).includes('Could not finish'),
+      );
+      t.expect('Remove the credential from the request before sending it to Claude.', fresh());
+      await t.fill('Your request', '');
+    });
+    assert.equal(claude.state.calls.length, beforeRefusal, 'a request with a password is never sent');
+
+    // 6. A project: notes, a drafted plan, a corrected fact, a re-plan, edits, approval, the queue.
+    const notes =
+      'Two-storey lab building in Sacramento, California. Example Electrical Code 2022 applies. ' +
+      'One electric fire pump with a standby generator.';
+    const facts = (stories, storiesQuote) => ({
+      location: {
+        city: {
+          id: 'city',
+          value: 'Sacramento',
+          confidence: 'stated',
+          source_quote: 'Sacramento, California',
+        },
+        state: {
+          id: 'state',
+          value: 'California',
+          confidence: 'stated',
+          source_quote: 'Sacramento, California',
+        },
+      },
+      adopted_codes: [
+        {
+          id: 'code',
+          value: { code_name: 'Example Electrical Code', edition: '2022' },
+          confidence: 'stated',
+          source_quote: 'Example Electrical Code 2022 applies',
+        },
+      ],
+      occupancy: {},
+      building: {
+        stories: { id: 'stories', value: stories, confidence: 'stated', source_quote: storiesQuote },
+      },
+      fire_protection: {
+        fire_pump: {
+          id: 'pump',
+          value: { present: true, driver: 'electric' },
+          confidence: 'stated',
+          source_quote: 'One electric fire pump',
+        },
+        // The notes never say this, so it cannot be shown as stated.
+        sprinklers: {
+          id: 'sprinklers',
+          value: { present: true },
+          confidence: 'stated',
+          source_quote: 'fully sprinklered',
+        },
+      },
+      electrical: {
+        generators: {
+          id: 'gen',
+          value: { present: true, purpose: 'standby' },
+          confidence: 'stated',
+          source_quote: 'standby generator',
+        },
+      },
+      hazardous: {},
+      other: [],
+      open_questions: [],
+    });
+    const planned = (reasonFor6955) =>
+      call('plan_pulls', {
+        title: 'Sacramento lab building',
+        items: [
+          {
+            code_name: 'Example Electrical Code',
+            edition: '2022',
+            jurisdiction: 'california',
+            section: '695.4',
+            reason: 'Continuity of power for the electric fire pump.',
+            evidence_fact_ids: ['pump'],
+          },
+          {
+            code_name: 'Example Electrical Code',
+            edition: '2022',
+            jurisdiction: 'california',
+            section: '695.5',
+            reason: reasonFor6955,
+            evidence_fact_ids: ['pump'],
+          },
+        ],
+      });
+    claude.state.turns = [
+      () => [call('record_project_facts', facts(2, 'Two-storey'))],
+      (r) => {
+        assert.equal(r[0].ok, true, JSON.stringify(r[0]));
+        return [planned('Transformers serving the fire pump.')];
+      },
+      (r) => {
+        assert.equal(r[0].accepted, 2, JSON.stringify(r[0]));
+        return [call('enqueue', { plan_id: r[0].plan_id })];
+      },
+      (r) => {
+        assert.equal(r[0].error.code, 'not_approved');
+        return 'Drafted 2 sections for the Sacramento lab building. The plan awaits your approval.';
+      },
+    ];
+    await ui(async (text) => {
+      const t = window.t;
+      await t.go('New request');
+      await t.click('Project plan');
+      await t.fill('Project description', text);
+      const start = () => t.find('button', (el) => t.text(el) === 'Start');
+      t.expect('Your project notes are sent to the Anthropic API.');
+      if (!start().disabled) throw Error('Project notes can be sent before the notice is acknowledged.');
+      t.control('I understand that my notes leave this computer').click();
+      await t.click('Start');
+      await t.click('Review plan', t.panel, 60000);
+      await t.waitFor('the plan review', () => t.find('h1', (el) => t.text(el) === 'Review plan'));
+
+      // Facts come before the sections, and anything Claude was not told is marked.
+      const fact = (label) =>
+        t.find('.facts-table tbody tr', (tr) => t.text(tr.querySelector('th')) === label);
+      const table = t.find('.facts-table');
+      const items = t.find('.items-table');
+      if (!(table.compareDocumentPosition(items) & Node.DOCUMENT_POSITION_FOLLOWING))
+        throw Error('The facts do not come before the sections.');
+      const guessed = fact('Fire protection · Sprinklers');
+      if (guessed.dataset.confidence !== 'inferred' || !guessed.classList.contains('row-attention'))
+        throw Error('An inferred fact is not marked.');
+      t.expect(['Inferred', 'Claude worked this out. Check it.', 'which is not in your notes'], guessed);
+      t.expect(['1 fact is inferred or unknown.', 'One electric fire pump']);
+      const pump = fact('Fire protection · Fire pump').querySelector('input');
+      if (
+        pump.value !== 'Present: Yes; Driver: electric' ||
+        pump.getAttribute('aria-label') !== 'Value for Fire protection · Fire pump'
+      )
+        throw Error('The fire pump fact reads: ' + pump.value);
+      if (fact('Building · Stories').dataset.confidence !== 'stated')
+        throw Error('A stated fact is marked.');
+
+      // Correct a fact and say more, then have Claude plan again.
+      t.type(fact('Building · Stories').querySelector('input'), '3');
+      await t.fill('Anything to add before a re-plan', 'The building has three storeys.');
+    }, notes);
+    assert.equal(claude.state.turns.length, 0);
+    assert.equal(claude.state.calls.at(-1).model, 'claude-opus-5-5', 'planning uses its own model');
+    const draftId = (await ws.state()).plans.find((p) => p.title === 'Sacramento lab building').id;
+    assert.equal(
+      (await ws.state()).jobs.filter((j) => j.planId === draftId).length,
+      0,
+      'nothing is queued before approval',
+    );
+
+    let replanned = '';
+    claude.state.turns = [
+      (r, body) => {
+        replanned = JSON.stringify(body.messages);
+        return [call('record_project_facts', facts(3, 'Building · Stories: 3'))];
+      },
+      () => [planned('Transformers serving the fire pump, as corrected.')],
+      () => 'Planned again with three storeys.',
+    ];
+    await ui(async () => {
+      const t = window.t;
+      await t.click('Re-plan');
+      await t.waitFor(
+        'the revised plan',
+        () => t.has('Plan revised. Review it before you approve.'),
+        60000,
+      );
+      const fact = (label) =>
+        t.find('.facts-table tbody tr', (tr) => t.text(tr.querySelector('th')) === label);
+      const stories = fact('Building · Stories');
+      if (stories.querySelector('input').value !== '3' || stories.dataset.confidence !== 'stated')
+        throw Error('The corrected fact did not survive the re-plan.');
+      t.expect('Transformers serving the fire pump, as corrected.');
+      t.expect(['Project plan', 'Finished', 'Planned again with three storeys.'], t.panel());
+      await t.click('Hide the re-plan progress');
+
+      // Edit one section, add one, set the cross-reference limits.
+      const row = (label) => t.find('.items-table tbody tr', (tr) => t.text(tr).includes(label));
+      t.expect(
+        ['From your notes: Fire protection · Fire pump', 'Will be pulled', 'As adopted'],
+        row('§ 695.5'),
+      );
+      await t.click('Edit § 695.5');
+      await t.fill('Why this section', 'Transformer sizing for the fire pump.');
+      await t.click('Apply changes');
+      await t.waitFor('the edited section', () =>
+        t.text(row('§ 695.5')).includes('Transformer sizing for the fire pump.'),
+      );
+      await t.click('Add section');
+      await t.waitFor(
+        'the prefilled code',
+        () => t.control('Code')?.value === 'example-electrical-code-2022',
+      );
+      await t.fill('Section', '695.1');
+      await t.fill('Why this section', 'Scope of the fire pump article.');
+      await t.click('Add to plan');
+      await t.waitFor('the added section', () => t.text(row('§ 695.1')).includes('Added by you'));
+      const include = row('§ 695.1').querySelector('input[type="checkbox"]');
+      include.click();
+      await t.waitFor('two selected sections', () => t.has('2 sections selected'));
+      include.click();
+      // A section that is already saved shows its pull date and needs no page load.
+      await t.click('Add section');
+      await t.fill('Section', '695.3');
+      await t.fill('Why this section', 'Power sources, for comparison.');
+      await t.click('Add to plan');
+      await t.waitFor('the saved section', () =>
+        /In library Pulled \w+ \d+, \d{4}/.test(t.text(row('§ 695.3'))),
+      );
+      t.expect('4 sections selected · 1 already in your library');
+      await t.click('Remove § 695.3');
+      await t.waitFor('the removed section', () => !row('§ 695.3'));
+      t.type(document.querySelector('input[name="maxXrefDepth"]'), '1');
+      t.type(document.querySelector('input[name="maxXrefTotal"]'), '3');
+      await t.waitFor('the estimate', () => t.has('3 sections selected · 0 already in your library'));
+      t.expect([
+        '3 sections will be read from UpCodes: about 48 seconds at your pacing, one page load about every 16 seconds.',
+        'Cross-references can add up to 3 more, about 48 seconds more at most.',
+        'References to other standards are listed in each pull and never followed.',
+      ]);
+      await t.click('Save draft');
+      await t.waitFor('the saved draft', () => t.has('Draft saved.'));
+      await t.idle();
+      window.scrollTo(0, 0);
+      t.plainCopy();
+    });
+    await shot('03-plan.png');
+    await shot('03-plan-whole.png', true);
+    assert.equal(claude.state.turns.length, 0);
+    for (const words of [
+      'Corrections from me',
+      'Building · Stories: 3',
+      'The building has three storeys.',
+    ])
+      assert.ok(replanned.includes(words), 'the re-plan carried: ' + words);
+    let plan = store.plan(draftId);
+    assert.equal(plan.status, 'draft');
+    assert.equal(plan.facts.find((f) => f.id === 'stories').value, '3');
+    assert.deepEqual(
+      plan.items.map((i) => [i.section, i.included, i.reason]),
+      [
+        ['695.4', true, 'Continuity of power for the electric fire pump.'],
+        ['695.5', true, 'Transformer sizing for the fire pump.'],
+        ['695.1', true, 'Scope of the fire pump article.'],
+      ],
+    );
+    assert.deepEqual([plan.maxXrefDepth, plan.maxXrefTotal, plan.maxXrefPerParent], [1, 3, 5]);
+
+    const modelCalls = claude.state.calls.length;
+    await ui(async () => {
+      const t = window.t;
+      await t.click('Approve & run');
+      await t.waitFor('the queue', () => t.find('h1', (el) => t.text(el) === 'Pull queue'));
+      const bar = () => t.find('.plan-progress', (el) => el.dataset.plan === 'Sacramento lab building');
+      await t.waitFor('the plan progress', () => bar() && /\d of \d done/.test(t.text(bar())));
+      await t.waitFor('the finished plan', () => t.text(bar()).includes('4 of 4 done'), 120000);
+      const progress = bar().querySelector('[role="progressbar"]');
+      if (
+        progress.getAttribute('aria-valuenow') !== '4' ||
+        progress.getAttribute('aria-valuemax') !== '4'
+      )
+        throw Error('The progress bar does not report 4 of 4.');
+      await t.click('Show only this plan', bar);
+      const rows = await t.waitFor('the four pulls of the plan', () => {
+        const found = t.all('.job-row');
+        return found.length === 4 && found.every((row) => t.text(row).includes('Done')) && found;
+      });
+      const followed = rows.find((row) => row.dataset.section === '700.12');
+      t.expect(['Cross-reference', 'Why: Referenced by § 695.4.', 'Attempt 1 of'], followed);
+      if (rows.some((row) => !t.button('Open pull', row)))
+        throw Error('A finished pull cannot be opened.');
+      if (t.find('.job-row [role="status"]') === undefined)
+        throw Error('Job states are not live regions.');
+      t.type(t.find('select[aria-label="Filter by plan"]'), '');
+      t.plainCopy();
+    });
+    assert.equal(claude.state.calls.length, modelCalls, 'the queue needs no model');
+    plan = store.plan(draftId);
     assert.equal(plan.status, 'complete');
     assert.deepEqual(
-      plan.items.filter((i) => i.included).map((i) => i.section),
-      ['695.1'],
+      plan.items.map((i) => [i.section, i.origin]),
+      [
+        ['695.4', 'project_fact'],
+        ['695.5', 'project_fact'],
+        ['695.1', 'user'],
+        ['700.12', 'xref'],
+      ],
     );
-    assert.deepEqual(
-      store.jobs().map((j) => [j.pullId, j.fromCache, j.status]),
-      [[capture.id, true, 'complete']],
-    );
-    // Reopening an approved plan must show evidence from its job, even after library replacement.
-    const replacementId = randomUUID();
-    store.saveResult({
-      ...capture,
-      id: replacementId,
-      report: { checks: {}, stats: { gaps: 0 }, status: 'verified', warnings: [] },
-      tree: { ...capture.tree, blocks: capture.tree.blocks.filter((b) => b.type !== 'gap') },
+
+    // 7. Sign-in expires. The pull stops, nothing moves to another account, and the user signs in and retries.
+    siteA.state.expired = true;
+    await ui((request) => window.t.startExact(request), {
+      section: '695.1',
+      account: 'Work subscription',
+      refresh: true,
     });
-    assert.equal(store.cache(capture.target).id, replacementId);
-    assert.equal(store.summary(store.pullRow(replacementId)).gapCount, 0);
-    await win.loadFile(path.join(project, 'dist/ui/index.html'));
-    await review(true);
-    await checkStopPlanning(ws, win, store);
+    let job = await jobIn('695.1', 'blocked');
+    assert.equal(job.blockedReason, 'session_expired');
+    await ui(async (id) => {
+      const t = window.t;
+      const banner = () => t.find('.banner-signin', () => true, document);
+      await t.waitFor('the sign-in banner', banner);
+      t.expect(
+        [
+          'Sign in to Work subscription to continue.',
+          '1 pull is waiting for this account.',
+          'CodePull never moves them to another account by itself.',
+        ],
+        banner(),
+      );
+      await t.go('Pull queue');
+      const row = () => t.find('.job-row', (el) => el.dataset.job === id);
+      await t.waitFor('the stopped pull', () => row() && t.text(row()).includes('Needs attention'));
+      t.expect(
+        ['Sign-in expired', 'Sign in again in the account window', 'Work subscription is not signed in'],
+        row(),
+      );
+      for (const name of ['Sign in', 'Retry', 'Re-assign to…', 'Capture by hand', 'Cancel'])
+        if (!t.button(name, row())) throw Error('A stopped pull does not offer ' + name + '.');
+      const states = t.find('select[aria-label="Filter by state"]');
+      t.type(states, 'attention');
+      await t.waitFor(
+        'only the pull that needs attention',
+        () => t.all('.job-row').length === 1 && row(),
+      );
+      t.type(states, 'done');
+      await t.waitFor('only finished pulls', () => t.all('.job-row').length > 1 && !row());
+      t.type(states, '');
+      await t.waitFor('every pull again', row);
+      window.scrollTo(0, 0);
+    }, job.id);
+    await shot('04-queue.png');
+    await shot('04-queue-whole.png', true);
+    assert.ok(notices.some(([title]) => /Sign-in needed for Work subscription/.test(title)));
+    await ui(async (id) => {
+      const t = window.t;
+      const row = () => t.find('.job-row', (el) => el.dataset.job === id);
+      await t.click('Sign in', row);
+      await t.waitFor('the open account window', () => t.button('I have signed in', row()));
+    }, job.id);
+    siteA.state.expired = false;
+    await ws.driver.show(A.id, 'Work subscription', fixture.origin + '/home'); // the user signs in
+    await ui(async (id) => {
+      const t = window.t;
+      const row = () => t.find('.job-row', (el) => el.dataset.job === id);
+      await t.click('I have signed in', row);
+      await t.waitFor('the banner to clear', () => !document.querySelector('.banner-signin'));
+      t.expect('Needs attention', row());
+      await t.click('Retry', row);
+      await t.waitFor(
+        'the retried pull',
+        () => t.text(row()).includes('Done') && t.button('Open pull', row()),
+        90000,
+      );
+    }, job.id);
+    assert.equal((await ws.state()).jobs.find((j) => j.id === job.id).accountId, A.id);
+
+    // A second account. Only an explicit choice moves a stopped pull to it.
+    await ui(async () => {
+      const t = window.t;
+      await t.go('Accounts');
+      await t.click('Add account');
+      await t.fill('Name for this account', 'Second seat');
+      await t.click('Add account');
+      await t.waitFor('the second account', () =>
+        t.find('.job-row', (el) => el.dataset.account === 'Second seat'),
+      );
+    });
+    const B = (await ws.state()).accounts.find((a) => a.label === 'Second seat');
+    const siteB = serve(B.id);
+    await ui(async () => {
+      const t = window.t;
+      const row = () => t.find('.job-row', (el) => el.dataset.account === 'Second seat');
+      await t.click('Open sign-in window', row);
+      await t.click('Done, check sign-in', row);
+      await t.waitFor('the second sign-in', () => t.text(row()).includes('Signed in'));
+      if (!t.button('Make default', row()))
+        throw Error('The second account cannot be made the default.');
+    });
+    siteA.state.paywalled = true;
+    await ui((request) => window.t.startExact(request), {
+      section: '700.16',
+      account: 'Work subscription',
+      refresh: true,
+    });
+    job = await jobIn('700.16', 'blocked');
+    assert.equal(job.blockedReason, 'paywall');
+    assert.equal(
+      siteB.state.requests.filter((p) => p.startsWith('/viewer/')).length,
+      0,
+      'nothing moved by itself',
+    );
+    await ui(async (id) => {
+      const t = window.t;
+      await t.go('Pull queue');
+      const row = () => t.find('.job-row', (el) => el.dataset.job === id);
+      await t.waitFor(
+        'the subscription stop',
+        () => row() && t.text(row()).includes('Subscription needed'),
+      );
+      t.expect(['CodePull never purchases or signs up.', 'Work subscription is stopped.'], row());
+      if (!t.button('Resume account', row()))
+        throw Error('A stopped account cannot be resumed from the queue.');
+      await t.click('Re-assign to…', row);
+      const dialog = await t.waitFor('the re-assign dialog', () =>
+        document.querySelector('dialog[open]'),
+      );
+      t.expect(
+        [
+          '§ 700.16',
+          'belongs to Work subscription',
+          'CodePull never moves a pull to another account by itself.',
+        ],
+        dialog,
+      );
+      const choice = t.control('Move it to');
+      if ([...choice.options].map((o) => o.text).join() !== 'Second seat · signed in')
+        throw Error('The account picker offers: ' + [...choice.options].map((o) => o.text));
+    }, job.id);
+    await shot('10-reassign.png');
+    await ui(async (id) => {
+      const t = window.t;
+      const row = () => t.find('.job-row', (el) => el.dataset.job === id, document);
+      await t.click('Re-assign');
+      await t.waitFor('the move', () => t.has('Moved to Second seat. It is back in the queue.'));
+      await t.waitFor(
+        'the pull by the second account',
+        () => t.text(row()).includes('Done') && t.text(row()).includes('Second seat'),
+        90000,
+      );
+    }, job.id);
+    assert.ok(store.logs().some((entry) => entry.event === 'manual_reassign'));
+    assert.equal((await ws.state()).jobs.find((j) => j.id === job.id).accountId, B.id);
+    siteA.state.paywalled = false;
+    await ui(async () => {
+      const t = window.t;
+      await t.go('Accounts');
+      const row = () => t.find('.job-row', (el) => el.dataset.account === 'Work subscription');
+      t.expect(['Stopped', 'The site stopped this account'], row());
+      await t.click('Resume', row);
+      await t.waitFor(
+        'the resumed account',
+        () => t.has('Work subscription resumed.') && !t.button('Resume', row()),
+      );
+    });
+
+    // 8. The site asks one account to slow down: every account pauses until the user resumes.
+    siteA.state.limited = true;
+    await ui((request) => window.t.startExact(request), {
+      section: '695.5',
+      account: 'Work subscription',
+      refresh: true,
+    });
+    job = await jobIn('695.5', 'blocked');
+    assert.equal(job.blockedReason, 'rate_limited');
+    assert.equal((await ws.state()).automation.sitePaused, true);
+    await ui(async (id) => {
+      const t = window.t;
+      const banner = () => t.find('.banner-site', () => true, document);
+      await t.waitFor('the site-paused banner', banner);
+      t.expect(
+        ['Pulling is paused for every account.', 'complete it yourself in the account window'],
+        banner(),
+      );
+      await t.go('Pull queue');
+      if (!t.button('Resume', t.find('.page-title')) || t.button('Pause all'))
+        throw Error('The queue does not offer Resume while the site is paused.');
+      const row = () => t.find('.job-row', (el) => el.dataset.job === id);
+      t.expect(['Asked to slow down', 'Needs attention'], row());
+      t.expect(
+        ['Stopped', /Page loads this hour \d+ of 40/],
+        t.find('.pace-card', (el) => el.dataset.account === 'Work subscription'),
+      );
+    }, job.id);
+    siteA.state.limited = false;
+    await ui(async (id) => {
+      const t = window.t;
+      await t.click('Resume', () => t.find('.banner-site', () => true, document));
+      await t.waitFor(
+        'the banner to clear',
+        () => !document.querySelector('.banner-site') && t.button('Pause all'),
+      );
+      const row = () => t.find('.job-row', (el) => el.dataset.job === id);
+      await t.click('Resume account', row);
+      await t.waitFor('the resumed account', () => !t.button('Resume account', row()));
+      await t.idle();
+      await t.click('Retry', row);
+      await t.waitFor('the retried pull', () => t.text(row()).includes('Done'), 90000);
+      // Pause all holds the queue, with its own banner, until Resume.
+      await t.click('Pause all');
+      const held = () => t.find('.banner-paused', () => true, document);
+      await t.waitFor('the paused banner', held);
+      t.expect('The pull queue is paused.', held());
+      await t.click('Resume queue', held);
+      await t.waitFor(
+        'the queue to resume',
+        () => !document.querySelector('.banner-paused') && t.button('Pause all'),
+      );
+    }, job.id);
+    assert.equal((await ws.state()).automation.sitePaused, false);
+    assert.equal((await ws.state()).paused, false);
+
+    // 9. Pacing: while a page load waits its turn the countdown shows, and a running pull can be cancelled.
+    clock.hold = true;
+    await ui((request) => window.t.startExact(request), {
+      section: '700.12',
+      account: 'Work subscription',
+      refresh: true,
+    });
+    job = await jobIn('700.12', 'searching');
+    await ui(async (id) => {
+      const t = window.t;
+      await t.go('Pull queue');
+      const card = () => t.find('.pace-card', (el) => el.dataset.account === 'Work subscription');
+      const seconds = () => Number(/Next page load in (\d+) s/.exec(t.text(card()))?.[1]);
+      await t.waitFor('the countdown', () => card() && seconds() > 0);
+      t.expect(
+        [
+          'Waiting before the next page load',
+          /Page loads this hour \d+ of 40/,
+          /Page loads today \d+ of 250/,
+        ],
+        card(),
+      );
+      const first = seconds();
+      await t.waitFor('the countdown to move', () => seconds() < first, 5000);
+      const row = () => t.find('.job-row', (el) => el.dataset.job === id);
+      t.expect('Finding the page', row());
+      if (t.button('Retry', row()) || t.button('Capture by hand', row()))
+        throw Error('A running pull offers more than Cancel.');
+      await t.click('Cancel', row);
+      await t.waitFor('the cancel dialog', () =>
+        t.has('The pull in progress stops and nothing is saved.'),
+      );
+      await t.click('Cancel pull');
+      await t.waitFor(
+        'the cancelled pull',
+        () => t.text(row()).includes('Cancelled') && t.has('Pull cancelled.'),
+      );
+    }, job.id);
+    clock.hold = false;
+
+    // 10. Assisted access: nothing is opened by the app; the user opens, highlights and captures.
+    await ui(async () => {
+      const t = window.t;
+      await t.go('Settings');
+      t.find('label.choice', (el) => t.text(el).startsWith('Assisted'))
+        .querySelector('input')
+        .click();
+      await t.waitFor('the unsaved change', () => t.has('You have unsaved changes.'));
+      await t.click('Save settings');
+      await t.waitFor('the saved mode', () => t.has('Settings saved.') && t.has('Everything is saved.'));
+      await t.idle();
+    });
+    assert.equal(store.settings().automationMode, 'assistive');
+    const loads = siteA.state.requests.length;
+    await ui((request) => window.t.startExact(request), {
+      section: '700.12',
+      account: 'Work subscription',
+      refresh: true,
+    });
+    job = await jobIn('700.12', 'queued');
+    await ui(async (id) => {
+      const t = window.t;
+      t.expect('Queued for capture by hand in the pull queue.', t.panel());
+      await t.go('Pull queue');
+      t.expect([
+        'You open each source page and highlight the section.',
+        'Assisted access is on, so CodePull opens no page by itself.',
+      ]);
+      if (document.querySelector('.pace-card'))
+        throw Error('Automatic pacing is shown in assisted access.');
+      const row = () => t.find('.job-row', (el) => el.dataset.job === id);
+      t.expect(['Waiting', 'highlight the whole section'], row());
+      if (!t.button('Capture selection', row())) throw Error('The capture step is missing.');
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      window.scrollTo(0, 0);
+    }, job.id);
+    await shot('09-assisted-queue.png');
+    assert.equal(siteA.state.requests.length, loads, 'assisted access loaded nothing by itself');
+    assert.equal((await ws.state()).jobs.find((j) => j.id === job.id).status, 'queued');
+    await ui(async (id) => {
+      const t = window.t;
+      await t.click('Open source page', () => t.find('.job-row', (el) => el.dataset.job === id));
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      await t.idle();
+    }, job.id);
+    await ws.driver.evaluate(A.id, () => {
+      // The user highlights § 700.12, from its heading to the next section.
+      const range = document.createRange();
+      range.setStartBefore(document.getElementById('700.12'));
+      range.setEndBefore(document.getElementById('700.16'));
+      const selection = getSelection();
+      selection.removeAllRanges();
+      selection.addRange(range);
+      return true;
+    });
+    await ui(async (id) => {
+      const t = window.t;
+      const row = () => t.find('.job-row', (el) => el.dataset.job === id);
+      await t.click('Capture selection', row);
+      await t.waitFor(
+        'the captured section',
+        () => t.has('Captured and saved to the library.') && t.text(row()).includes('Done'),
+        90000,
+      );
+      await t.click('Open pull', row);
+      await t.waitFor('the captured pull', () => t.find('h1', (el) => t.text(el) === 'Section 700.12'));
+      // Back to automated access, and close the account window the user opened.
+      await t.go('Accounts');
+      const account = () => t.find('.job-row', (el) => el.dataset.account === 'Work subscription');
+      await t.click('Done, check sign-in', account);
+      await t.waitFor('the closed window', () => !t.text(account()).includes('Window open'));
+      await t.idle();
+      await t.go('Settings');
+      t.find('label.choice', (el) => t.text(el).startsWith('Automated'))
+        .querySelector('input')
+        .click();
+      await t.waitFor('the unsaved change', () => t.has('You have unsaved changes.'));
+      await t.click('Save settings');
+      await t.waitFor('automated access again', () => t.has('Everything is saved.'));
+      await t.idle();
+    }, job.id);
+    const captured = (await ws.state()).jobs.find((j) => j.id === job.id);
+    assert.equal(captured.status, 'complete');
+    assert.deepEqual(tree(captured.pullId).meta.heuristicsUsed, ['user_selected_section_boundary']);
+    assert.equal(store.settings().automationMode, 'automated');
+
+    // 11. The library: every badge, the pull date, and the two clean-up actions.
+    const fire = (await ws.state()).pulls.find((p) => p.target.codeId === 'example-fire-code-2024');
+    assert.equal(fire.isModelText, true);
+    // An old pull whose text has since changed, to see the badges that say so.
+    store.run(
+      "UPDATE pulls SET pulled_at='2025-01-05T10:00:00.000Z',text_changed=1 WHERE id=?",
+      fire.id,
+    );
+    await ws.settings({ stalenessDays: 30 });
+    await ui(async () => {
+      const t = window.t;
+      await t.go('Library');
+      const row = (title) => t.find('tbody tr', (tr) => t.text(tr).includes(title));
+      await t.waitFor(
+        'the stale pull',
+        () => row('Example Fire Code 2024') && t.text(row('Example Fire Code 2024')).includes('Stale'),
+      );
+      t.expect(
+        ['Model text', 'Text changed', 'Stale', '2025', '§ 903.4 · 2024'],
+        row('Example Fire Code 2024'),
+      );
+      t.expect(['Needs review', 'Verified']);
+      if (t.all('tbody tr').length < 10)
+        throw Error('The library lists ' + t.all('tbody tr').length + ' pulls.');
+      t.type(t.find('select[aria-label="Filter by status"]'), 'stale');
+      await t.waitFor('the stale filter', () => t.all('tbody tr').length === 1);
+      t.type(t.find('select[aria-label="Filter by status"]'), '');
+      t.type(t.find('input[type="search"]'), 'standby samples');
+      await t.waitFor(
+        'the search result',
+        () =>
+          t.all('tbody tr').length >= 1 &&
+          t.all('tbody tr').every((tr) => /700\.12|695\.4/.test(t.text(tr))),
+      );
+      t.type(t.find('input[type="search"]'), '');
+      await t.click('Prune history');
+      await t.waitFor('the prune dialog', () => t.has('keeps the newest 3 earlier versions'));
+      await t.click('Prune history');
+      await t.waitFor('the pruned history', () => t.has('Older versions pruned.'));
+      await t.click('Empty trash');
+      await t.waitFor('the trash dialog', () =>
+        t.has('This deletes the documents of pulls you removed'),
+      );
+      await t.click('Empty trash');
+      await t.waitFor('the emptied trash', () => t.has('Trash emptied.'));
+      await t.waitFor('the full list', () => t.all('tbody tr').length >= 10);
+      window.scrollTo(0, 0);
+      t.plainCopy();
+    });
+    await shot('05-library.png');
+    await ui(async () => {
+      const t = window.t;
+      // The whole § 695.4 cites § 700.12, which the plan pulled.
+      const whole = t.all('tbody tr').find((tr) => /§ 695\.4 · 2022/.test(t.text(tr)));
+      whole.querySelector('button.plain-title').click();
+      await t.waitFor('the viewer', () => t.find('h1', (el) => t.text(el) === 'Section 695.4'));
+      const cited = () => t.find('.reference-list li', (li) => li.dataset.reference === '700.12');
+      await t.waitFor(
+        'the cited section',
+        () => cited() && t.text(cited()).includes('In your library · pulled'),
+      );
+      await t.click('Open pull', cited);
+      await t.waitFor('the cited pull', () => t.find('h1', (el) => t.text(el) === 'Section 700.12'));
+      t.expect(/Versions \(\d+\)/);
+      t.plainCopy();
+      await t.go('Accounts');
+      t.expect(
+        /Page loads: \d+ of 40 this hour · \d+ of 250 today/,
+        t.find('.job-row', (el) => el.dataset.account === 'Work subscription'),
+      );
+      window.scrollTo(0, 0);
+      t.plainCopy();
+    });
+    await shot('07-accounts.png');
+    await ui(async () => {
+      const t = window.t;
+      await t.go('Project plans');
+      t.expect(['Sacramento lab building', '4 of 4 done', 'Complete']);
+      t.plainCopy();
+      await t.go('Pull queue');
+      t.plainCopy();
+      await t.go('New request');
+      t.plainCopy();
+      await t.go('Settings');
+      t.expect(/input tokens · [\d,]+ output tokens · estimated cost (under )?\$[\d.]+/);
+      window.scrollTo(0, 0);
+    });
+    await shot('08-settings.png');
+    await shot('08-settings-whole.png', true);
+
+    // 12. The rest of each screen: the sample, a finished plan and its bundle, the other account
+    // actions, diagnostics, and the app without a key.
+    const exportsDir = path.join(workDir, 'exports');
+    fs.mkdirSync(exportsDir);
+    let saveTo = path.join(exportsDir, 'bundle.zip');
+    dialog.showSaveDialog = async () => ({ canceled: false, filePath: saveTo });
+    dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [exportsDir] });
+    await ui(async () => {
+      const t = window.t;
+      await t.go('New request');
+      await t.click('Open sample pull');
+      await t.waitFor('the sample', () => t.find('h1', (el) => t.text(el) === 'Section 210.7'));
+      t.expect('Sample', t.find('.page-title'));
+      if (t.button('Pull again') || t.button('Queue pull'))
+        throw Error('A sample offers pulls from the site.');
+      await t.go('Project plans');
+      await t.click('Sacramento lab building');
+      await t.waitFor('the plan details', () => t.find('h1', (el) => t.text(el) === 'Plan details'));
+      t.expect(['4 of 4 done', 'Complete', 'The facts this plan was drafted from.', 'Cross-reference']);
+      const rows = t.all('.items-table tbody tr');
+      if (
+        rows.length !== 4 ||
+        rows.some((row) => !t.text(row).includes('Done') || !t.button('Open pull', row))
+      )
+        throw Error('The finished plan does not show its four pulls.');
+      if (t.all('.items-table input, .facts-table input, .facts-table select').length)
+        throw Error('An approved plan can still be edited.');
+      await t.click('Export bundle');
+      await t.waitFor(
+        'the exported bundle',
+        () => t.has('Bundle exported to') && t.button('Save ZIP') && t.button('Show in folder'),
+      );
+      await t.idle();
+      await t.click('Save ZIP');
+      await t.waitFor('the ZIP', () => t.has('Bundle ZIP saved.'));
+      await t.idle();
+      window.scrollTo(0, 0);
+      t.plainCopy();
+    });
+    await shot('11-plan-details-whole.png', true);
+    const bundle = fs.readdirSync(exportsDir).find((name) => !name.endsWith('.zip'));
+    for (const name of ['INDEX.md', 'GAPS.md', 'FACTS.md', 'manifest.json'])
+      assert.ok(fs.statSync(path.join(exportsDir, bundle, name)).isFile(), name);
+    assert.ok(fs.statSync(saveTo).size > 2000, 'the bundle ZIP was written');
+
+    saveTo = path.join(exportsDir, 'outline.json');
+    await ui(async () => {
+      const t = window.t;
+      await t.go('Accounts');
+      const row = (label) => t.find('.job-row', (el) => el.dataset.account === label);
+      await t.click('Save page outline', () => row('Work subscription'));
+      await t.waitFor('the saved outline', () =>
+        t.has('Page outline saved. It holds structure only, no text.'),
+      );
+      await t.idle();
+      await t.click('Check now', () => row('Second seat'));
+      await t.idle();
+      await t.click('Rename', () => row('Second seat'));
+      await t.fill('Name for this account', 'Spare seat');
+      await t.click('Save name');
+      await t.waitFor('the renamed account', () => row('Spare seat') && t.has('Account renamed.'));
+      await t.idle();
+      await t.click('Make default', () => row('Spare seat'));
+      await t.waitFor(
+        'the new default',
+        () =>
+          t.text(row('Spare seat')).includes('Default') &&
+          t.button('Make default', row('Work subscription')),
+      );
+      await t.idle();
+      await t.click('Make default', () => row('Work subscription'));
+      await t.waitFor('the first default again', () =>
+        t.text(row('Work subscription')).includes('Default'),
+      );
+      await t.idle();
+      await t.click('Clear browser data', () => row('Spare seat'));
+      await t.waitFor('the clear dialog', () => t.has('deletes its cookies and saved site data'));
+      await t.click('Clear browser data');
+      await t.waitFor(
+        'the cleared account',
+        () =>
+          t.has('Browser data cleared. Sign in to Spare seat again.') &&
+          t.text(row('Spare seat')).includes('Browser data cleared. Sign in again.'),
+      );
+      // A pull for an account that needs a sign-in says so, and offers the sign-in.
+      await t.startExact({ section: '695.1', account: 'Spare seat', refresh: true });
+      await t.go('Pull queue');
+      const waiting = () =>
+        t.find('.job-row', (el) => t.text(el).includes('Spare seat') && t.text(el).includes('Waiting'));
+      await t.waitFor('the pull that cannot start', waiting);
+      t.expect(
+        [
+          'Not started yet',
+          'Spare seat is not signed in, so this pull waits. CodePull does not use another account in its place.',
+        ],
+        waiting(),
+      );
+      if (!t.button('Sign in', waiting()))
+        throw Error('The waiting pull does not lead to the sign-in window.');
+      await t.click('Cancel', waiting);
+      await t.click('Cancel pull');
+      await t.waitFor('the cancelled pull', () => t.has('Pull cancelled.') && !waiting());
+      await t.go('Accounts');
+      await t.click('Remove', () => row('Spare seat'));
+      await t.waitFor('the remove dialog', () => t.has('Remove Spare seat and its browser session'));
+      await t.click('Remove account');
+      await t.waitFor('one account left', () => !row('Spare seat') && t.has('Account removed.'));
+    });
+    const outline = fs.readFileSync(saveTo, 'utf8');
+    assert.ok(/"heading":\s*true/.test(outline), 'the outline describes headings');
+    for (const word of ['placeholder', 'Sample', 'sample'])
+      assert.ok(!outline.includes(word), 'the page outline carries text: ' + word);
+    assert.deepEqual(
+      (await ws.state()).accounts.map((a) => [a.label, a.isDefault]),
+      [['Work subscription', true]],
+    );
+
+    saveTo = path.join(exportsDir, 'diagnostics.zip');
+    await ui(async () => {
+      const t = window.t;
+      await t.go('Settings');
+      await t.click('Export diagnostics');
+      await t.waitFor('the saved diagnostics', () => t.has('Diagnostics saved.'));
+      await t.idle();
+      await t.click('Refresh models');
+      await t.waitFor('the refreshed models', () => t.has('Model list refreshed.'));
+      await t.idle();
+      await t.click('Remove key');
+      await t.waitFor('the remove dialog', () =>
+        t.has('Plain-language requests and project plans will need a new key.'),
+      );
+      await t.click('Remove key');
+      await t.waitFor(
+        'the app without a key',
+        () =>
+          t.has('API key removed.') &&
+          t.find('.badge', (el) => t.text(el) === 'No key') &&
+          document.querySelector('select[name="model"]').disabled,
+      );
+      await t.go('New request');
+      await t.click('Use a written request');
+      await t.waitFor('the note about working without a key', () => t.has('No Anthropic API key yet.'));
+      t.expect(['Not added', 'Added, sign-in not confirmed', 'type an exact request such as']);
+      const key = t.find('[aria-label="Setup checklist"] li', (li) => li.dataset.step === 'key');
+      if (key.dataset.done !== 'false') throw Error('The checklist still shows a key.');
+      await t.go('Library');
+      await t.waitFor('the library without a key', () => t.all('tbody tr').length >= 10);
+    });
+    assert.equal((await ws.state()).hasKey, false);
+    const diagnostics = await JSZip.loadAsync(fs.readFileSync(saveTo));
+    assert.deepEqual(Object.keys(diagnostics.files).sort(), [
+      'environment.json',
+      'logs.jsonl',
+      'queue.json',
+    ]);
+    for (const file of Object.values(diagnostics.files)) {
+      const content = await file.async('string');
+      assert.ok(!content.includes(KEY), file.name + ' holds the key');
+      assert.ok(!content.includes('dependable placeholder source'), file.name + ' holds section text');
+    }
+
+    const sent = JSON.stringify(claude.state.calls);
+    for (const body of [
+      'dependable placeholder source',
+      'Standby samples shall start',
+      'rated for the placeholder load',
+    ])
+      assert.ok(!sent.includes(body), 'section text was sent to the model: ' + body);
+    assert.ok(!sent.includes(KEY));
+    for (const site of [siteA, siteB])
+      assert.ok(!site.state.requests.some((p) => /pricing|signup|checkout/.test(p)));
+    assert.deepEqual(complaints, [], 'the page logged no warnings or errors');
     assert.equal(win.isVisible(), false);
     console.log(
-      'Passed hidden planning cancellation: long request, provider output maximum, aborted stream, and preserved project notes.',
+      'Passed the renderer end to end by clicking and reading the page: first-run checklist, key and models, limits ' +
+        'matching the main process, a refused pacing value, sign-in, an exact request to an opened pull, typed slugs and ' +
+        'model text, a narrowed subsection with its note, a cross-reference queued from the viewer, a Claude question ' +
+        'answered with an option, a project plan with a corrected fact, a re-plan, edits and approval, queue progress, ' +
+        'expired sign-in with Sign in and Retry, explicit re-assignment, the site-paused banner and Resume, Pause all, ' +
+        'the pacing countdown, cancelling a running pull, assisted capture by hand, library badges and clean-up, ' +
+        'a limit question, stopping and restarting a request, a refused credential, the sample, a finished plan and ' +
+        'its bundle, the other account actions, diagnostics, the app without a key, a workspace that began in ' +
+        '0.1.3, and a screen that could not be drawn.',
     );
-    console.log(
-      'Passed hidden Settings upgrade: both model selectors offer only Sonnet 5.5 and Opus 5.5, and the saved project choice persisted.',
-    );
-    console.log(
-      'Passed hidden renderer review, queue and approved plan: five inline gaps, preserved draft edit, Article 430 inclusion/exclusion, and the original reused §695.1 revision after replacement.',
-    );
+    console.log('Screenshots (' + saved.length + '): ' + shots);
   } finally {
-    win.destroy();
-    store.db.close();
+    clock.hold = false;
+    clock.release?.();
+    await ws.stop().catch(() => {});
+    if (!win.isDestroyed()) win.destroy();
+    try {
+      store.db.close();
+    } catch {}
+    if (
+      path.dirname(path.resolve(workDir)) === path.resolve(os.tmpdir()) &&
+      path.basename(workDir).startsWith('codepull-renderer-')
+    ) {
+      try {
+        fs.rmSync(workDir, { recursive: true, force: true, maxRetries: 1 });
+      } catch (err) {
+        if (!['EPERM', 'EBUSY', 'ENOTEMPTY'].includes(err.code)) throw err;
+      }
+    }
   }
 }
 
 exercise().then(
   () => app.exit(0),
   (err) => {
-    console.error(err);
+    console.error(err.stack ?? err);
     app.exit(1);
   },
 );

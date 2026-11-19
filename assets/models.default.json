@@ -1,0 +1,14 @@
+{
+  "_note": "Preferences for a fresh install. The app lists the models your API key can call and you choose in Settings. 'prefer' is tried in order and the first model your key offers is selected. 'effort' is sent only to models that report the effort control. 'fallbacks' opts a model family into Anthropic's server-side fallback when a safety classifier declines a request.",
+  "roles": {
+    "agent": { "prefer": ["claude-sonnet-5-5", "claude-opus-5-5"], "effort": "medium" },
+    "planner": { "prefer": ["claude-opus-5-5", "claude-sonnet-5-5"], "effort": "high" }
+  },
+  "models": {
+    "claude-opus-5-5": { "fallbacks": true },
+    "claude-sonnet-5-5": { "fallbacks": true },
+    "claude-opus-5": { "fallbacks": true },
+    "claude-fable-5-2": { "fallbacks": true },
+    "claude-fable-5-1": { "fallbacks": true }
+  }
+}

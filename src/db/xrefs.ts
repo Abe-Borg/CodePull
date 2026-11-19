@@ -60,6 +60,7 @@ export function expandReferences(store: Store, itemId: string, tree: SectionTree
   const settings = JSON.parse(String(parent.settings_json)) as {
     maxXrefDepth?: unknown;
     maxXrefTotal?: unknown;
+    maxXrefPerParent?: unknown;
     reviewedReferenceKeys?: string[];
   };
   const depth = Number(parent.xref_depth) + 1;
@@ -73,7 +74,7 @@ export function expandReferences(store: Store, itemId: string, tree: SectionTree
     planId,
   )!;
   let remaining = Math.min(
-    5 - Number(counts.children),
+    limit(settings.maxXrefPerParent, 5, 10) - Number(counts.children),
     limit(settings.maxXrefTotal, 15, 40) - Number(counts.xrefs),
   );
   let ordinal = Number(counts.last);
@@ -146,8 +147,9 @@ export function expandReferences(store: Store, itemId: string, tree: SectionTree
     );
     if (!open)
       store.run(
-        `INSERT INTO queue_jobs(id,pull_item_id,account_id,dedup_key,status,blocked_detail,created_at,updated_at,finished_at)
-      VALUES(?,?,?,?,?,?,?,?,?)`,
+        // The same number of tries as a job the user approved directly.
+        `INSERT INTO queue_jobs(id,pull_item_id,account_id,dedup_key,status,max_attempts,blocked_detail,created_at,updated_at,finished_at)
+      VALUES(?,?,?,?,?,3,?,?,?,?)`,
         jobId,
         itemIdNext,
         account,

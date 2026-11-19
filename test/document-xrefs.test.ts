@@ -47,6 +47,8 @@ function projectDraft(store: Store, accountId: string, mode: Plan['mode'] = 'pro
     request: 'Request',
     facts: [],
     questions: [],
+    // These drafts start with cross-reference following switched off.
+    maxXrefDepth: 0,
   };
   store.writeDraft(plan, true);
   return { item, plan };
@@ -184,6 +186,7 @@ test('project expansion pins the account, caps and deduplicates children across 
     expand(second.item.id);
     assert.equal(db.one("SELECT COUNT(*) n FROM queue_jobs WHERE status='queued'")!.n, 5);
     const childJob = db.jobs().find((j) => j.itemId === children[0]!.id)!;
+    assert.equal(childJob.maxAttempts, 3, 'a cross-reference gets as many tries as an approved pull');
     db.finish(childJob.id, 'complete', 'Verified.');
     expand(String(children[0]!.id));
     assert.equal(

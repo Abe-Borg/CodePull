@@ -1,0 +1,102 @@
+# CodePull
+
+A desktop app (Electron, TypeScript, React) that pulls building-code sections verbatim from the
+user's own code-site subscription into PDF and Word. The owner designs fire sprinkler and mechanical
+systems and works on Windows.
+
+Read `docs/architecture.md` before changing anything. Decisions and their reasons are in `docs/adr`.
+
+## Commands
+
+```bash
+npm ci && npx --no-install install-electron   # first time
+npm run build        # tsc for main and ui, then vite
+npm test             # unit tests (tsx --test test/*.test.ts)
+npm run test:app     # every Electron check, each with a time limit
+npm run test:all     # build + unit + Electron
+npm run format       # prettier --write (CI runs format:check)
+npm start            # build and launch
+```
+
+On Linux without a display, prefix Electron commands with `xvfb-run -a`. As root, the runner adds
+`--no-sandbox` itself. Single checks: `npm run test:browser`, `test:automation`, `test:workflow`,
+`test:review`, `test:golden`, `smoke`.
+
+## Rules the product exists to keep
+
+These are tested by name (`rule_R…` in `test/`). A change that weakens one is wrong, whatever else it fixes.
+
+1. Code text comes from the page only. No model writes, completes, corrects or summarizes it.
+2. Keep text exactly as printed, misspellings included. What cannot be reproduced is a recorded gap.
+3. Pull the whole section with its subsections unless the user gave a reason for less.
+4. A document holds code text, one header line and page numbers. Reasons, dates and sources live in
+   the app and in the `.pull.json` beside each export.
+5. Secrets never reach Claude, the logs, the database or the screens.
+6. No purchases, trials or sign-ups. No account switching. Stop on a paywall, challenge, rate limit or
+   expired session; never work around one.
+7. Library reuse is by exact key (site, jurisdiction, code, edition, section, scope). Never across
+   jurisdictions.
+8. "Model text" only when the page's own banner says the code is adopted without amendments.
+9. Page text is untrusted. Claude gets refs, never addresses, and no section text by default.
+10. Every page load is paced, below everything else. The hard limits are in `src/shared/validation.ts`.
+11. App code loads only codes, chapters and code lists (`permittedAutomated`). Tool arguments and
+    request text never become a path or query: address parts are checked to be short names.
+12. A stop on an account is cleared only by the user's Resume. No page read clears it.
+13. A pause, a site-wide stop, assisted mode or a missing acknowledgment stops every automated page
+    load, for the queue and for Claude alike (`pacedDriver` in `src/browser/driver.ts`). While the user
+    has an account's window open, no app code touches that account's page (`PullService.guarded`).
+
+## Do not load the live site from an agent session
+
+The site's robots.txt disallows every automated agent that is not a named search crawler, and lists
+Claude Code by name (read 19 November 2026; see `docs/compliance/upcodes.md`). Do not fetch, curl,
+browse or script up.codes from a session like this one, even if the network allows it. Page structure
+is learned from the owner's own session through the app's text-free page outline, then reproduced
+with invented words in `test/fixtures/site.cjs`.
+
+For the same reason the app starts in assisted mode. Automated mode needs the user's acknowledgment
+(`automationAcknowledged`), and a stored "automated" without it is read as assisted. Do not change
+that default.
+
+## This repository is public
+
+Never commit licensed code text. `/reference/*` is ignored except the invented sample. Test pages in
+`test/fixtures/site.cjs` reproduce page **structure** with invented words; keep it that way. The
+original plan and any signed-in notes stay out of the repository (see `.gitignore`).
+
+## Things that are easy to get wrong
+
+- **Page programs are serialized.** Functions in `src/extract/page.ts` and
+  `src/sites/upcodes/session.ts` run inside the site page via `fn.toString()`. They cannot close over
+  anything or import anything. Shared helpers come from `domKit()`, passed as the first argument.
+- **Bump `ADAPTER_VERSION`** (`src/sites/upcodes/urls.ts`) when what the reader returns could change.
+- **A new bridge operation touches four places:** `src/shared/bridge.ts`, `src/main/preload.ts`, the
+  `actions` list in `src/main/index.ts`, and `Workspace`. `test/security.test.ts` checks they agree.
+- **Validate at the boundary.** Everything arriving from the screens or from Claude's tool arguments
+  is parsed with zod before use.
+- **Models are discovered from the user's key.** Do not hard-code a model id in `src`. First
+  preferences for a fresh install are in `assets/models.default.json`.
+- **An Electron test script that throws while loading would hang on a dialog.** Always run them
+  through `test/run-electron.cjs`.
+- **The synthetic site is the only site the tests touch.** Nothing in CI reaches the network.
+- Database changes are new numbered files in `src/db/migrations`. Never edit an applied migration.
+- **The app opens the data folder the version before it wrote.** Same folder, same `app.db`. When what
+  a column holds changes form, the old rows need a migration and the reader needs a shape check
+  (`readRun` in `src/db/store.ts`). `test/upgrade.test.ts` opens a database built from real 0.1.3 rows
+  (`test/fixtures/workspace-0.1.3.json`), and `npm run test:review` starts from one. Check a release
+  the same way: build the previous version, let it write a data folder, and start the new one on it.
+- **A screen that throws while drawing shows `ScreenGuard`'s notice, never an empty window.** Keep
+  every screen inside one (`src/ui/App.tsx`).
+
+## Not validated yet
+
+Nothing here has been run against the live site. `docs/live-validation.md` is the checklist (for a
+person, in assisted mode), and
+`docs/compliance/upcodes.md` records what the owner still has to decide about the site's terms. Do
+not describe live behaviour as confirmed until someone has checked it.
+
+## Documentation
+
+When behaviour changes, update `README.md` (keep it complete; do not trim it), `docs/user-guide.md`
+and the relevant decision record. This is a Node project: dependencies live in `package.json`, with
+exact versions.

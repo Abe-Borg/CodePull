@@ -13,22 +13,14 @@ import type {
   Settings,
   Target,
 } from '../shared/bridge';
-import { availablePlanningModels } from '../shared/claude-models';
 import { completedPullDetail } from '../shared/pull-status';
-import { settingsPatch } from '../shared/validation';
+import { defaultSettings, readSettings } from '../shared/validation';
 import { knownReferences } from './xrefs';
 import type { SectionTree } from '../document';
+import type { RunRecord, RunStore } from '../agent/services';
 
 export const now = () => new Date().toISOString();
-export const defaults: Settings = {
-  model: '',
-  plannerModel: '',
-  stalenessDays: 0,
-  autoRefreshStale: false,
-  acceptedTerms: false,
-};
-// Older databases may contain settings for limits removed from the planner.
-const savedPreferences = settingsPatch.strip();
+export const defaults: Settings = defaultSettings;
 type Row = Record<string, unknown>;
 const str = (r: Row, k: string) => String(r[k] ?? '');
 const obj = <T>(r: Row, k: string, defaultValue: T): T =>
@@ -77,6 +69,10 @@ export interface StoredResult {
   isSample: boolean;
   derivedFrom?: string;
   adapterVersion?: string;
+  /** A remark shown beside the pull. Never rendered into a document. */
+  note?: string;
+  /** The parsed adopting-agency table, when the captured range included one. */
+  adoptionTable?: unknown;
   artifacts: Artifact[];
   appVersion: string;
 }
@@ -114,17 +110,16 @@ export class Store {
         this.run('INSERT INTO schema_migrations VALUES(?,?)', parseInt(script), now());
       }
     });
-    this.setModels(this.get<Model[]>('models', []));
     this.tx(() => {
       const interrupted = this.all(
         "SELECT id,attempt,max_attempts FROM queue_jobs WHERE status IN ('searching','extracting','checking')",
       );
       for (const job of interrupted) {
         if (Number(job.attempt) >= Number(job.max_attempts))
-          this.finish(String(job.id), 'failed', 'Interrupted capture. Retry manually to continue.');
+          this.finish(String(job.id), 'failed', 'Interrupted more than once. Retry to run it again.');
         else
           this.run(
-            "UPDATE queue_jobs SET status='queued',blocked_detail='Interrupted capture. Reopen the source and select the section again.',updated_at=? WHERE id=?",
+            "UPDATE queue_jobs SET status='queued',blocked_detail='Interrupted when the app closed. Waiting in the queue.',updated_at=? WHERE id=?",
             now(),
             String(job.id),
           );
@@ -163,28 +158,40 @@ export class Store {
       JSON.stringify(value),
     );
   }
-  settings() {
-    return { ...defaults, ...savedPreferences.parse(this.get('preferences', {})) };
+  settings(): Settings {
+    return readSettings(this.get('preferences', {}));
   }
-  models() {
-    return availablePlanningModels(this.get<Model[]>('models', []));
+  /** The Claude models the saved key can use, as last read from the Models API. */
+  models(): Model[] {
+    const saved = this.get<unknown>('models', []);
+    return Array.isArray(saved)
+      ? saved.filter(
+          (m): m is Model => !!m && typeof m === 'object' && typeof (m as Model).id === 'string',
+        )
+      : [];
   }
-  setModels(discovered: readonly Pick<Model, 'id' | 'maxOutputTokens'>[]) {
-    const models = availablePlanningModels(discovered);
+  /**
+   * Save the model list. A role whose saved choice is no longer offered falls back to `pick`,
+   * which reads the shipped role defaults. No model ID is fixed in source.
+   */
+  setModels(
+    models: Model[],
+    pick: (role: 'agent' | 'planner', available: Model[]) => string = () => '',
+  ) {
     const settings = this.settings();
-    const pick = (id: string) => models.find((m) => m.id === id)?.id ?? models[0]?.id ?? '';
-    const model = pick(settings.model);
-    const plannerModel = pick(settings.plannerModel);
-    const cached = this.get<Model[]>('models', []);
-    if (
-      JSON.stringify(cached) === JSON.stringify(models) &&
-      model === settings.model &&
-      plannerModel === settings.plannerModel
-    )
-      return;
+    const offered = (id: string) => models.some((m) => m.id === id);
+    const choose = (current: string, role: 'agent' | 'planner') => {
+      if (offered(current)) return current;
+      const preferred = models.length ? pick(role, models) : '';
+      return offered(preferred) ? preferred : (models[0]?.id ?? '');
+    };
     this.tx(() => {
       this.set('models', models);
-      this.set('preferences', { ...settings, model, plannerModel });
+      this.set('preferences', {
+        ...settings,
+        model: choose(settings.model, 'agent'),
+        plannerModel: choose(settings.plannerModel, 'planner'),
+      });
     });
   }
   accounts(): Account[] {
@@ -192,12 +199,12 @@ export class Store {
       "SELECT a.*,s.state AS session_state,s.last_checked_at,s.last_failure_reason FROM accounts a LEFT JOIN sessions s ON s.account_id=a.id WHERE status!='disabled' ORDER BY is_default DESC,created_at",
     ).map((r) => ({
       id: str(r, 'id'),
+      siteId: str(r, 'site_id'),
       label: str(r, 'label'),
       isDefault: !!r.is_default,
-      status:
-        r.session_state === 'unknown' && (r.status === 'needs_login' || r.status === 'ok')
-          ? 'unconfirmed'
-          : str(r, 'status'),
+      // "Not confirmed" is a signed-in account whose page gave no proof. An account that is known
+      // to need a sign-in stays that way until a page shows otherwise.
+      status: r.session_state === 'unknown' && r.status === 'ok' ? 'unconfirmed' : str(r, 'status'),
       checkedAt: r.last_checked_at ? str(r, 'last_checked_at') : undefined,
       sessionCheckReason: r.session_state === 'unknown' ? str(r, 'last_failure_reason') : undefined,
     }));
@@ -260,9 +267,11 @@ export class Store {
       state === 'signed_in' ? ts : null,
       reason,
     );
+    // Reading a page says whether the account is signed in. It never clears a stop: an account
+    // stopped on a paywall, a human check or a slow-down stays stopped until the user resumes it.
     if (state !== 'unknown')
       this.run(
-        'UPDATE accounts SET status=?,updated_at=? WHERE id=?',
+        "UPDATE accounts SET status=?,updated_at=? WHERE id=? AND status!='blocked'",
         state === 'signed_in' ? 'ok' : 'needs_login',
         ts,
         id,
@@ -272,7 +281,15 @@ export class Store {
     const r = this.one('SELECT * FROM plans WHERE id=?', id);
     if (!r) throw Error('Plan not found.');
     const config = obj<
-      Pick<Plan, 'accountId' | 'includeDocx' | 'maxXrefDepth' | 'maxXrefTotal' | 'reviewedReferenceKeys'>
+      Pick<
+        Plan,
+        | 'accountId'
+        | 'includeDocx'
+        | 'maxXrefDepth'
+        | 'maxXrefTotal'
+        | 'maxXrefPerParent'
+        | 'reviewedReferenceKeys'
+      >
     >(r, 'settings_json', {
       accountId: '',
       includeDocx: true,
@@ -288,6 +305,7 @@ export class Store {
         forceRefresh: !!i.force_refresh,
         sourceUrl: i.source_url ? str(i, 'source_url') : undefined,
         factIds: obj(i, 'evidence_fact_ids_json', []),
+        origin: str(i, 'origin') as PlanItem['origin'],
       }),
     );
     const bundle = this.one(
@@ -306,6 +324,7 @@ export class Store {
       includeDocx: config.includeDocx,
       maxXrefDepth: config.maxXrefDepth ?? 1,
       maxXrefTotal: config.maxXrefTotal ?? 15,
+      maxXrefPerParent: config.maxXrefPerParent ?? 5,
       reviewedReferenceKeys: config.reviewedReferenceKeys,
       items,
       facts: obj(r, 'facts_json', []),
@@ -327,8 +346,9 @@ export class Store {
     const settings = JSON.stringify({
       accountId: p.accountId,
       includeDocx: p.includeDocx,
-      maxXrefDepth: p.maxXrefDepth ?? 0,
+      maxXrefDepth: p.maxXrefDepth ?? (p.mode === 'project' ? 1 : 0),
       maxXrefTotal: p.maxXrefTotal ?? 15,
+      maxXrefPerParent: p.maxXrefPerParent ?? 5,
       reviewedReferenceKeys: p.reviewedReferenceKeys,
     });
     this.run(
@@ -345,10 +365,11 @@ export class Store {
     this.run('DELETE FROM pull_items WHERE plan_id=?', p.id);
     for (const [index, i] of p.items.entries())
       this.run(
-        "INSERT INTO pull_items(id,plan_id,ordinal,origin,site_id,jurisdiction,code_id,edition,target_canonical,scope_kind,scope_json,text_basis,reason,evidence_fact_ids_json,user_state,account_id,force_refresh,source_url) VALUES(?,?,?,'user','upcodes',?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        "INSERT INTO pull_items(id,plan_id,ordinal,origin,site_id,jurisdiction,code_id,edition,target_canonical,scope_kind,scope_json,text_basis,reason,evidence_fact_ids_json,user_state,account_id,force_refresh,source_url) VALUES(?,?,?,?,'upcodes',?,?,?,?,?,?,?,?,?,?,?,?,?)",
         i.id,
         p.id,
         index,
+        i.origin === 'xref' ? 'user' : (i.origin ?? 'user'),
         i.jurisdiction,
         i.codeId,
         i.edition,
@@ -424,7 +445,7 @@ export class Store {
           ts = now();
         if (!pending)
           this.run(
-            'INSERT INTO queue_jobs(id,pull_item_id,account_id,dedup_key,status,blocked_detail,created_at,updated_at,finished_at) VALUES(?,?,?,?,?,?,?,?,?)',
+            'INSERT INTO queue_jobs(id,pull_item_id,account_id,dedup_key,status,max_attempts,blocked_detail,created_at,updated_at,finished_at) VALUES(?,?,?,?,?,3,?,?,?,?)',
             id,
             item.id,
             p.accountId,
@@ -432,7 +453,7 @@ export class Store {
             cached ? 'complete' : 'queued',
             cached
               ? completedPullDetail(readPullReview(cached, str(cached, 'id')), true)
-              : 'Open the source, select the complete section, then capture.',
+              : 'Waiting in the queue.',
             ts,
             ts,
             cached ? ts : null,
@@ -458,7 +479,8 @@ export class Store {
   }
   jobs(): Job[] {
     return this.all(
-      `SELECT i.*,j.id AS job_id,j.account_id,j.status,j.blocked_detail,j.attempt,j.updated_at,
+      `SELECT i.*,j.id AS job_id,j.account_id,j.status,j.blocked_detail,j.blocked_reason,j.attempt,
+              j.max_attempts,j.not_before,j.note AS job_note,j.updated_at,
               p.id AS available_pull_id,p.pulled_at,p.reviewed_at,p.needs_review,
               json_extract(p.verify_report_json,'$.stats.gaps') AS gap_count
        FROM queue_jobs j JOIN job_items l ON l.job_id=j.id JOIN pull_items i ON i.id=l.item_id
@@ -472,8 +494,16 @@ export class Store {
         itemId: str(r, 'id'),
         accountId: str(r, 'account_id'),
         status: str(r, 'status') as Job['status'],
+        blockedReason: r.blocked_reason ? (str(r, 'blocked_reason') as Job['blockedReason']) : undefined,
         target: readTarget(r),
         reason: str(r, 'reason'),
+        note: r.job_note ? str(r, 'job_note') : undefined,
+        origin: str(r, 'origin') as Job['origin'],
+        maxAttempts: Number(r.max_attempts ?? 0),
+        notBefore:
+          r.not_before && r.status === 'queued' && str(r, 'not_before') > now()
+            ? str(r, 'not_before')
+            : undefined,
         detail:
           pull && r.status === 'complete'
             ? completedPullDetail(pull, !!r.satisfied_from_cache)
@@ -581,7 +611,7 @@ export class Store {
       throw Error('The source lacks a confirmed unamended adoption banner.');
     if (old) this.run("UPDATE pulls SET status='superseded' WHERE id=?", str(old, 'id'));
     this.run(
-      `INSERT INTO pulls(id,site_id,jurisdiction,code_id,edition,target_canonical,scope_kind,scope_hash,source_url,pulled_at,account_id,account_label,adoption_banner_raw,is_model_text,code_title,header_line,app_version,extractor_version,adapter_version,tree_json,raw_text,raw_line_count,verify_status,verify_report_json,needs_review,is_sample,text_changed,derived_from,custom_scope_json,text_basis) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+      `INSERT INTO pulls(id,site_id,jurisdiction,code_id,edition,target_canonical,scope_kind,scope_hash,source_url,pulled_at,account_id,account_label,adoption_banner_raw,is_model_text,code_title,header_line,app_version,extractor_version,adapter_version,tree_json,raw_text,raw_line_count,verify_status,verify_report_json,needs_review,is_sample,text_changed,derived_from,custom_scope_json,text_basis,note,adoption_table_json) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
       s.id,
       site,
       t.jurisdiction,
@@ -612,6 +642,8 @@ export class Store {
       s.derivedFrom ?? null,
       t.scope === 'custom' ? JSON.stringify(t.selection) : null,
       t.textBasis,
+      s.note ?? null,
+      s.adoptionTable ? JSON.stringify(s.adoptionTable) : null,
     );
     if (old) this.run('UPDATE pulls SET superseded_by=? WHERE id=?', s.id, str(old, 'id'));
     for (const a of s.artifacts)
@@ -626,4 +658,328 @@ export class Store {
         now(),
       );
   }
+
+  // ───────── Queue (automated mode) ─────────
+  /** Accounts that are signed in and hold a job that may start now. */
+  runnableAccounts(at = now()): string[] {
+    return this.all(
+      `SELECT DISTINCT j.account_id FROM queue_jobs j JOIN accounts a ON a.id=j.account_id
+       WHERE j.status='queued' AND a.status='ok' AND (j.not_before IS NULL OR j.not_before<=?)
+       ORDER BY j.priority,j.created_at`,
+      at,
+    ).map((r) => str(r, 'account_id'));
+  }
+  /** Queued jobs an account may start now, in scheduling order. */
+  queuedJobs(accountId: string, at = now()): Job[] {
+    const ids = this.all(
+      `SELECT id FROM queue_jobs WHERE account_id=? AND status='queued' AND (not_before IS NULL OR not_before<=?)
+       ORDER BY priority,created_at`,
+      accountId,
+      at,
+    ).map((r) => str(r, 'id'));
+    const all = this.jobs();
+    return ids.map((id) => all.find((j) => j.id === id)).filter((j): j is Job => !!j);
+  }
+  /** The next time a deferred job becomes runnable, if any. */
+  nextWake(at = now()): string | undefined {
+    const r = this.one(
+      "SELECT MIN(not_before) AS t FROM queue_jobs WHERE status='queued' AND not_before>?",
+      at,
+    );
+    return r?.t ? str(r, 't') : undefined;
+  }
+  /** Compare-and-swap a job's state. A crash or a second scheduler can never apply a stale transition. */
+  moveJob(
+    id: string,
+    from: Job['status'],
+    to: Job['status'],
+    detail: string,
+    countAttempt = false,
+  ): boolean {
+    const result = this.run(
+      `UPDATE queue_jobs SET status=?,blocked_detail=?,blocked_reason=NULL,updated_at=?,
+       attempt=attempt+?,started_at=COALESCE(started_at,?) WHERE id=? AND status=?`,
+      to,
+      detail,
+      now(),
+      countAttempt ? 1 : 0,
+      now(),
+      id,
+      from,
+    );
+    return Number(result.changes) === 1;
+  }
+  /** Return a running job to the queue, optionally not before a later time. */
+  requeue(id: string, detail: string, notBefore?: string, refundAttempt = false) {
+    this.run(
+      `UPDATE queue_jobs SET status='queued',blocked_reason=NULL,blocked_detail=?,not_before=?,updated_at=?,
+       attempt=MAX(attempt-?,0) WHERE id=? AND status IN ('queued','searching','extracting','checking')`,
+      detail,
+      notBefore ?? null,
+      now(),
+      refundAttempt ? 1 : 0,
+      id,
+    );
+  }
+  /** Small resumable facts about a job, e.g. that a search for its page was already tried. */
+  jobCheckpoint(id: string, patch?: Record<string, unknown>): Record<string, unknown> {
+    const row = this.one('SELECT checkpoint_json FROM queue_jobs WHERE id=?', id);
+    const current = row ? obj<Record<string, unknown>>(row, 'checkpoint_json', {}) : {};
+    if (!patch) return current;
+    const next = { ...current, ...patch };
+    this.run('UPDATE queue_jobs SET checkpoint_json=? WHERE id=?', JSON.stringify(next), id);
+    return next;
+  }
+  jobNote(id: string, note: string | undefined) {
+    this.run('UPDATE queue_jobs SET note=? WHERE id=?', note ?? null, id);
+  }
+  /** Put a stopped job back in the queue for the same account. */
+  retryJob(id: string) {
+    this.tx(() => this.resetJob(id));
+  }
+  /** Inside the caller's transaction. */
+  private resetJob(id: string) {
+    this.run(
+      "UPDATE queue_jobs SET status='queued',attempt=0,blocked_reason=NULL,not_before=NULL,finished_at=NULL,checkpoint_json='{}',updated_at=?,blocked_detail='Waiting in the queue.' WHERE id=?",
+      now(),
+      id,
+    );
+    this.run(
+      "UPDATE plans SET status='approved',completed_at=NULL WHERE id IN (SELECT plan_id FROM pull_items WHERE id IN (SELECT item_id FROM job_items WHERE job_id=?))",
+      id,
+    );
+    this.run(
+      'UPDATE pull_items SET result=NULL,result_detail=NULL WHERE id IN (SELECT item_id FROM job_items WHERE job_id=?)',
+      id,
+    );
+  }
+  /**
+   * Move a stopped job to another of the user's accounts. Only ever called for an explicit user
+   * action: nothing in the app reassigns work on its own.
+   */
+  reassignJob(id: string, accountId: string) {
+    this.account(accountId);
+    const row = this.one('SELECT dedup_key,account_id,status FROM queue_jobs WHERE id=?', id);
+    if (!row) throw Error('Job not found.');
+    if (!['blocked', 'failed'].includes(str(row, 'status')))
+      throw Error('Only a blocked or failed job can be moved to another account.');
+    const key = str(row, 'dedup_key').split('|');
+    // exact key (7 parts) | account | text basis | refresh
+    key[7] = accountId;
+    if (
+      this.one(
+        "SELECT id FROM queue_jobs WHERE dedup_key=? AND id!=? AND status IN ('queued','searching','extracting','checking','blocked')",
+        key.join('|'),
+        id,
+      )
+    )
+      throw Error('That account already has this pull waiting.');
+    // One step: the job either moves and returns to the queue, or nothing changes.
+    this.tx(() => {
+      this.run(
+        'UPDATE queue_jobs SET account_id=?,dedup_key=? WHERE id=?',
+        accountId,
+        key.join('|'),
+        id,
+      );
+      this.run(
+        'UPDATE pull_items SET account_id=? WHERE id IN (SELECT item_id FROM job_items WHERE job_id=?)',
+        accountId,
+        id,
+      );
+      this.resetJob(id);
+    });
+  }
+  /** Hold every waiting pull of an account until a time, e.g. while the network is down. */
+  deferAccount(accountId: string, until: string) {
+    this.run(
+      "UPDATE queue_jobs SET not_before=?,updated_at=? WHERE account_id=? AND status='queued' AND (not_before IS NULL OR not_before<?)",
+      until,
+      now(),
+      accountId,
+      until,
+    );
+  }
+  setAccountStatus(id: string, status: 'needs_login' | 'ok' | 'expired' | 'blocked') {
+    this.run('UPDATE accounts SET status=?,updated_at=? WHERE id=?', status, now(), id);
+  }
+  log(entry: {
+    level: 'info' | 'warn' | 'error';
+    component: string;
+    event: string;
+    jobId?: string;
+    pullId?: string;
+    accountId?: string;
+    runId?: string;
+    data?: string;
+  }) {
+    this.run(
+      'INSERT INTO logs(ts,level,component,event,job_id,pull_id,account_id,run_id,data_json) VALUES(?,?,?,?,?,?,?,?,?)',
+      now(),
+      entry.level,
+      entry.component,
+      entry.event,
+      entry.jobId ?? null,
+      entry.pullId ?? null,
+      entry.accountId ?? null,
+      entry.runId ?? null,
+      entry.data ?? null,
+    );
+  }
+  logs(limit = 5000): Row[] {
+    return this.all('SELECT * FROM logs ORDER BY id DESC LIMIT ?', limit);
+  }
+  trimLogs(keep = 20_000) {
+    this.run('DELETE FROM logs WHERE id <= (SELECT MAX(id) FROM logs) - ?', keep);
+  }
+
+  // ───────── Site catalog ─────────
+  catalogGet(siteId: string, kind: string, key: string) {
+    const r = this.one(
+      'SELECT value_json,fetched_at FROM catalog WHERE site_id=? AND kind=? AND key=?',
+      siteId,
+      kind,
+      key,
+    );
+    return r
+      ? { value: JSON.parse(str(r, 'value_json')) as unknown, fetchedAt: str(r, 'fetched_at') }
+      : undefined;
+  }
+  catalogSet(siteId: string, kind: string, key: string, value: unknown) {
+    this.run(
+      `INSERT INTO catalog(site_id,kind,key,value_json,fetched_at) VALUES(?,?,?,?,?)
+       ON CONFLICT(site_id,kind,key) DO UPDATE SET value_json=excluded.value_json,fetched_at=excluded.fetched_at`,
+      siteId,
+      kind,
+      key,
+      JSON.stringify(value),
+      now(),
+    );
+  }
+  catalogList(siteId: string, kind: string, prefix = '') {
+    return this.all(
+      "SELECT key,value_json,fetched_at FROM catalog WHERE site_id=? AND kind=? AND key LIKE ? ESCAPE '\\' ORDER BY key",
+      siteId,
+      kind,
+      prefix.replace(/[\\%_]/g, '\\$&') + '%',
+    ).map((r) => ({
+      key: str(r, 'key'),
+      value: JSON.parse(str(r, 'value_json')) as unknown,
+      fetchedAt: str(r, 'fetched_at'),
+    }));
+  }
+
+  /** Claude runs. The transcript column is opaque JSON owned by the agent runtime. */
+  readonly runs: RunStore = {
+    create: (r) => {
+      this.run(
+        'INSERT INTO agent_runs(id,kind,status,messages_json,model,created_at,updated_at) VALUES(?,?,?,?,?,?,?)',
+        r.id,
+        r.kind,
+        r.status,
+        '[]',
+        r.model,
+        r.createdAt,
+        r.updatedAt,
+      );
+      this.runs.save(r);
+    },
+    save: (r) => {
+      const plan = r.result.planId && this.one('SELECT id FROM plans WHERE id=?', r.result.planId);
+      this.run(
+        `UPDATE agent_runs SET status=?,request_text=?,plan_id=?,messages_json=?,pending_question_json=?,model=?,
+         iterations=?,input_tokens=?,output_tokens=?,cache_read_tokens=?,cache_write_tokens=?,est_cost_usd=?,
+         log_json=?,summary=?,result_json=?,options_json=?,prompt_hash=?,updated_at=? WHERE id=?`,
+        r.status,
+        r.request,
+        plan ? r.result.planId! : null,
+        JSON.stringify(r.messages),
+        r.question ? JSON.stringify(r.question) : null,
+        r.model,
+        r.usage.iterations,
+        r.usage.input,
+        r.usage.output,
+        r.usage.cacheRead,
+        r.usage.cacheWrite,
+        r.usage.estCostUsd,
+        JSON.stringify(r.log.slice(-200)),
+        r.summary ?? null,
+        JSON.stringify(r.result),
+        JSON.stringify(r.options),
+        r.promptHash,
+        r.updatedAt,
+        r.id,
+      );
+    },
+    get: (id) => {
+      const row = this.one('SELECT * FROM agent_runs WHERE id=?', id);
+      return row ? readRun(row) : undefined;
+    },
+    // A row without request text was recorded by 0.1.x. It counts toward usage and is not a
+    // request this version can show.
+    list: (limit) =>
+      this.all(
+        'SELECT * FROM agent_runs WHERE request_text IS NOT NULL ORDER BY created_at DESC LIMIT ?',
+        limit,
+      ).map(readRun),
+  };
+}
+/** The question as this version records it. Anything else in the column is not a question. */
+function readQuestion(r: Row): RunRecord['question'] {
+  const value = obj<unknown>(r, 'pending_question_json', undefined);
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+  const { text, options, allowFreeText, kind } = value as Record<string, unknown>;
+  if (typeof text !== 'string' || !Array.isArray(options)) return undefined;
+  const offered = options.filter((option): option is string => typeof option === 'string');
+  return {
+    text,
+    options: offered,
+    allowFreeText: allowFreeText === true || !offered.length,
+    kind: kind === 'budget' ? 'budget' : 'question',
+  };
+}
+function readLog(r: Row): RunRecord['log'] {
+  const value = obj<unknown>(r, 'log_json', []);
+  if (!Array.isArray(value)) return [];
+  return value.filter(
+    (line): line is RunRecord['log'][number] =>
+      !!line && typeof line.at === 'string' && typeof line.text === 'string',
+  );
+}
+function readRun(r: Row): RunRecord {
+  const result = obj<Partial<RunRecord['result']>>(r, 'result_json', {});
+  const options = obj<Partial<RunRecord['options']>>(r, 'options_json', {});
+  const messages = obj<unknown>(r, 'messages_json', []);
+  return {
+    id: str(r, 'id'),
+    kind: str(r, 'kind') as RunRecord['kind'],
+    status: str(r, 'status') as RunRecord['status'],
+    request: str(r, 'request_text'),
+    model: str(r, 'model'),
+    messages: Array.isArray(messages) ? messages : [],
+    question: readQuestion(r),
+    log: readLog(r),
+    summary: r.summary ? str(r, 'summary') : undefined,
+    result: {
+      planId: result.planId ?? (r.plan_id ? str(r, 'plan_id') : undefined),
+      pullIds: result.pullIds ?? [],
+      jobIds: result.jobIds ?? [],
+    },
+    options: {
+      ...options,
+      includeDocx: !!options.includeDocx,
+      forceRefresh: !!options.forceRefresh,
+    },
+    usage: {
+      iterations: Number(r.iterations ?? 0),
+      input: Number(r.input_tokens ?? 0),
+      output: Number(r.output_tokens ?? 0),
+      cacheRead: Number(r.cache_read_tokens ?? 0),
+      cacheWrite: Number(r.cache_write_tokens ?? 0),
+      estCostUsd: Number(r.est_cost_usd ?? 0),
+    },
+    promptHash: str(r, 'prompt_hash'),
+    createdAt: str(r, 'created_at'),
+    updatedAt: str(r, 'updated_at'),
+  };
 }

@@ -1,0 +1,154 @@
+import type {
+  AgentRun,
+  BlockReason,
+  Fact,
+  Job,
+  JobStatus,
+  PlanItem,
+  ScopeKind,
+  Target,
+  TextBasis,
+} from '../shared/bridge';
+import { captureDateTime } from '../shared/pull-status';
+
+export type Tone = 'good' | 'warn' | 'bad' | 'info' | 'plain';
+export interface Label {
+  label: string;
+  tone: Tone;
+}
+
+export function readable(error: unknown) {
+  return (error instanceof Error ? error.message : String(error)).replace(
+    /^Error invoking remote method '[^']+':\s*(?:Error:\s*)?/,
+    '',
+  );
+}
+export function dateTime(iso?: string) {
+  if (!iso || !Number.isFinite(Date.parse(iso))) return '—';
+  return captureDateTime(iso);
+}
+export function clockTime(iso?: string) {
+  if (!iso || !Number.isFinite(Date.parse(iso))) return '';
+  return new Date(iso).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+}
+export const compact = (value: number) =>
+  Intl.NumberFormat(undefined, { notation: 'compact', maximumFractionDigits: 1 }).format(value);
+export function money(usd: number) {
+  if (!Number.isFinite(usd) || usd <= 0) return '$0.00';
+  return usd < 0.01 ? 'under $0.01' : '$' + usd.toFixed(2);
+}
+/** A rough spoken duration: "40 seconds", "3 minutes", "1 hour 20 minutes". */
+export function duration(seconds: number) {
+  const s = Math.max(0, Math.round(seconds));
+  if (s < 90) return s + (s === 1 ? ' second' : ' seconds');
+  const minutes = Math.round(s / 60);
+  if (minutes < 90) return minutes + ' minutes';
+  const hours = Math.floor(minutes / 60),
+    rest = minutes % 60;
+  return hours + (hours === 1 ? ' hour' : ' hours') + (rest ? ' ' + rest + ' minutes' : '');
+}
+export const plural = (count: number, one: string, many = one + 's') =>
+  count + ' ' + (count === 1 ? one : many);
+
+export const jobStatus: Record<JobStatus, Label> = {
+  queued: { label: 'Waiting', tone: 'plain' },
+  searching: { label: 'Finding the page', tone: 'info' },
+  extracting: { label: 'Reading the section', tone: 'info' },
+  checking: { label: 'Checking the documents', tone: 'info' },
+  complete: { label: 'Done', tone: 'good' },
+  blocked: { label: 'Needs attention', tone: 'warn' },
+  failed: { label: 'Failed', tone: 'bad' },
+  cancelled: { label: 'Cancelled', tone: 'plain' },
+};
+export const blockReason: Record<BlockReason, string> = {
+  paywall: 'Subscription needed',
+  challenge: 'Human check',
+  rate_limited: 'Asked to slow down',
+  session_expired: 'Sign-in expired',
+  not_found: 'Section not found',
+  layout_changed: 'Page not recognised',
+  network: 'Network problem',
+  verification_failed: 'Check failed',
+  user_action_required: 'Needs your action',
+};
+export function accountStatus(status: string): Label {
+  switch (status) {
+    case 'ok':
+      return { label: 'Signed in', tone: 'good' };
+    case 'needs_login':
+      return { label: 'Sign-in needed', tone: 'warn' };
+    case 'expired':
+      return { label: 'Sign-in expired', tone: 'warn' };
+    case 'blocked':
+      return { label: 'Stopped', tone: 'bad' };
+    case 'unconfirmed':
+      return { label: 'Sign-in not confirmed', tone: 'warn' };
+    default:
+      return { label: status.replaceAll('_', ' '), tone: 'plain' };
+  }
+}
+export const runStatus: Record<AgentRun['status'], Label> = {
+  running: { label: 'Working', tone: 'info' },
+  awaiting_user: { label: 'Waiting for you', tone: 'warn' },
+  complete: { label: 'Finished', tone: 'good' },
+  failed: { label: 'Could not finish', tone: 'bad' },
+  cancelled: { label: 'Stopped', tone: 'plain' },
+};
+export const planStatus: Record<'draft' | 'approved' | 'complete', Label> = {
+  draft: { label: 'Draft', tone: 'warn' },
+  approved: { label: 'Running', tone: 'info' },
+  complete: { label: 'Complete', tone: 'good' },
+};
+export const confidence: Record<Fact['confidence'], Label & { hint: string }> = {
+  stated: { label: 'Stated', tone: 'good', hint: 'Your notes say this.' },
+  inferred: { label: 'Inferred', tone: 'warn', hint: 'Claude worked this out. Check it.' },
+  unknown: { label: 'Unknown', tone: 'bad', hint: 'Your notes do not say. Fill it in if you know.' },
+};
+export const originLabel: Record<NonNullable<PlanItem['origin']>, string> = {
+  user: 'Added by you',
+  project_fact: 'From your notes',
+  xref: 'Cross-reference',
+  agent_suggestion: 'Suggested by Claude',
+};
+export const scopeLabel: Record<ScopeKind, string> = {
+  section: 'Whole section',
+  subsection: 'Subsection',
+  article: 'Article',
+  chapter: 'Chapter',
+  custom: 'Selected parts',
+};
+export const basisLabel: Record<TextBasis, string> = {
+  jurisdiction_adopted: 'As adopted',
+  model_via_unamended_page: 'Model text',
+};
+export const sectionLabel = (t: Pick<Target, 'section' | 'scope'>) =>
+  (t.scope === 'article' ? 'Article ' : t.scope === 'chapter' ? 'Chapter ' : '§ ') + (t.section || '—');
+
+/** A reason as a person reads it, without the internal marker of where a citation was found. */
+export const plainReason = (reason: string) => reason.replace(/ in source block [\w-]+(?=\.?$)/, '');
+
+export const isRunning = (status: JobStatus) =>
+  status === 'searching' || status === 'extracting' || status === 'checking';
+/** Work the queue still owes: waiting, running or stopped for the user. */
+export const isOpen = (status: JobStatus) =>
+  status === 'queued' || status === 'blocked' || isRunning(status);
+
+export function sameTarget(a: Target, b: Target) {
+  return (
+    a.codeId === b.codeId &&
+    a.edition === b.edition &&
+    a.jurisdiction === b.jurisdiction &&
+    a.section === b.section &&
+    a.scope === b.scope &&
+    (a.scope !== 'custom' || JSON.stringify(a.selection) === JSON.stringify(b.selection))
+  );
+}
+/** How far a set of jobs has got. Cancelled jobs are left out of the total. */
+export function progress(jobs: Job[]) {
+  const counted = jobs.filter((j) => j.status !== 'cancelled');
+  return {
+    total: counted.length,
+    done: counted.filter((j) => j.status === 'complete').length,
+    stopped: counted.filter((j) => j.status === 'blocked' || j.status === 'failed').length,
+  };
+}

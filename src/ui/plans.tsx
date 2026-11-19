@@ -4,8 +4,9 @@ import {
   Check,
   Download,
   Edit3,
-  FileText,
+  Eye,
   FileArchive,
+  FileText,
   FolderKanban,
   FolderOpen,
   Plus,
@@ -13,12 +14,29 @@ import {
   Save,
   Trash2,
 } from 'lucide-react';
-import { useEffect, useState } from 'react';
-import type { Fact, KnownReference, Plan, PlanItem, Target } from '../shared/bridge';
-import { Badge, Busy, dateTime, Empty, Modal, Notice, PageTitle } from './components';
+import { useEffect, useRef, useState } from 'react';
+import type { Fact, KnownReference, Plan, PlanItem } from '../shared/bridge';
+import { quotedIn } from '../shared/quotes';
+import { Badge, Busy, dateTime, Empty, Modal, Notice, PageTitle, ProgressBar } from './components';
 import { useWorkspace } from './context';
-import { AccountSelect, blankTarget, SourceUrlField, TargetFields } from './request';
+import {
+  basisLabel,
+  confidence,
+  duration,
+  jobStatus,
+  originLabel,
+  plainReason,
+  planStatus,
+  plural,
+  progress,
+  sameTarget,
+  scopeLabel,
+  sectionLabel,
+} from './format';
+import { referenceCaps } from './limits';
 import { PullReviewDetails } from './pull-review';
+import { AccountSelect, blankTarget, SourceUrlField, TargetFields } from './request';
+import { RunPanel } from './run';
 
 function ZipBundleButton({ planId }: { planId: string }) {
   const { run, busy, notify } = useWorkspace();
@@ -38,23 +56,13 @@ function ZipBundleButton({ planId }: { planId: string }) {
   );
 }
 
-function sameTarget(a: Target, b: Target) {
-  return (
-    a.codeId === b.codeId &&
-    a.edition === b.edition &&
-    a.jurisdiction === b.jurisdiction &&
-    a.section === b.section &&
-    a.scope === b.scope &&
-    (a.scope !== 'custom' || JSON.stringify(a.selection) === JSON.stringify(b.selection))
-  );
-}
 export function PlansPage() {
   const { state, navigate, openPlan, run, busy } = useWorkspace();
   return (
     <>
       <PageTitle
         title="Project plans"
-        subtitle="Review draft targets and export project bundles."
+        subtitle="Review a drafted plan, follow its pulls and export the finished bundle."
         action={
           <button className="button primary" onClick={() => navigate('New request')}>
             <Plus size={15} />
@@ -65,7 +73,8 @@ export function PlansPage() {
       <div className="panel">
         {!state.plans.length ? (
           <Empty icon={FolderKanban} title="No plans yet">
-            Create a request to review its section targets and source account.
+            Describe a project on the New request page. Claude drafts the plan and you approve it before
+            anything is pulled.
           </Empty>
         ) : (
           <div className="table-wrap">
@@ -73,47 +82,58 @@ export function PlansPage() {
               <thead>
                 <tr>
                   <th>Plan</th>
-                  <th>Targets</th>
+                  <th>Sections</th>
+                  <th>Progress</th>
                   <th>Created</th>
                   <th>Status</th>
                   <th>Bundle</th>
                 </tr>
               </thead>
               <tbody>
-                {state.plans.map((p) => (
-                  <tr key={p.id}>
-                    <td>
-                      <button className="plain-title" onClick={() => openPlan(p)}>
-                        {p.title}
-                      </button>
-                      <small>{p.mode === 'quick' ? 'Quick pull' : 'Project plan'}</small>
-                    </td>
-                    <td>{p.items.filter((i) => i.included).length}</td>
-                    <td>{dateTime(p.createdAt)}</td>
-                    <td>
-                      <Badge value={p.status} />
-                    </td>
-                    <td>
-                      {p.bundlePath ? (
-                        <div className="actions">
-                          <button
-                            disabled={!!busy}
-                            className="plain-link"
-                            onClick={() =>
-                              void run('Opening folder…', () => window.codepull.revealBundle(p.id))
-                            }
-                          >
-                            <FolderOpen size={14} />
-                            Reveal
-                          </button>
-                          <ZipBundleButton planId={p.id} />
-                        </div>
-                      ) : (
-                        '—'
-                      )}
-                    </td>
-                  </tr>
-                ))}
+                {state.plans.map((p) => {
+                  const status = planStatus[p.status];
+                  const done = progress(state.jobs.filter((j) => j.planId === p.id));
+                  return (
+                    <tr key={p.id}>
+                      <td>
+                        <button className="plain-title" onClick={() => openPlan(p)}>
+                          {p.title}
+                        </button>
+                        <small>{p.mode === 'quick' ? 'Quick pull' : 'Project plan'}</small>
+                      </td>
+                      <td>{p.items.filter((i) => i.included).length}</td>
+                      <td>
+                        {p.status === 'draft'
+                          ? 'Waiting for your approval'
+                          : `${done.done} of ${done.total} done` +
+                            (done.stopped ? ` · ${done.stopped} need attention` : '')}
+                      </td>
+                      <td>{dateTime(p.createdAt)}</td>
+                      <td>
+                        <Badge value={status.label} tone={status.tone} />
+                      </td>
+                      <td>
+                        {p.bundlePath ? (
+                          <div className="actions">
+                            <button
+                              disabled={!!busy}
+                              className="plain-link"
+                              onClick={() =>
+                                void run('Opening folder…', () => window.codepull.revealBundle(p.id))
+                              }
+                            >
+                              <FolderOpen size={14} />
+                              Show in folder
+                            </button>
+                            <ZipBundleButton planId={p.id} />
+                          </div>
+                        ) : (
+                          '—'
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>
@@ -122,15 +142,48 @@ export function PlansPage() {
     </>
   );
 }
+
+const clamp = (value: string, limit: { min: number; max: number }) =>
+  Math.min(limit.max, Math.max(limit.min, Math.floor(Number(value)) || 0));
+
 export function PlanReview({ initial, back }: { initial: Plan; back: () => void }) {
-  const { state, busy, run, draft, notify, navigate, openPlan } = useWorkspace();
+  const { state, busy, run, notify, navigate, openPull } = useWorkspace();
   const [plan, setPlan] = useState<Plan>(initial);
   const [editItem, setEdit] = useState<PlanItem | null>(null);
   const [answers, setAnswers] = useState('');
-  const [editingFacts, setEditingFacts] = useState(false);
+  const [replanId, setReplanId] = useState('');
+  // The facts as last drafted, to tell Claude which ones the user corrected.
+  const drafted = useRef(new Map(initial.facts.map((f) => [f.id, f.value])));
+  const handled = useRef('');
   const patch = (changes: Partial<Plan>) => setPlan((p) => ({ ...p, ...changes }));
   const isDraft = plan.status === 'draft';
-  const projectReview = isDraft && plan.mode === 'project';
+  const project = plan.mode === 'project';
+  const projectReview = isDraft && project;
+
+  // An approved plan keeps changing while the queue works: follow the stored copy.
+  const stored = state.plans.find((p) => p.id === plan.id);
+  useEffect(() => {
+    if (stored && stored.status !== 'draft') setPlan(stored);
+  }, [stored]);
+
+  const replanRun = replanId ? state.runs.find((r) => r.id === replanId) : undefined;
+  const replanning =
+    !!replanRun && (replanRun.status === 'running' || replanRun.status === 'awaiting_user');
+  const replanStatus = replanRun?.status;
+  useEffect(() => {
+    if (!replanRun || replanning || handled.current === replanRun.id) return;
+    handled.current = replanRun.id;
+    // A run that drafted nothing leaves the plan as it is; its own summary says why.
+    if (replanStatus !== 'complete' || !replanRun.planId) return;
+    const revised = state.plans.find((p) => p.id === replanRun.planId);
+    if (!revised) return;
+    setPlan(revised);
+    drafted.current = new Map(revised.facts.map((f) => [f.id, f.value]));
+    setAnswers('');
+    notify('Plan revised. Review it before you approve.');
+    // Only the end of the run matters here, so the plans and the run are read as they are then.
+  }, [replanStatus, replanning]);
+
   const [preview, setPreview] = useState<{
     items: PlanItem[];
     references: KnownReference[];
@@ -159,16 +212,28 @@ export function PlanReview({ initial, back }: { initial: Plan; back: () => void 
       })
       .catch(() => {
         if (active)
-          setPreview({ items, references: [], error: 'Unable to read references from the library.' });
+          setPreview({
+            items,
+            references: [],
+            error: 'The saved sections could not be read for cross-references.',
+          });
       });
     return () => {
       active = false;
     };
   }, [projectReview, plan.items, previewAttempt]);
   const previewReady = !projectReview || (preview?.items === plan.items && !preview.error);
-  const followNewReferences = (plan.maxXrefDepth ?? 0) > 0 && (plan.maxXrefTotal ?? 15) > 0;
-  const count = plan.items.filter((i) => i.included).length;
-  const visibleItems = isDraft ? plan.items : plan.items.filter((i) => i.included);
+
+  // What applies when a plan carries no cap is decided by the queue; show the same numbers.
+  const depth = plan.maxXrefDepth ?? referenceCaps.maxXrefDepth.initial;
+  const total = plan.maxXrefTotal ?? referenceCaps.maxXrefTotal.initial;
+  const perSection = plan.maxXrefPerParent ?? referenceCaps.maxXrefPerParent.initial;
+  const follows = project && depth > 0 && total > 0 && perSection > 0;
+  const effective = (): Plan =>
+    project ? { ...plan, maxXrefDepth: depth, maxXrefTotal: total, maxXrefPerParent: perSection } : plan;
+
+  const included = plan.items.filter((i) => i.included);
+  const visibleItems = isDraft ? plan.items : included;
   const libraryMatch = (i: PlanItem) =>
     state.pulls.find(
       (p) =>
@@ -179,39 +244,49 @@ export function PlanReview({ initial, back }: { initial: Plan; back: () => void 
           !state.settings.stalenessDays ||
           Date.now() - Date.parse(p.pulledAt) <= state.settings.stalenessDays * 86400000),
     );
-  const planJobs = new Map(state.jobs.filter((j) => j.planId === plan.id).map((j) => [j.itemId, j]));
-  const reuse = isDraft
-    ? plan.items.filter((i) => i.included && !i.forceRefresh && libraryMatch(i)).length
-    : [...planJobs.values()].filter((j) => j.fromCache && j.pull).length;
+  const jobs = state.jobs.filter((j) => j.planId === plan.id);
+  const planJobs = new Map(jobs.map((j) => [j.itemId, j]));
+  const fromLibrary = included.filter((i) => !i.forceRefresh && libraryMatch(i)).length;
+  const toBrowse = included.length - fromLibrary;
+  const pace = state.settings.pacing;
+  const perLoad = pace.minDelaySec + pace.jitterSec / 2;
+  const automated = state.automation.mode === 'automated';
+  const done = progress(jobs);
+  const uncertain = plan.facts.filter((f) => f.confidence !== 'stated').length;
+  const factLabels = new Map(plan.facts.map((f) => [f.id, f.label]));
+
   const updateFact = (index: number, changes: Partial<Fact>) =>
     patch({ facts: plan.facts.map((f, i) => (i === index ? { ...f, ...changes } : f)) });
   function replan() {
-    void run('Revising plan…', async () => {
-      await window.codepull.savePlan(plan);
+    void run('Starting the re-plan…', async () => {
+      const saved = await window.codepull.savePlan(effective());
+      setPlan(saved);
+      const corrected = saved.facts.filter(
+        (f) => f.value.trim() && drafted.current.get(f.id) !== f.value,
+      );
       const request = [
-        plan.request,
-        answers.trim(),
-        plan.facts.length
-          ? 'Reviewed facts\n' +
-            plan.facts.map((f) => f.label + ' = ' + f.value + ' (' + f.confidence + ')').join('\n')
+        saved.request,
+        corrected.length
+          ? 'Corrections from me:\n' + corrected.map((f) => f.label + ': ' + f.value).join('\n')
           : '',
+        answers.trim() ? 'More from me:\n' + answers.trim() : '',
       ]
         .filter(Boolean)
         .join('\n\n');
-      const revised = await draft({
-        request,
-        mode: plan.mode,
-        accountId: plan.accountId,
-        includeDocx: plan.includeDocx,
-        forceRefresh: plan.items.some((i) => i.forceRefresh),
-        previousPlanId: plan.id,
-      });
-      setPlan(revised);
-      setAnswers('');
-      openPlan(revised);
-      notify('Revised draft saved.');
+      handled.current = '';
+      setReplanId(
+        await window.codepull.startRun({
+          mode: 'project',
+          request,
+          accountId: saved.accountId,
+          includeDocx: saved.includeDocx,
+          forceRefresh: saved.items.length > 0 && saved.items.every((i) => i.forceRefresh),
+          previousPlanId: saved.id,
+        }),
+      );
     });
   }
+  const status = planStatus[plan.status];
   return (
     <div className="stack">
       <div>
@@ -222,444 +297,665 @@ export function PlanReview({ initial, back }: { initial: Plan; back: () => void 
         <PageTitle
           title={isDraft ? 'Review plan' : 'Plan details'}
           subtitle={plan.request.length > 220 ? plan.request.slice(0, 220) + '…' : plan.request}
-          action={<Badge value={plan.status} />}
+          action={<Badge value={status.label} tone={status.tone} />}
         />
       </div>
-      <div className="panel">
-        <div className="panel-body stack">
-          <div className="grid-two">
-            <label className="field">
-              Plan title
-              <input
-                required
-                disabled={!isDraft}
-                value={plan.title}
-                onChange={(e) => patch({ title: e.target.value })}
-              />
-            </label>
-            {isDraft ? (
-              <AccountSelect value={plan.accountId} change={(accountId) => patch({ accountId })} />
-            ) : (
-              <div className="field">
-                Source account
-                <span>{state.accounts.find((a) => a.id === plan.accountId)?.label || '—'}</span>
-              </div>
-            )}
+      {replanRun && (
+        <div className="stack-small">
+          <RunPanel run={replanRun} planLink={false} />
+          {!replanning && (
+            <button className="plain-link" onClick={() => setReplanId('')}>
+              Hide the re-plan progress
+            </button>
+          )}
+        </div>
+      )}
+      {!isDraft && done.total > 0 && (
+        <section className="panel" aria-label="Plan progress">
+          <div className="panel-body stack-small">
+            <div className="row-between">
+              <strong role="status">
+                {done.done} of {done.total} done
+                {done.stopped ? ` · ${done.stopped} need attention` : ''}
+              </strong>
+              <button className="plain-link" onClick={() => navigate('Pull queue')}>
+                Open queue <ArrowRight size={12} />
+              </button>
+            </div>
+            <ProgressBar {...done} label={'Progress of ' + plan.title} />
           </div>
-          <label className="checkline">
-            <input
-              disabled={!isDraft}
-              type="checkbox"
-              checked={plan.includeDocx}
-              onChange={(e) => patch({ includeDocx: e.target.checked })}
-            />
-            Include DOCX with PDF
-          </label>
-          {plan.mode === 'project' && (
-            <details className="details">
-              <summary>Cross-reference limits</summary>
-              <div className="stack-small">
-                <label className="checkline">
-                  <input
-                    type="checkbox"
-                    disabled={!isDraft}
-                    checked={followNewReferences}
-                    onChange={(e) =>
-                      patch({
-                        maxXrefDepth: e.target.checked ? plan.maxXrefDepth || 1 : 0,
-                        maxXrefTotal: plan.maxXrefTotal || 15,
-                      })
-                    }
-                  />
-                  Automatically add newly discovered references after capture
-                </label>
-                <p className="hint">
-                  Only same-code references are eligible. Set either limit to 0 to turn this off.
-                </p>
-                <div className="grid-two">
-                  <label className="field">
-                    Maximum depth
-                    <input
-                      type="number"
-                      min={0}
-                      max={2}
-                      disabled={!isDraft}
-                      value={plan.maxXrefDepth ?? 0}
-                      onChange={(e) =>
-                        patch({
-                          maxXrefDepth: Math.min(2, Math.max(0, Math.floor(Number(e.target.value)))),
-                        })
-                      }
-                    />
-                  </label>
-                  <label className="field">
-                    Maximum added targets
-                    <input
-                      type="number"
-                      min={0}
-                      max={40}
-                      disabled={!isDraft}
-                      value={plan.maxXrefTotal ?? 15}
-                      onChange={(e) =>
-                        patch({
-                          maxXrefTotal: Math.min(40, Math.max(0, Math.floor(Number(e.target.value)))),
-                        })
-                      }
-                    />
-                  </label>
+        </section>
+      )}
+      <fieldset className="plain-fieldset stack" disabled={replanning}>
+        <div className="panel">
+          <div className="panel-body stack">
+            <div className="grid-two">
+              <label className="field">
+                Plan title
+                <input
+                  required
+                  disabled={!isDraft}
+                  value={plan.title}
+                  onChange={(e) => patch({ title: e.target.value })}
+                />
+              </label>
+              {isDraft ? (
+                <AccountSelect value={plan.accountId} change={(accountId) => patch({ accountId })} />
+              ) : (
+                <div className="field">
+                  Source account
+                  <span>{state.accounts.find((a) => a.id === plan.accountId)?.label || '—'}</span>
                 </div>
-              </div>
-            </details>
-          )}
-          {plan.facts.length > 0 && (
-            <details className="details">
-              <summary>Project facts ({plan.facts.length})</summary>
-              <div className="stack-small">
-                {isDraft && (
-                  <button className="plain-link" onClick={() => setEditingFacts(!editingFacts)}>
-                    <Edit3 size={13} />
-                    {editingFacts ? 'Finish editing' : 'Edit facts'}
-                  </button>
-                )}
-                {plan.facts.map((f, index) => (
-                  <div className="card-entry stack-small" key={f.id}>
-                    {editingFacts ? (
-                      <div className="grid-two">
-                        <label className="field">
-                          {f.label}
-                          <input
-                            value={f.value}
-                            onChange={(e) => updateFact(index, { value: e.target.value })}
-                          />
-                        </label>
-                        <label className="field">
-                          Confidence
-                          <select
-                            value={f.confidence}
-                            onChange={(e) =>
-                              updateFact(index, { confidence: e.target.value as Fact['confidence'] })
-                            }
-                          >
-                            <option>stated</option>
-                            <option>inferred</option>
-                            <option>unknown</option>
-                          </select>
-                        </label>
-                      </div>
-                    ) : (
-                      <div className="row-between">
-                        <span>
-                          <strong>{f.label}</strong> · {f.value}
-                        </span>
-                        <Badge value={f.confidence} />
-                      </div>
-                    )}
-                    {f.quote && <q className="muted">{f.quote}</q>}
-                  </div>
-                ))}
-              </div>
-            </details>
-          )}
-          {!!plan.questions.length && (
-            <div className="stack-small">
-              <h3>Open questions</h3>
-              <ul className="list-clean">
-                {plan.questions.map((q, i) => (
-                  <li key={i}>{q}</li>
-                ))}
-              </ul>
+              )}
+            </div>
+            <label className="checkline">
+              <input
+                disabled={!isDraft}
+                type="checkbox"
+                checked={plan.includeDocx}
+                onChange={(e) => patch({ includeDocx: e.target.checked })}
+              />
+              Make a Word document as well as the PDF
+            </label>
+          </div>
+        </div>
+        {plan.facts.length > 0 && (
+          <section className="panel" aria-label="Project facts">
+            <div className="panel-heading">
+              <h2>
+                Project facts <span className="count">{plan.facts.length}</span>
+              </h2>
+            </div>
+            <div className="panel-body stack-small">
+              <p className="hint">
+                {isDraft
+                  ? 'Claude read these from your notes, and the plan below follows from them. Correct anything that is wrong, fill in what you know, then choose Re-plan.'
+                  : 'The facts this plan was drafted from.'}
+              </p>
+              {isDraft && uncertain > 0 && (
+                <Notice tone="warn" live={false}>
+                  {uncertain === 1
+                    ? '1 fact is inferred or unknown.'
+                    : uncertain + ' facts are inferred or unknown.'}{' '}
+                  Check {uncertain === 1 ? 'it' : 'them'} before you approve.
+                </Notice>
+              )}
+            </div>
+            <div className="table-wrap">
+              <table className="facts-table">
+                <thead>
+                  <tr>
+                    <th scope="col">Fact</th>
+                    <th scope="col">Value</th>
+                    <th scope="col">Basis</th>
+                    <th scope="col">Your words</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {plan.facts.map((f, index) => {
+                    const basis = confidence[f.confidence];
+                    return (
+                      <tr
+                        key={f.id}
+                        data-confidence={f.confidence}
+                        className={f.confidence === 'stated' ? '' : 'row-attention'}
+                      >
+                        <th scope="row">{f.label}</th>
+                        <td>
+                          {isDraft ? (
+                            <input
+                              aria-label={'Value for ' + f.label}
+                              value={f.value}
+                              placeholder={f.confidence === 'unknown' ? 'Not in your notes' : ''}
+                              onChange={(e) =>
+                                // A value the user types is the user's own statement.
+                                updateFact(index, { value: e.target.value, confidence: 'stated' })
+                              }
+                            />
+                          ) : (
+                            f.value || '—'
+                          )}
+                        </td>
+                        <td>
+                          <div className="stack-small">
+                            {isDraft ? (
+                              <select
+                                aria-label={'Basis for ' + f.label}
+                                value={f.confidence}
+                                onChange={(e) =>
+                                  updateFact(index, {
+                                    confidence: e.target.value as Fact['confidence'],
+                                  })
+                                }
+                              >
+                                <option value="stated">Stated</option>
+                                <option value="inferred">Inferred</option>
+                                <option value="unknown">Unknown</option>
+                              </select>
+                            ) : (
+                              <Badge value={basis.label} tone={basis.tone} />
+                            )}
+                            {f.confidence !== 'stated' && (
+                              <small className="basis-hint">
+                                {isDraft && <Badge value={basis.label} tone={basis.tone} />} {basis.hint}
+                              </small>
+                            )}
+                          </div>
+                        </td>
+                        <td>
+                          {!f.quote ? (
+                            <span className="muted">Not quoted from your notes</span>
+                          ) : quotedIn(plan.request, f.quote) ? (
+                            <q>{f.quote}</q>
+                          ) : (
+                            <span className="muted">
+                              Claude gave “{f.quote}”, which is not in your notes
+                            </span>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </section>
+        )}
+        {(!!plan.questions.length || projectReview) && (
+          <section className="panel" aria-label="More for Claude">
+            <div className="panel-body stack-small">
+              {!!plan.questions.length && (
+                <>
+                  <h3>Open questions</h3>
+                  <ul className="list-clean">
+                    {plan.questions.map((q, i) => (
+                      <li key={i}>{q}</li>
+                    ))}
+                  </ul>
+                </>
+              )}
               {isDraft && (
                 <label className="field">
-                  Clarification
+                  Anything to add before a re-plan
                   <textarea
                     value={answers}
                     onChange={(e) => setAnswers(e.target.value)}
-                    placeholder="Add the missing information, then revise the plan."
+                    placeholder="Answers, missing details or sections you expected to see. Sent to the Anthropic API with your notes when you choose Re-plan."
                   />
                 </label>
               )}
             </div>
-          )}
-        </div>
-      </div>
-      {projectReview && !previewReady && (
-        <Notice error={!!preview?.error && preview.items === plan.items}>
-          {preview?.error && preview.items === plan.items ? (
-            <>
-              {preview.error}{' '}
-              <button className="plain-link" onClick={() => setPreviewAttempt((n) => n + 1)}>
-                Retry
-              </button>
-            </>
-          ) : (
-            'Checking saved sections for references…'
-          )}
-        </Notice>
-      )}
-      {projectReview && previewReady && !!preview?.references.length && (
-        <section className="panel">
+          </section>
+        )}
+        {projectReview && !previewReady && (
+          <Notice tone={preview?.error && preview.items === plan.items ? 'error' : 'info'}>
+            {preview?.error && preview.items === plan.items ? (
+              <>
+                {preview.error}{' '}
+                <button className="plain-link" onClick={() => setPreviewAttempt((n) => n + 1)}>
+                  Try again
+                </button>
+              </>
+            ) : (
+              'Checking saved sections for cross-references…'
+            )}
+          </Notice>
+        )}
+        {projectReview && previewReady && !!preview?.references.length && (
+          <section className="panel">
+            <div className="panel-heading">
+              <h2>Cross-references in saved sections</h2>
+            </div>
+            <div className="panel-body stack-small">
+              <p className="hint">
+                Sections in this plan that are already in your library cite these. Tick one to add it to
+                the plan.
+              </p>
+              {preview.references.map(({ key, target, fromSection }) => {
+                const existing = plan.items.find((i) => sameTarget(i, target));
+                return (
+                  <label className="checkline" key={key}>
+                    <input
+                      type="checkbox"
+                      checked={!!existing?.included}
+                      disabled={!!busy}
+                      onChange={(e) => {
+                        const on = e.target.checked;
+                        patch({
+                          items: existing
+                            ? plan.items.map((i) => (i.id === existing.id ? { ...i, included: on } : i))
+                            : [
+                                ...plan.items,
+                                {
+                                  ...target,
+                                  id: crypto.randomUUID(),
+                                  included: on,
+                                  forceRefresh: false,
+                                  reason: 'Referenced by § ' + fromSection + '.',
+                                  origin: 'xref',
+                                },
+                              ],
+                        });
+                      }}
+                    />
+                    {sectionLabel(target)} · {target.codeId} · cited by § {fromSection}
+                  </label>
+                );
+              })}
+            </div>
+          </section>
+        )}
+        <div className="panel">
           <div className="panel-heading">
-            <h2>References in saved sections</h2>
+            <h2>
+              Sections to pull <span className="count">{included.length}</span>
+            </h2>
+            {isDraft && (
+              <button
+                className="button"
+                onClick={() => {
+                  const like = plan.items[0];
+                  setEdit({
+                    ...blankTarget(),
+                    ...(like
+                      ? {
+                          jurisdiction: like.jurisdiction,
+                          codeId: like.codeId,
+                          edition: like.edition,
+                        }
+                      : {}),
+                    id: crypto.randomUUID(),
+                    included: true,
+                    forceRefresh: false,
+                    reason: '',
+                    origin: 'user',
+                  });
+                }}
+              >
+                <Plus size={14} />
+                Add section
+              </button>
+            )}
           </div>
-          <div className="panel-body stack-small">
-            <p className="hint">Check a reference to include it in this plan.</p>
-            {preview.references.map(({ key, target, fromSection }) => {
-              const existing = plan.items.find((i) => sameTarget(i, target));
-              const label = (target.scope === 'article' ? 'Article ' : '§ ') + target.section;
-              return (
-                <label className="checkline" key={key}>
-                  <input
-                    type="checkbox"
-                    checked={!!existing?.included}
-                    disabled={!!busy}
-                    onChange={(e) => {
-                      const included = e.target.checked;
-                      patch({
-                        items: existing
-                          ? plan.items.map((i) => (i.id === existing.id ? { ...i, included } : i))
-                          : [
-                              ...plan.items,
-                              {
-                                ...target,
-                                id: crypto.randomUUID(),
-                                included,
-                                forceRefresh: false,
-                                reason: 'Referenced by § ' + fromSection + '.',
-                              },
-                            ],
-                      });
-                    }}
-                  />
-                  {label} · {target.codeId} · cited by § {fromSection}
-                </label>
-              );
-            })}
-          </div>
-        </section>
-      )}
-      <div className="panel">
-        <div className="panel-heading">
-          <h2>
-            Pull targets <span className="count">{count}</span>
-          </h2>
-          {isDraft && (
-            <button
-              className="button"
-              onClick={() =>
-                setEdit({
-                  ...blankTarget(),
-                  id: crypto.randomUUID(),
-                  included: true,
-                  forceRefresh: false,
-                  reason: '',
-                })
-              }
-            >
-              <Plus size={14} />
-              Add target
-            </button>
+          {!visibleItems.length ? (
+            <Empty icon={FileText} title="No sections yet">
+              Add a section yourself, or add detail above and choose Re-plan.
+            </Empty>
+          ) : (
+            <div className="table-wrap">
+              <table className="items-table">
+                <thead>
+                  <tr>
+                    {isDraft && <th scope="col">Include</th>}
+                    <th scope="col">Section</th>
+                    <th scope="col">Code</th>
+                    <th scope="col">Edition</th>
+                    <th scope="col">Jurisdiction</th>
+                    <th scope="col">Scope</th>
+                    <th scope="col">Why</th>
+                    <th scope="col">Library</th>
+                    <th scope="col">Text basis</th>
+                    {isDraft && (
+                      <th scope="col">
+                        <span className="sr-only">Change</span>
+                      </th>
+                    )}
+                  </tr>
+                </thead>
+                <tbody>
+                  {visibleItems.map((i) => {
+                    const job = planJobs.get(i.id);
+                    const saved = isDraft ? libraryMatch(i) : undefined;
+                    const facts = (i.factIds ?? []).flatMap((id) => factLabels.get(id) ?? []);
+                    const progressLabel = job && jobStatus[job.status];
+                    return (
+                      <tr key={i.id} className={i.included ? '' : 'row-off'}>
+                        {isDraft && (
+                          <td>
+                            <input
+                              type="checkbox"
+                              aria-label={'Include ' + i.codeId + ' ' + sectionLabel(i)}
+                              checked={i.included}
+                              onChange={(e) =>
+                                patch({
+                                  items: plan.items.map((x) =>
+                                    x.id === i.id ? { ...x, included: e.target.checked } : x,
+                                  ),
+                                })
+                              }
+                            />
+                          </td>
+                        )}
+                        <td>
+                          <span className="section-number">{sectionLabel(i)}</span>
+                        </td>
+                        <td className="wrap">{i.codeId || 'Code needed'}</td>
+                        <td>{i.edition}</td>
+                        <td>{i.jurisdiction}</td>
+                        <td>{scopeLabel[i.scope]}</td>
+                        <td className="cell-reason">
+                          {plainReason(i.reason)}
+                          <small>
+                            {i.origin ? originLabel[i.origin] : 'Added by you'}
+                            {facts.length ? ': ' + facts.join(', ') : ''}
+                          </small>
+                        </td>
+                        <td>
+                          {isDraft ? (
+                            i.forceRefresh ? (
+                              <>
+                                <Badge value="Will be pulled again" tone="plain" />
+                                {saved && <small>Saved copy pulled {dateTime(saved.pulledAt)}</small>}
+                              </>
+                            ) : saved ? (
+                              <>
+                                <Badge value="In library" tone="good" />
+                                <small>Pulled {dateTime(saved.pulledAt)}</small>
+                                <PullReviewDetails key={saved.id} pull={saved} />
+                              </>
+                            ) : (
+                              <Badge value="Will be pulled" tone="plain" />
+                            )
+                          ) : job && progressLabel ? (
+                            <>
+                              <span role="status">
+                                <Badge value={progressLabel.label} tone={progressLabel.tone} />
+                              </span>
+                              <small>{job.detail}</small>
+                              {job.pull && (
+                                <>
+                                  <button
+                                    className="plain-link"
+                                    onClick={() => void openPull(job.pull!.id)}
+                                  >
+                                    <Eye size={12} />
+                                    Open pull
+                                  </button>
+                                  <PullReviewDetails key={job.pull.id} pull={job.pull} />
+                                </>
+                              )}
+                            </>
+                          ) : (
+                            '—'
+                          )}
+                        </td>
+                        <td>
+                          <Badge
+                            value={basisLabel[i.textBasis]}
+                            tone={i.textBasis === 'model_via_unamended_page' ? 'info' : 'plain'}
+                          />
+                        </td>
+                        {isDraft && (
+                          <td>
+                            <div className="actions">
+                              <button
+                                className="icon-button"
+                                aria-label={'Edit ' + sectionLabel(i)}
+                                onClick={() => setEdit({ ...i })}
+                              >
+                                <Edit3 size={15} />
+                              </button>
+                              <button
+                                className="icon-button danger"
+                                aria-label={'Remove ' + sectionLabel(i)}
+                                onClick={() => patch({ items: plan.items.filter((x) => x.id !== i.id) })}
+                              >
+                                <Trash2 size={14} />
+                              </button>
+                            </div>
+                          </td>
+                        )}
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
           )}
         </div>
-        {!visibleItems.length ? (
-          <Empty icon={FileText} title="No targets yet">
-            Add a section explicitly or clarify the request and revise the plan.
-          </Empty>
-        ) : (
-          visibleItems.map((i) => {
-            const job = planJobs.get(i.id);
-            const capture = isDraft ? (!i.forceRefresh && libraryMatch(i)) || undefined : job?.pull;
-            let sourceLabel = isDraft && i.forceRefresh ? 'Will refresh' : 'Requires source capture';
-            if (capture) {
-              const source = isDraft
-                ? 'In library'
-                : job?.fromCache
-                  ? 'Reused from library'
-                  : 'Captured';
-              sourceLabel = source + ' · ' + dateTime(capture.pulledAt);
-            } else if (!isDraft && job) {
-              sourceLabel = job.detail || job.status;
-            }
-            return (
-              <div className="list-row target-row" key={i.id}>
-                {isDraft && (
+        {project && (
+          <section className="panel" aria-label="Cross-references">
+            <div className="panel-heading">
+              <h2>Cross-references</h2>
+            </div>
+            <div className="panel-body stack-small">
+              <p className="hint">
+                A pulled section often cites others in the same code. CodePull can add those to this plan
+                by itself, within these limits. Set the first number to 0 to add none. References to
+                other standards are listed in each pull and never followed.
+              </p>
+              <div className="grid-three">
+                <label className="field">
+                  Levels to follow
                   <input
-                    type="checkbox"
-                    aria-label={'Include ' + i.codeId + ' ' + i.section}
-                    checked={i.included}
+                    type="number"
+                    name="maxXrefDepth"
+                    min={referenceCaps.maxXrefDepth.min}
+                    max={referenceCaps.maxXrefDepth.max}
+                    disabled={!isDraft}
+                    value={depth}
+                    onChange={(e) =>
+                      patch({ maxXrefDepth: clamp(e.target.value, referenceCaps.maxXrefDepth) })
+                    }
+                  />
+                  <small>0 to 2. One level means sections cited by your sections.</small>
+                </label>
+                <label className="field">
+                  Most sections added in all
+                  <input
+                    type="number"
+                    name="maxXrefTotal"
+                    min={referenceCaps.maxXrefTotal.min}
+                    max={referenceCaps.maxXrefTotal.max}
+                    disabled={!isDraft}
+                    value={total}
+                    onChange={(e) =>
+                      patch({ maxXrefTotal: clamp(e.target.value, referenceCaps.maxXrefTotal) })
+                    }
+                  />
+                  <small>0 to 40 for the whole plan.</small>
+                </label>
+                <label className="field">
+                  Most added from one section
+                  <input
+                    type="number"
+                    name="maxXrefPerParent"
+                    min={referenceCaps.maxXrefPerParent.min}
+                    max={referenceCaps.maxXrefPerParent.max}
+                    disabled={!isDraft}
+                    value={perSection}
                     onChange={(e) =>
                       patch({
-                        items: plan.items.map((x) =>
-                          x.id === i.id ? { ...x, included: e.target.checked } : x,
-                        ),
+                        maxXrefPerParent: clamp(e.target.value, referenceCaps.maxXrefPerParent),
                       })
                     }
                   />
-                )}
-                <div className="grow stack-small">
-                  <div className="inline">
-                    <strong>{i.codeId || 'Code needed'}</strong>
-                    <span className="section-number">§ {i.section || '—'}</span>
-                  </div>
-                  <div className="muted">
-                    {[
-                      i.jurisdiction,
-                      i.edition,
-                      i.scope,
-                      i.textBasis === 'model_via_unamended_page'
-                        ? 'Unamended page required'
-                        : 'Jurisdiction adopted',
-                    ]
-                      .filter(Boolean)
-                      .join(' · ')}
-                  </div>
-                  <p className="hint">{i.reason}</p>
-                  <div className="muted">{sourceLabel}</div>
-                  {capture && <PullReviewDetails key={capture.id} pull={capture} />}
-                </div>
-                {isDraft && (
-                  <div className="actions">
-                    <button
-                      className="icon-button"
-                      aria-label={'Edit target ' + i.section}
-                      onClick={() => setEdit({ ...i })}
-                    >
-                      <Edit3 size={15} />
-                    </button>
-                    <button
-                      className="icon-button danger"
-                      aria-label={'Remove target ' + i.section}
-                      onClick={() => patch({ items: plan.items.filter((x) => x.id !== i.id) })}
-                    >
-                      <Trash2 size={14} />
-                    </button>
-                  </div>
-                )}
+                  <small>0 to 10.</small>
+                </label>
               </div>
-            );
-          })
+            </div>
+          </section>
         )}
-        <div className="form-footer">
-          <span className="hint">
-            {count} selected · {reuse} {isDraft ? 'matching' : 'reused'} library{' '}
-            {reuse === 1 ? 'pull' : 'pulls'}
-            {isDraft && plan.mode === 'project' && (
-              <>
-                <br />
-                {followNewReferences
-                  ? `Fresh captures can add up to ${plan.maxXrefTotal ?? 15} additional references, to depth ${plan.maxXrefDepth}.`
-                  : 'Approval includes only the selected targets.'}
-              </>
-            )}
-          </span>
-          {isDraft ? (
-            <div className="actions">
-              <button
-                className="button"
-                disabled={!!busy}
-                onClick={() =>
-                  void run('Saving draft…', async () => {
-                    setPlan(await window.codepull.savePlan(plan));
-                    notify('Draft saved.');
-                  })
-                }
-              >
-                <Save size={14} />
-                Save draft
-              </button>
-              <button className="button" disabled={!!busy || !state.hasKey} onClick={replan}>
-                <RotateCw size={14} />
-                Revise with Claude
-              </button>
-              <button
-                className="button primary"
-                disabled={
-                  !!busy ||
-                  !previewReady ||
-                  !count ||
-                  !plan.title.trim() ||
-                  !plan.accountId ||
-                  !!plan.questions.length
-                }
-                onClick={() =>
-                  void run('Approving plan…', async () => {
-                    await window.codepull.approve(plan);
-                    notify('Plan approved.');
-                    navigate('Pull queue');
-                  })
-                }
-              >
-                {busy ? (
-                  <Busy label={busy} />
-                ) : (
+        <div className="panel">
+          <div className="form-footer">
+            <div className="hint estimate" role="status">
+              {isDraft ? (
+                <>
+                  <strong>
+                    {plural(included.length, 'section')} selected · {fromLibrary} already in your library
+                  </strong>
+                  <br />
+                  {!toBrowse
+                    ? 'Nothing needs a page load.'
+                    : automated
+                      ? `${plural(toBrowse, 'section')} will be read from UpCodes: about ${duration(toBrowse * perLoad)} at your pacing, one page load about every ${Math.round(perLoad)} seconds.`
+                      : `You capture ${plural(toBrowse, 'section')} by hand in the pull queue.`}
+                  {project && (
+                    <>
+                      <br />
+                      {follows
+                        ? `Cross-references can add up to ${total} more` +
+                          (automated ? `, about ${duration(total * perLoad)} more at most.` : '.')
+                        : 'Only the selected sections are pulled.'}
+                    </>
+                  )}
+                </>
+              ) : (
+                <>
+                  {plural(included.length, 'section')} ·{' '}
+                  {jobs.filter((j) => j.fromCache && j.pull).length} served from your library
+                </>
+              )}
+            </div>
+            {isDraft ? (
+              <div className="actions">
+                <button
+                  className="button"
+                  disabled={!!busy}
+                  onClick={() =>
+                    void run('Saving draft…', async () => {
+                      setPlan(await window.codepull.savePlan(effective()));
+                      notify('Draft saved.');
+                    })
+                  }
+                >
+                  <Save size={14} />
+                  Save draft
+                </button>
+                {project && (
+                  <button
+                    className="button"
+                    disabled={!!busy || !state.hasKey}
+                    title={
+                      state.hasKey
+                        ? 'Claude drafts the plan again from your notes and corrected facts'
+                        : 'Add an Anthropic API key in Settings to re-plan'
+                    }
+                    onClick={replan}
+                  >
+                    <RotateCw size={14} />
+                    Re-plan
+                  </button>
+                )}
+                <button
+                  className="button primary"
+                  disabled={
+                    !!busy || !previewReady || !included.length || !plan.title.trim() || !plan.accountId
+                  }
+                  onClick={() =>
+                    void run('Approving plan…', async () => {
+                      await window.codepull.approve(effective());
+                      notify(
+                        automated
+                          ? 'Plan approved. Its pulls are running in the queue.'
+                          : 'Plan approved. Capture each section in the queue.',
+                      );
+                      navigate('Pull queue');
+                    })
+                  }
+                >
+                  {busy === 'Approving plan…' ? (
+                    <Busy label={busy} />
+                  ) : (
+                    <>
+                      <Check size={15} />
+                      Approve &amp; run
+                    </>
+                  )}
+                </button>
+              </div>
+            ) : (
+              <div className="actions">
+                <button className="button" onClick={() => navigate('Pull queue')}>
+                  Open queue
+                  <ArrowRight size={14} />
+                </button>
+                <button
+                  className="button primary"
+                  disabled={!!busy}
+                  onClick={() =>
+                    void run('Exporting bundle…', async () => {
+                      const path = await window.codepull.bundle(plan.id);
+                      if (path) {
+                        patch({ bundlePath: path });
+                        notify('Bundle exported to ' + path);
+                      }
+                    })
+                  }
+                >
+                  <Download size={14} />
+                  Export bundle
+                </button>
+                {plan.bundlePath && (
                   <>
-                    <Check size={15} />
-                    Approve &amp; queue
+                    <button
+                      className="button"
+                      disabled={!!busy}
+                      onClick={() =>
+                        void run('Opening folder…', () => window.codepull.revealBundle(plan.id))
+                      }
+                    >
+                      <FolderOpen size={14} />
+                      Show in folder
+                    </button>
+                    <ZipBundleButton planId={plan.id} />
                   </>
                 )}
-              </button>
-            </div>
-          ) : (
-            <div className="actions">
-              <button className="button" onClick={() => navigate('Pull queue')}>
-                View queue
-                <ArrowRight size={14} />
-              </button>
-              <button
-                className="button primary"
-                disabled={!!busy}
-                onClick={() =>
-                  void run('Exporting bundle…', async () => {
-                    const path = await window.codepull.bundle(plan.id);
-                    if (path) {
-                      patch({ bundlePath: path });
-                      notify('Bundle exported to ' + path);
-                    }
-                  })
-                }
-              >
-                <Download size={14} />
-                Export bundle
-              </button>
-              {plan.bundlePath && <ZipBundleButton planId={plan.id} />}
-            </div>
-          )}
+              </div>
+            )}
+          </div>
         </div>
-      </div>
+      </fieldset>
       {isDraft && !plan.accountId && (
-        <Notice>
-          Select a source account before approving live captures.{' '}
+        <Notice tone="warn">
+          Choose a source account before you approve.{' '}
           <button className="plain-link" onClick={() => navigate('Accounts')}>
-            Manage accounts <ArrowRight size={12} />
+            Open accounts <ArrowRight size={12} />
           </button>
         </Notice>
       )}
       {editItem && (
         <Modal
-          title={plan.items.some((x) => x.id === editItem.id) ? 'Edit target' : 'Add target'}
+          wide
+          title={plan.items.some((x) => x.id === editItem.id) ? 'Edit section' : 'Add section'}
           close={() => setEdit(null)}
         >
           <form
             className="stack"
             onSubmit={(e) => {
               e.preventDefault();
-              const updated = plan.items.some((x) => x.id === editItem.id)
-                ? plan.items.map((x) => (x.id === editItem.id ? editItem : x))
-                : [...plan.items, editItem];
-              patch({ items: updated });
+              const item: PlanItem = {
+                ...editItem,
+                jurisdiction: editItem.jurisdiction.trim().toLowerCase(),
+                codeId: editItem.codeId.trim().toLowerCase(),
+                section: editItem.section.trim(),
+                reason: editItem.reason.trim(),
+              };
+              patch({
+                items: plan.items.some((x) => x.id === item.id)
+                  ? plan.items.map((x) => (x.id === item.id ? item : x))
+                  : [...plan.items, item],
+              });
               setEdit(null);
             }}
           >
-            <TargetFields value={editItem} change={(v) => setEdit({ ...editItem, ...v })} />
+            <TargetFields
+              value={editItem}
+              change={(v) => setEdit({ ...editItem, ...v })}
+              accountId={plan.accountId}
+            />
             <SourceUrlField
               value={editItem.sourceUrl || ''}
               change={(url) => setEdit({ ...editItem, sourceUrl: url || undefined })}
             />
             <label className="field">
-              Reason
+              Why this section
               <input
                 required
+                maxLength={200}
                 value={editItem.reason}
                 onChange={(e) => setEdit({ ...editItem, reason: e.target.value })}
+                placeholder="Kept with the plan and written to the bundle index"
               />
             </label>
             <label className="checkline">
@@ -668,14 +964,14 @@ export function PlanReview({ initial, back }: { initial: Plan; back: () => void 
                 checked={editItem.forceRefresh}
                 onChange={(e) => setEdit({ ...editItem, forceRefresh: e.target.checked })}
               />
-              Refresh existing pull
+              Pull again even if it is already in the library
             </label>
             <div className="actions">
               <button className="button" type="button" onClick={() => setEdit(null)}>
                 Cancel
               </button>
               <button className="button primary" type="submit">
-                Apply target
+                {plan.items.some((x) => x.id === editItem.id) ? 'Apply changes' : 'Add to plan'}
               </button>
             </div>
           </form>

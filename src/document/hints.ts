@@ -1,0 +1,10 @@
+/** Capture assumptions that send a pull to human review, with the sentence shown beside each. */
+export const reviewHints: Record<string, string> = {
+  user_selected_section_boundary: 'Check the selected start and end against the source headings.',
+  multiple_heading_candidates:
+    'More than one heading on the page matched this section. Check that the right one was captured.',
+  out_of_order_heading:
+    'A numbered heading inside this section is out of sequence. Check where the section ends.',
+  interactive_text_kept:
+    'Text printed inside a clickable control was kept. Check it against the source.',
+};

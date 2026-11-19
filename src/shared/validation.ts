@@ -1,6 +1,7 @@
 import { canonicalSection } from './section';
 export { canonicalSection } from './section';
 import { z } from 'zod';
+import type { Budgets, Pacing, Settings } from './bridge';
 
 export const id = z.uuid();
 const slug = z
@@ -53,6 +54,7 @@ export const item = target.extend({
   forceRefresh: z.boolean(),
   sourceUrl: viewerUrl.optional(),
   factIds: z.array(z.string()).optional(),
+  origin: z.enum(['user', 'project_fact', 'xref', 'agent_suggestion']).optional(),
 });
 export const fact = z.object({
   id: z.string().min(1),
@@ -75,6 +77,7 @@ export const plan = z.object({
   includeDocx: z.boolean(),
   maxXrefDepth: z.number().int().min(0).max(2).optional(),
   maxXrefTotal: z.number().int().min(0).max(40).optional(),
+  maxXrefPerParent: z.number().int().min(0).max(10).optional(),
   reviewedReferenceKeys: z.array(z.string()).optional(),
   bundlePath: z.string().optional(),
 });
@@ -88,13 +91,121 @@ export const draft = z.object({
   sourceUrl: viewerUrl.optional(),
   previousPlanId: id.optional(),
 });
+export const runRequest = draft;
+
+/**
+ * Pacing mimics one person reading the site. The hard limits here are enforced in the browser
+ * layer for every page load and cannot be raised by a setting, a tool argument or a plan.
+ */
+export const pacingLimits = {
+  minDelaySec: { min: 6, max: 600, initial: 12 },
+  jitterSec: { min: 0, max: 120, initial: 8 },
+  maxPerHour: { min: 1, max: 120, initial: 40 },
+  maxPerDay: { min: 1, max: 600, initial: 250 },
+  intraChapterDelayMs: { min: 500, max: 60_000, initial: 1500 },
+  activeWorkers: { min: 1, max: 4, initial: 2 },
+} as const satisfies Record<keyof Pacing, { min: number; max: number; initial: number }>;
+export const budgetLimits = {
+  requestIterations: { min: 2, max: 40, initial: 14 },
+  requestInputTokens: { min: 20_000, max: 2_000_000, initial: 150_000 },
+  requestOutputTokens: { min: 2_000, max: 200_000, initial: 24_000 },
+  planIterations: { min: 2, max: 60, initial: 24 },
+  planInputTokens: { min: 40_000, max: 4_000_000, initial: 400_000 },
+  planOutputTokens: { min: 4_000, max: 400_000, initial: 64_000 },
+  maxPlanItems: { min: 1, max: 60, initial: 30 },
+} as const satisfies Record<keyof Budgets, { min: number; max: number; initial: number }>;
+
+const bounded = <K extends string>(limits: Record<K, { min: number; max: number }>) =>
+  z
+    .object(
+      Object.fromEntries(
+        Object.entries<{ min: number; max: number }>(limits).map(([key, limit]) => [
+          key,
+          z.number().int().min(limit.min).max(limit.max),
+        ]),
+      ) as Record<K, z.ZodNumber>,
+    )
+    .partial()
+    .strict();
+const initial = <K extends string>(limits: Record<K, { initial: number }>) =>
+  Object.fromEntries(
+    Object.entries<{ initial: number }>(limits).map(([key, limit]) => [key, limit.initial]),
+  ) as Record<K, number>;
+
+export const defaultSettings: Settings = {
+  model: '',
+  plannerModel: '',
+  stalenessDays: 0,
+  autoRefreshStale: false,
+  keepVersions: 3,
+  acceptedTerms: false,
+  // The site's robots.txt disallows automated agents. Opening pages automatically is therefore
+  // something the user turns on knowingly, never the starting state.
+  automationMode: 'assistive',
+  automationAcknowledged: false,
+  textSharing: 'outline',
+  pacing: initial(pacingLimits),
+  budgets: initial(budgetLimits),
+  showBrowser: false,
+  includeAdoptionTable: false,
+};
 export const settingsPatch = z
   .object({
     model: z.string(),
     plannerModel: z.string(),
     stalenessDays: z.number().int().min(0).max(3650),
     autoRefreshStale: z.boolean(),
+    keepVersions: z.number().int().min(1).max(50),
     acceptedTerms: z.boolean(),
+    automationMode: z.enum(['automated', 'assistive']),
+    automationAcknowledged: z.boolean(),
+    textSharing: z.enum(['none', 'outline', 'excerpts']),
+    pacing: bounded(pacingLimits),
+    budgets: bounded(budgetLimits),
+    showBrowser: z.boolean(),
+    includeAdoptionTable: z.boolean(),
   })
   .partial()
   .strict();
+export type SettingsPatch = z.infer<typeof settingsPatch>;
+
+/** Stored preferences may predate a setting or hold a value outside a limit that has since tightened. */
+export function readSettings(saved: unknown): Settings {
+  const record = saved && typeof saved === 'object' ? (saved as Record<string, unknown>) : {};
+  const result: Settings = {
+    ...defaultSettings,
+    pacing: { ...defaultSettings.pacing },
+    budgets: { ...defaultSettings.budgets },
+  };
+  for (const [key, schema] of Object.entries(settingsPatch.shape)) {
+    if (key === 'pacing' || key === 'budgets') continue;
+    const parsed = schema.safeParse(record[key]);
+    if (parsed.success && parsed.data !== undefined)
+      (result as unknown as Record<string, unknown>)[key] = parsed.data;
+  }
+  const clamp = (
+    into: Record<string, number>,
+    limits: Record<string, { min: number; max: number }>,
+    from: unknown,
+  ) => {
+    if (!from || typeof from !== 'object') return;
+    for (const [key, limit] of Object.entries(limits)) {
+      const value = (from as Record<string, unknown>)[key];
+      if (typeof value === 'number' && Number.isFinite(value))
+        into[key] = Math.min(limit.max, Math.max(limit.min, Math.round(value)));
+    }
+  };
+  clamp(result.pacing as unknown as Record<string, number>, pacingLimits, record.pacing);
+  clamp(result.budgets as unknown as Record<string, number>, budgetLimits, record.budgets);
+  // Automated access exists only together with the acknowledgment, however the two were stored.
+  if (!result.automationAcknowledged) result.automationMode = 'assistive';
+  return result;
+}
+export function mergeSettings(current: Settings, patch: SettingsPatch): Settings {
+  return readSettings({
+    ...current,
+    ...patch,
+    pacing: { ...current.pacing, ...patch.pacing },
+    budgets: { ...current.budgets, ...patch.budgets },
+  });
+}

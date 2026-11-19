@@ -1,20 +1,23 @@
 import {
   ArrowRight,
   ChevronRight,
-  ClipboardCheck,
+  Circle,
+  CircleCheck,
   FileCheck2,
   FileSearch,
   FolderKanban,
-  KeyRound,
+  History,
   LibraryBig,
-  ListOrdered,
+  LoaderCircle,
+  RefreshCw,
   SlidersHorizontal,
-  UsersRound,
 } from 'lucide-react';
-import { useEffect, useState, type FormEvent } from 'react';
-import type { DraftRequest, Target } from '../shared/bridge';
-import { Badge, Busy, dateTime, Empty, Notice, PageTitle, SampleCard } from './components';
+import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
+import type { AgentRun, CatalogCode, CatalogJurisdiction, RunRequest, Target } from '../shared/bridge';
+import { Badge, Busy, dateTime, Empty, Notice, PageTitle, SampleCard, type Page } from './components';
 import { useWorkspace } from './context';
+import { accountStatus, readable, runStatus } from './format';
+import { RunPanel } from './run';
 
 export const blankTarget = (): Target => ({
   jurisdiction: '',
@@ -24,39 +27,201 @@ export const blankTarget = (): Target => ({
   scope: 'section',
   textBasis: 'jurisdiction_adopted',
 });
+// The browser compiles a pattern with the `v` flag, where a literal hyphen in a class is escaped.
+const slugPattern = '[A-Za-z0-9]+([_\\-][A-Za-z0-9]+)*';
+const catalogSlug = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+const noCodes: CatalogCode[] = [];
+
+/**
+ * The exact identity of a section. Jurisdiction and code are picked from the saved lists, or typed
+ * as the short names that appear in the UpCodes page address.
+ */
 export function TargetFields({
   value,
   change,
+  accountId,
 }: {
   value: Target;
   change: (patch: Partial<Target>) => void;
+  /** The account that would read the code list from UpCodes, when the user asks for that. */
+  accountId: string;
 }) {
+  const { state } = useWorkspace();
+  const id = useId();
+  const [jurisdictions, setJurisdictions] = useState<CatalogJurisdiction[]>([]);
+  const [codes, setCodes] = useState<{ slug: string; list: CatalogCode[] }>({ slug: '', list: [] });
+  const [reading, setReading] = useState(false);
+  const [problem, setProblem] = useState('');
+  const slug = value.jurisdiction.trim().toLowerCase();
+  const usable = catalogSlug.test(slug);
+  const current = useRef(slug);
+  current.current = slug;
+  useEffect(() => {
+    let active = true;
+    void window.codepull.catalog('jurisdictions').then(
+      (list) => active && setJurisdictions(list),
+      () => {},
+    );
+    return () => {
+      active = false;
+    };
+  }, []);
+  // The saved list only: looking it up never loads a page.
+  useEffect(() => {
+    setProblem('');
+    if (!usable) return;
+    let active = true;
+    const timer = setTimeout(() => {
+      void window.codepull.catalog('codes', slug).then(
+        (list) => active && setCodes({ slug, list }),
+        () => active && setCodes({ slug, list: [] }),
+      );
+    }, 150);
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
+  }, [slug, usable]);
+  const place = jurisdictions.find((j) => j.slug === slug);
+  const placeName = place?.name ?? value.jurisdiction.trim();
+  const listed = usable && codes.slug === slug ? codes.list : noCodes;
+  const code = listed.find((c) => c.codeId === value.codeId.trim().toLowerCase());
+  // A name picked or typed in full becomes the slug the site uses, whenever the lists arrive.
+  useEffect(() => {
+    const typed = value.jurisdiction.trim().toLowerCase();
+    const named = jurisdictions.find((j) => j.name.toLowerCase() === typed);
+    if (named && named.slug !== value.jurisdiction) change({ jurisdiction: named.slug });
+  }, [jurisdictions, value.jurisdiction]);
+  // The code whose edition was last filled in, so a code that was already there keeps its edition.
+  const editionFor = useRef(value.codeId.trim().toLowerCase());
+  useEffect(() => {
+    const typed = value.codeId.trim().toLowerCase();
+    const known = listed.find((c) => c.codeId === typed || c.title.toLowerCase() === typed);
+    if (!known) {
+      // A different code was typed: the next listed code brings its own edition.
+      if (typed && typed !== editionFor.current) editionFor.current = '';
+      return;
+    }
+    const fillEdition = !!known.edition && editionFor.current !== known.codeId;
+    editionFor.current = known.codeId;
+    if (known.codeId !== value.codeId || (fillEdition && known.edition !== value.edition))
+      change({ codeId: known.codeId, ...(fillEdition ? { edition: known.edition } : {}) });
+  }, [listed, value.codeId]);
+  const account = state.accounts.find((a) => a.id === accountId);
+  const cannotRead = !state.settings.acceptedTerms
+    ? 'Accept the source-access notice in Settings to read the list from UpCodes.'
+    : state.automation.mode !== 'automated'
+      ? 'With assisted access CodePull opens no pages, so type the short name from the page address.'
+      : !account || ['needs_login', 'expired', 'blocked'].includes(account.status)
+        ? 'Choose a signed-in account to read the list from UpCodes.'
+        : '';
+  function readFromSite() {
+    setReading(true);
+    setProblem('');
+    window.codepull
+      .catalog('codes', slug, accountId, true)
+      .then(
+        (list) => current.current === slug && setCodes({ slug, list }),
+        (e: unknown) => setProblem(readable(e)),
+      )
+      .finally(() => setReading(false));
+  }
   return (
     <div className="grid-two">
+      <div className="stack-small">
+        <label className="field">
+          Jurisdiction
+          <input
+            required
+            list={id + 'j'}
+            pattern={slugPattern}
+            title="Pick a jurisdiction, or type its short name from the UpCodes page address"
+            aria-describedby={id + 'jh'}
+            value={value.jurisdiction}
+            onChange={(e) => change({ jurisdiction: e.target.value })}
+            placeholder="california"
+            autoComplete="off"
+            spellCheck={false}
+          />
+        </label>
+        <datalist id={id + 'j'}>
+          {jurisdictions.map((j) => (
+            <option key={j.slug} value={j.slug} label={j.name} />
+          ))}
+        </datalist>
+        <p className="hint" id={id + 'jh'}>
+          {place
+            ? place.name
+            : slug
+              ? 'Not in the list. It is used exactly as typed.'
+              : 'Pick from the list, or type the short name used in the UpCodes page address.'}
+        </p>
+      </div>
+      <div className="stack-small">
+        <label className="field">
+          Code
+          <input
+            required
+            list={id + 'c'}
+            pattern={slugPattern}
+            title="Pick a code, or type its short name from the UpCodes page address"
+            aria-describedby={id + 'ch'}
+            value={value.codeId}
+            onChange={(e) => change({ codeId: e.target.value })}
+            placeholder="ca-electric-code-2022"
+            autoComplete="off"
+            spellCheck={false}
+          />
+        </label>
+        <datalist id={id + 'c'}>
+          {listed.map((c) => (
+            <option
+              key={c.codeId}
+              value={c.codeId}
+              label={c.title + (c.edition ? ' · ' + c.edition : '')}
+            />
+          ))}
+        </datalist>
+        <div className="hint" id={id + 'ch'}>
+          {code ? (
+            <span>{code.title}. </span>
+          ) : !usable ? (
+            <span>Choose a jurisdiction to see its saved codes. </span>
+          ) : listed.length ? (
+            <span>
+              {listed.length} saved {listed.length === 1 ? 'code' : 'codes'} for {placeName}. Pick one,
+              or type the short name from the page address.{' '}
+            </span>
+          ) : (
+            <span>
+              No saved code list for {placeName} yet. Type the code’s short name from the page address,
+              or read the list.{' '}
+            </span>
+          )}
+          {usable &&
+            (reading ? (
+              <span className="inline" role="status">
+                <LoaderCircle size={13} className="spin" aria-hidden="true" />
+                Reading the list. This waits its turn in the page-load pacing.
+              </span>
+            ) : cannotRead ? (
+              <span>{cannotRead}</span>
+            ) : (
+              <button type="button" className="plain-link" onClick={readFromSite}>
+                <RefreshCw size={12} />
+                {listed.length ? 'Read the list again' : 'Read the list from UpCodes'} (one page load)
+              </button>
+            ))}
+          {problem && <Notice tone="error">{problem}</Notice>}
+        </div>
+      </div>
       <label className="field">
-        Jurisdiction slug
-        <input
-          required
-          value={value.jurisdiction}
-          onChange={(e) => change({ jurisdiction: e.target.value })}
-          placeholder="california"
-        />
-      </label>
-      <label className="field">
-        Code slug
-        <input
-          required
-          value={value.codeId}
-          onChange={(e) => change({ codeId: e.target.value })}
-          placeholder="ca-electric-code-2022"
-        />
-      </label>
-      <label className="field">
-        Edition
+        Edition (year)
         <input
           required
           inputMode="numeric"
           pattern="(19|20)[0-9]{2}"
+          title="A four-digit year such as 2022"
           maxLength={4}
           value={value.edition}
           onChange={(e) => change({ edition: e.target.value })}
@@ -70,6 +235,7 @@ export function TargetFields({
           value={value.section}
           onChange={(e) => change({ section: e.target.value })}
           placeholder="695.3"
+          spellCheck={false}
         />
       </label>
       <label className="field">
@@ -78,8 +244,8 @@ export function TargetFields({
           value={value.scope}
           onChange={(e) => change({ scope: e.target.value as Target['scope'] })}
         >
-          <option value="section">Whole section</option>
-          <option value="subsection">Subsection</option>
+          <option value="section">Whole section with its subsections</option>
+          <option value="subsection">One subsection</option>
           <option value="article">Article</option>
           <option value="chapter">Chapter</option>
         </select>
@@ -90,8 +256,8 @@ export function TargetFields({
           value={value.textBasis}
           onChange={(e) => change({ textBasis: e.target.value as Target['textBasis'] })}
         >
-          <option value="jurisdiction_adopted">Jurisdiction adopted</option>
-          <option value="model_via_unamended_page">Unamended model text</option>
+          <option value="jurisdiction_adopted">As adopted by the jurisdiction</option>
+          <option value="model_via_unamended_page">Model code text (page without amendments)</option>
         </select>
       </label>
     </div>
@@ -108,6 +274,7 @@ export function AccountSelect({ value, change }: { value: string; change: (id: s
           <option value={a.id} key={a.id}>
             {a.label}
             {a.isDefault ? ' (default)' : ''}
+            {a.status === 'ok' ? '' : ' · ' + accountStatus(a.status).label.toLowerCase()}
           </option>
         ))}
       </select>
@@ -117,7 +284,7 @@ export function AccountSelect({ value, change }: { value: string; change: (id: s
 export function SourceUrlField({ value, change }: { value: string; change: (value: string) => void }) {
   return (
     <label className="field">
-      Source page <span className="muted">Optional UpCodes viewer URL</span>
+      Source page address <span className="muted">Optional. The UpCodes page that holds it.</span>
       <input
         type="url"
         placeholder="https://up.codes/viewer/…"
@@ -128,9 +295,113 @@ export function SourceUrlField({ value, change }: { value: string; change: (valu
   );
 }
 
+/** The three things a new workspace needs, each with its real state. */
+export function SetupChecklist({ compact = false }: { compact?: boolean }) {
+  const { state, navigate } = useWorkspace();
+  const signedIn = state.accounts.filter((a) => a.status === 'ok').length;
+  // Sign-in that the page did not confirm still lets the account pull, until a page asks for it.
+  const unconfirmed = state.accounts.filter((a) => a.status === 'unconfirmed').length;
+  const steps: {
+    id: string;
+    done: boolean;
+    title: string;
+    status: string;
+    detail: string;
+    action: string;
+    page: Page;
+  }[] = [
+    {
+      id: 'key',
+      done: state.hasKey && state.models.length > 0,
+      title: 'Anthropic API key',
+      status: !state.hasKey
+        ? 'Not added'
+        : state.models.length
+          ? 'Key saved'
+          : 'Key saved, but no model is available',
+      detail:
+        'Needed for plain-language requests and project plans. The library and exact section requests work without a key.',
+      action: state.hasKey ? 'Manage key' : 'Add key',
+      page: 'Settings',
+    },
+    {
+      id: 'notice',
+      done: state.settings.acceptedTerms,
+      title: 'Source-access notice',
+      status: state.settings.acceptedTerms
+        ? 'Accepted · ' +
+          (state.settings.automationMode === 'automated' ? 'automated access' : 'assisted access')
+        : 'Not reviewed yet',
+      detail: 'Confirm you may access and export the material, and choose automated or assisted access.',
+      action: 'Review notice',
+      page: 'Settings',
+    },
+    {
+      id: 'account',
+      done: signedIn + unconfirmed > 0,
+      title: 'UpCodes account',
+      status: signedIn
+        ? signedIn + ' signed in'
+        : unconfirmed
+          ? 'Added, sign-in not confirmed'
+          : state.accounts.length
+            ? 'Added, not signed in yet'
+            : 'No account yet',
+      detail: 'Sign in once in the account window. CodePull never sees your password.',
+      action: !state.accounts.length ? 'Add account' : signedIn ? 'Manage accounts' : 'Sign in',
+      page: 'Accounts',
+    },
+  ];
+  const done = steps.filter((s) => s.done).length;
+  return (
+    <section className="panel" aria-label="Setup checklist">
+      <div className="panel-body">
+        <div className="row-between">
+          <h2 className="small-heading">{compact ? 'Workspace' : 'Set up CodePull'}</h2>
+          <span className="hint" role="status">
+            {done} of {steps.length} done
+          </span>
+        </div>
+        <ol className="checklist">
+          {steps.map((step) => (
+            <li key={step.id} data-step={step.id} data-done={step.done}>
+              {step.done ? (
+                <CircleCheck size={18} className="check-done" aria-hidden="true" />
+              ) : (
+                <Circle size={18} className="check-open" aria-hidden="true" />
+              )}
+              <div className="grow">
+                <strong>{step.title}</strong>
+                <small>
+                  <span className="sr-only">{step.done ? 'Done: ' : 'To do: '}</span>
+                  {step.status}
+                </small>
+                {!compact && <p className="hint">{step.detail}</p>}
+              </div>
+              <button className="plain-link" onClick={() => navigate(step.page)}>
+                {step.action}
+                <ChevronRight size={13} />
+              </button>
+            </li>
+          ))}
+        </ol>
+      </div>
+    </section>
+  );
+}
+
+const acknowledged = 'codepull.project-notes-notice';
+function readAcknowledged() {
+  try {
+    return localStorage.getItem(acknowledged) === '1';
+  } catch {
+    return false;
+  }
+}
+
 export function RequestPage() {
-  const { state, busy, run, draft, openPlan, openSample, openPull, navigate } = useWorkspace();
-  const [mode, setMode] = useState<DraftRequest['mode']>('quick');
+  const { state, busy, startRun, shownRun, showRun, openSample, openPull, navigate } = useWorkspace();
+  const [mode, setMode] = useState<RunRequest['mode']>('quick');
   const [modeSelected, setModeSelected] = useState(false);
   const [request, setRequest] = useState('');
   const [exact, setExact] = useState(false);
@@ -139,48 +410,89 @@ export function RequestPage() {
   const [includeDocx, setDocx] = useState(false);
   const [forceRefresh, setRefresh] = useState(false);
   const [sourceUrl, setUrl] = useState('');
+  const [noticeSeen, setNoticeSeen] = useState(readAcknowledged);
+  const [agreed, setAgreed] = useState(false);
+  const text = useRef<HTMLTextAreaElement>(null);
   useEffect(() => {
     if (!state.accounts.some((a) => a.id === account)) {
       setAccount(state.accounts.find((a) => a.isDefault)?.id ?? '');
     }
   }, [account, state.accounts]);
-  function changeMode(m: DraftRequest['mode']) {
+  function changeMode(m: RunRequest['mode']) {
     setMode(m);
     setModeSelected(true);
   }
-  function edit(text: string) {
-    setRequest(text);
-    if (!modeSelected) setMode(text.length > 480 || text.split('\n').length > 4 ? 'project' : 'quick');
+  function edit(value: string) {
+    setRequest(value);
+    if (!modeSelected) setMode(value.length > 480 || value.split('\n').length > 4 ? 'project' : 'quick');
   }
   const explicit = mode === 'quick' && exact;
+  const needsAgreement = mode === 'project' && !noticeSeen;
   const submit = (event: FormEvent) => {
     event.preventDefault();
-    void run('Preparing draft…', async () => {
-      const plan = await draft({
-        mode,
-        request: explicit
-          ? `${target.codeId} ${target.edition} §${target.section} · ${target.jurisdiction}`
-          : request,
-        accountId: account,
-        includeDocx,
-        forceRefresh,
-        ...(explicit ? { target } : {}),
-        ...(sourceUrl ? { sourceUrl } : {}),
-      });
-      openPlan(plan);
+    if (needsAgreement && !agreed) return;
+    void startRun({
+      mode,
+      request: explicit ? '' : request.trim(),
+      accountId: account,
+      includeDocx,
+      forceRefresh,
+      ...(explicit
+        ? {
+            target: {
+              ...target,
+              jurisdiction: target.jurisdiction.trim().toLowerCase(),
+              codeId: target.codeId.trim().toLowerCase(),
+              section: target.section.trim(),
+            },
+          }
+        : {}),
+      ...(sourceUrl ? { sourceUrl } : {}),
+    }).then((id) => {
+      if (!id) return;
+      if (mode === 'project' && !noticeSeen) {
+        try {
+          localStorage.setItem(acknowledged, '1');
+        } catch {
+          // The reminder simply shows again next time.
+        }
+        setNoticeSeen(true);
+      }
+      setRequest('');
+      setTarget((t) => ({ ...t, section: '' }));
+      setUrl('');
+      setRefresh(false);
+      setModeSelected(false);
     });
   };
+  const reuse = (run: AgentRun) => {
+    setExact(false);
+    setRequest(run.request);
+    setMode(run.kind === 'project_plan' ? 'project' : 'quick');
+    setModeSelected(true);
+    // The text box may only appear with the next render.
+    requestAnimationFrame(() => text.current?.focus());
+  };
+  const shown =
+    state.runs.find((r) => r.id === shownRun) ??
+    state.runs.find((r) => r.status === 'running' || r.status === 'awaiting_user');
   const recent = state.pulls.filter((p) => p.status !== 'deleted').slice(0, 4);
+  // A key is optional, so the checklist steps aside once the notice is accepted and an account is signed in.
+  const setupDone =
+    state.settings.acceptedTerms &&
+    state.accounts.some((a) => a.status === 'ok' || a.status === 'unconfirmed');
+  const pace = state.settings.pacing;
   return (
     <>
       <PageTitle
         title="New request"
-        subtitle="Retrieve a code section or build a pull plan from your project notes."
+        subtitle="Ask for a code section in your own words, or describe a project and get a pull plan."
       />
       <div className="request-layout">
         <div className="stack">
+          {!setupDone && <SetupChecklist />}
           <form className="panel" onSubmit={submit}>
-            <div className="segmented" aria-label="Request mode">
+            <div className="segmented" role="group" aria-label="Kind of request">
               <button type="button" aria-pressed={mode === 'quick'} onClick={() => changeMode('quick')}>
                 <FileSearch size={17} />
                 Quick pull
@@ -198,7 +510,7 @@ export function RequestPage() {
               <div className="row-between">
                 <h2>
                   {explicit
-                    ? 'Section details'
+                    ? 'Exact section'
                     : mode === 'quick'
                       ? 'What do you need to pull?'
                       : 'Describe your project'}
@@ -213,26 +525,31 @@ export function RequestPage() {
               {explicit ? (
                 <>
                   <p className="hint">
-                    Use the jurisdiction and code slugs from the UpCodes viewer URL. You can draft an
-                    exact request without Claude.
+                    An exact section goes straight to the pull queue. Claude is not used and no API key
+                    is needed.
                   </p>
-                  <TargetFields value={target} change={(patch) => setTarget({ ...target, ...patch })} />
+                  <TargetFields
+                    value={target}
+                    change={(patch) => setTarget((t) => ({ ...t, ...patch }))}
+                    accountId={account}
+                  />
                 </>
               ) : (
                 <label className="field">
                   <span className="sr-only">
-                    {mode === 'quick' ? 'Code request' : 'Project description'}
+                    {mode === 'quick' ? 'Your request' : 'Project description'}
                   </span>
                   <textarea
+                    ref={text}
                     className="request-text"
                     required
-                    rows={mode === 'quick' ? 4 : 6}
+                    rows={mode === 'quick' ? 4 : 7}
                     value={request}
                     onChange={(e) => edit(e.target.value)}
                     placeholder={
                       mode === 'quick'
-                        ? 'e.g. California Electrical Code 2022, section 695.3 on fire pump power sources'
-                        : 'Describe the location, adopted editions, building systems and sections you want to research…'
+                        ? 'e.g. fire pump power sources in the California Electrical Code 2022, or CEC 2022 695.3'
+                        : 'Where the project is, which code editions apply, the building, its systems and anything unusual…'
                     }
                   />
                 </label>
@@ -240,20 +557,20 @@ export function RequestPage() {
               <div className="grid-two">
                 <AccountSelect value={account} change={setAccount} />
                 <label className="field">
-                  Output format
+                  Documents
                   <select
                     value={includeDocx ? 'both' : 'pdf'}
                     onChange={(e) => setDocx(e.target.value === 'both')}
                   >
-                    <option value="pdf">PDF document</option>
-                    <option value="both">PDF + Word document</option>
+                    <option value="pdf">PDF</option>
+                    <option value="both">PDF and Word document</option>
                   </select>
                 </label>
               </div>
               <details className="request-options">
                 <summary>
                   <SlidersHorizontal size={14} />
-                  Pull options
+                  Options
                 </summary>
                 <div className="stack-small">
                   <label className="checkline">
@@ -262,40 +579,116 @@ export function RequestPage() {
                       checked={forceRefresh}
                       onChange={(e) => setRefresh(e.target.checked)}
                     />
-                    Refresh even if a matching pull is in the library
+                    Pull again even if the section is already in the library
                   </label>
                   <SourceUrlField value={sourceUrl} change={setUrl} />
                 </div>
               </details>
-              {mode === 'project' && (
-                <Notice>
-                  Your project notes will be sent to the Anthropic API to draft a plan. You review each
-                  target before capture.
+              {!explicit && !state.hasKey && (
+                <Notice live={false}>
+                  {mode === 'project'
+                    ? 'A project plan needs an Anthropic API key. '
+                    : 'No Anthropic API key yet. You can still paste an UpCodes page address, type an exact request such as “CEC 2022 695.3”, or choose Enter exact section. '}
+                  <button type="button" className="plain-link" onClick={() => navigate('Settings')}>
+                    Add a key in Settings <ArrowRight size={12} />
+                  </button>
                 </Notice>
+              )}
+              {mode === 'project' &&
+                (needsAgreement ? (
+                  <Notice tone="warn" live={false}>
+                    <strong>Your project notes are sent to the Anthropic API.</strong> Claude reads them
+                    to work out which code sections apply. Leave out anything you may not share. Nothing
+                    is pulled until you approve the plan.
+                    <label className="checkline notice-check">
+                      <input
+                        type="checkbox"
+                        checked={agreed}
+                        onChange={(e) => setAgreed(e.target.checked)}
+                      />
+                      I understand that my notes leave this computer
+                    </label>
+                  </Notice>
+                ) : (
+                  <Notice live={false}>
+                    Your project notes are sent to the Anthropic API. Nothing is pulled until you approve
+                    the plan.
+                  </Notice>
+                ))}
+              {mode === 'quick' && !explicit && state.hasKey && (
+                <p className="hint">
+                  Your request is sent to the Anthropic API so Claude can work out the code and section.
+                  An exact request such as “CEC 2022 695.3” or an UpCodes page address is queued without
+                  Claude.
+                </p>
               )}
             </div>
             <div className="form-footer">
-              <span className="hint inline">
-                <ClipboardCheck size={15} />
-                Review before capture
+              <span className="hint">
+                {explicit
+                  ? 'Queued at once. The library is checked first.'
+                  : mode === 'quick'
+                    ? 'The library is checked first, so a saved section loads no page.'
+                    : 'You review the facts and every section before anything is pulled.'}
               </span>
-              <button className="button primary" type="submit" disabled={!!busy}>
-                {busy === 'Preparing draft…' ? (
+              <button
+                className="button primary"
+                type="submit"
+                disabled={!!busy || (needsAgreement && !agreed)}
+              >
+                {busy === 'Starting…' ? (
                   <Busy label={busy} />
                 ) : (
                   <>
-                    Draft {mode === 'quick' ? 'request' : 'plan'}
+                    Start
                     <ArrowRight size={15} />
                   </>
                 )}
               </button>
             </div>
           </form>
+          {shown && <RunPanel key={shown.id} run={shown} reuse={reuse} />}
+          {state.runs.length > 0 && (
+            <section>
+              <div className="section-heading">
+                <h2>Recent requests</h2>
+              </div>
+              <div className="panel">
+                {state.runs.slice(0, 8).map((r) => {
+                  const status = runStatus[r.status];
+                  return (
+                    <div className="list-row" key={r.id}>
+                      <div className="mini-icon">
+                        <History size={15} />
+                      </div>
+                      <div className="grow">
+                        <div className="request-line">
+                          {r.request.length > 110 ? r.request.slice(0, 110) + '…' : r.request}
+                        </div>
+                        <div className="muted">
+                          {r.kind === 'project_plan' ? 'Project plan' : 'Quick pull'} ·{' '}
+                          {dateTime(r.createdAt)}
+                        </div>
+                      </div>
+                      <Badge value={status.label} tone={status.tone} />
+                      <button
+                        className="plain-link"
+                        aria-pressed={shown?.id === r.id}
+                        onClick={() => showRun(r.id)}
+                      >
+                        {shown?.id === r.id ? 'Showing' : 'Show'}
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            </section>
+          )}
           <section>
             <div className="section-heading">
               <h2>Recent pulls</h2>
               <button className="plain-link" onClick={() => navigate('Library')}>
-                View library <ArrowRight size={13} />
+                Open library <ArrowRight size={13} />
               </button>
             </div>
             <div className="panel">
@@ -309,70 +702,52 @@ export function RequestPage() {
                       <button className="plain-title" onClick={() => void openPull(p.id)}>
                         {p.title || p.target.codeId} § {p.target.section}
                       </button>
-                      <div className="muted">{dateTime(p.pulledAt)}</div>
+                      <div className="muted">Pulled {dateTime(p.pulledAt)}</div>
                     </div>
-                    <Badge value={p.isSample ? 'sample' : p.needsReview ? 'needs review' : 'verified'} />
+                    {p.isSample ? (
+                      <Badge value="Sample" />
+                    ) : p.needsReview && !p.reviewedAt ? (
+                      <Badge value="Needs review" tone="warn" />
+                    ) : (
+                      <Badge value="Verified" tone="good" />
+                    )}
                   </div>
                 ))
               ) : (
-                <Empty icon={LibraryBig} title="Your library is ready">
-                  Completed pulls will appear here with their source and pull date.
+                <Empty icon={LibraryBig} title="Nothing pulled yet">
+                  Finished pulls appear here with their source and pull date.
                 </Empty>
               )}
             </div>
           </section>
         </div>
         <div className="stack side-stack">
+          {setupDone && <SetupChecklist compact />}
           {state.sampleAvailable && <SampleCard open={() => void openSample()} busy={!!busy} />}
           <section className="panel">
-            <div className="panel-body">
-              <h2 className="small-heading">Workspace setup</h2>
-              <div className="connection-row">
-                <div className="mini-icon">
-                  <KeyRound size={15} />
-                </div>
-                <div>
-                  <strong>Claude API</strong>
-                  <small>{state.hasKey ? 'Key saved' : 'Key needed'}</small>
-                </div>
-                <button className="plain-link" onClick={() => navigate('Settings')}>
-                  {state.hasKey ? 'Manage' : 'Connect'}
-                  <ChevronRight size={13} />
-                </button>
-              </div>
-              <div className="connection-row">
-                <div className="mini-icon">
-                  <UsersRound size={16} />
-                </div>
-                <div>
-                  <strong>UpCodes</strong>
-                  <small>
-                    {state.accounts.length
-                      ? `${state.accounts.length} account${state.accounts.length === 1 ? '' : 's'}`
-                      : 'No accounts'}
-                  </small>
-                </div>
-                <button className="plain-link" onClick={() => navigate('Accounts')}>
-                  {state.accounts.length ? 'Manage' : 'Set up'}
-                  <ChevronRight size={13} />
-                </button>
-              </div>
+            <div className="panel-body stack-small">
+              <h2 className="small-heading">How pulls run</h2>
+              {state.automation.mode === 'automated' ? (
+                <p className="hint">
+                  Automated access. CodePull opens each page in your own UpCodes session, about one page
+                  every {Math.round(pace.minDelaySec + pace.jitterSec / 2)} seconds, and stops as soon as
+                  the site asks for anything.
+                </p>
+              ) : (
+                <p className="hint">
+                  Assisted access. You open each page and highlight the section in the account window.
+                  CodePull checks what you selected and saves it.
+                </p>
+              )}
+              <p className="hint">
+                CodePull never buys, starts a trial or signs up for anything, and never switches a pull
+                to another account by itself.
+              </p>
+              <button className="plain-link" onClick={() => navigate('Settings')}>
+                Change in Settings <ChevronRight size={13} />
+              </button>
             </div>
           </section>
-          {!state.sampleAvailable && (
-            <section className="panel">
-              <div className="panel-body stack-small">
-                <div className="inline">
-                  <ListOrdered size={19} />
-                  <h2 className="small-heading">Assisted capture</h2>
-                </div>
-                <p className="hint">
-                  Approve a request, open its source from the queue, then highlight the section in the
-                  UpCodes window. CodePull verifies the selected text before export.
-                </p>
-              </div>
-            </section>
-          )}
         </div>
       </div>
     </>

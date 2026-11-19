@@ -1,5 +1,11 @@
 name: Desktop checks
-on: [push, pull_request, workflow_dispatch]
+# A pull request runs once, not once for the push and again for the pull request.
+on:
+  push:
+    branches: [main]
+    tags: ['*']
+  pull_request:
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:
@@ -26,18 +32,14 @@ jobs:
       - run: npm run format:check
       - run: npm run build
       - run: npm test
-      - name: Electron document and source workflow checks
+      # The app checks: start-up, documents, the page reader, automated pulls against a synthetic
+      # site, the Claude tool loop against a recorded model, and the screens. Each has a time limit.
+      - name: App checks
         if: runner.os != 'Linux'
-        shell: bash
-        run: |
-          npm run smoke
-          npm run test:golden
-          npm run test:browser
-          npm run test:workflow
-          npm run test:review
-      - name: Electron checks in a virtual display
+        run: npm run test:app
+      - name: App checks in a virtual display
         if: runner.os == 'Linux'
-        run: xvfb-run -a sh -ec 'npm run smoke && npm run test:golden && npm run test:browser && npm run test:workflow && npm run test:review'
+        run: xvfb-run -a npm run test:app
       - name: Build Windows installer
         if: runner.os == 'Windows' && startsWith(github.ref, 'refs/tags/')
         run: npm run package

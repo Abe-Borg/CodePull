@@ -9,26 +9,31 @@ import {
   FolderOpen,
   History,
   LibraryBig,
-  RefreshCw,
-  Search,
   ListChecks,
+  Plus,
+  RefreshCw,
+  Scissors,
+  Search,
   ShieldCheck,
   Trash2,
 } from 'lucide-react';
 import { useEffect, useState } from 'react';
-import type { Check, Pull, PullDetail } from '../shared/bridge';
-import { Badge, dateTime, Empty, Modal, Notice, PageTitle } from './components';
+import type { Check, Pull, PullDetail, Target } from '../shared/bridge';
+import { Badge, Confirm, dateTime, Empty, Modal, Notice, PageTitle } from './components';
 import { useWorkspace } from './context';
+import { isOpen, jobStatus, sameTarget, scopeLabel, sectionLabel } from './format';
 
 function isStale(p: Pull, days: number) {
   return days > 0 && (Date.now() - Date.parse(p.pulledAt)) / 86400000 > days;
 }
+const checkTone = (status: string) =>
+  status === 'pass' ? 'good' : status === 'warning' ? 'warn' : status === 'fail' ? 'bad' : 'plain';
 function VerificationRows({ rows }: { rows: Check[] }) {
   return (
     <div className="stack-small">
       {rows.map((check) => (
         <div key={check.id}>
-          <strong>{check.label}</strong> <Badge value={check.status} />
+          <strong>{check.label}</strong> <Badge value={check.status} tone={checkTone(check.status)} />
           {check.count && check.count > 1 ? (
             <span className="hint"> · {check.count} occurrences</span>
           ) : null}
@@ -45,15 +50,22 @@ function VerificationRows({ rows }: { rows: Check[] }) {
     </div>
   );
 }
-function flags(p: Pull, days: number) {
+/** Everything a reader should know about a pull before trusting it. */
+function PullBadges({ pull, days }: { pull: Pull; days: number }) {
   return (
     <div className="actions">
-      {p.isSample && <Badge value="sample" />}
-      {p.target.scope === 'custom' && <Badge value="partial" />}
-      {p.isModelText && <Badge value="model text" />}
-      {p.changed && <Badge value="text changed" />}
-      {isStale(p, days) && <Badge value="stale" />}
-      <Badge value={p.reviewedAt ? 'reviewed' : p.needsReview ? 'needs review' : 'verified'} />
+      {pull.isSample && <Badge value="Sample" tone="plain" />}
+      {pull.target.scope === 'custom' && <Badge value="Partial" tone="plain" />}
+      {pull.isModelText && <Badge value="Model text" tone="info" />}
+      {pull.changed && <Badge value="Text changed" tone="warn" />}
+      {isStale(pull, days) && <Badge value="Stale" tone="warn" />}
+      {pull.reviewedAt ? (
+        <Badge value="Reviewed" tone="good" />
+      ) : pull.needsReview ? (
+        <Badge value="Needs review" tone="warn" />
+      ) : (
+        <Badge value="Verified" tone="good" />
+      )}
     </div>
   );
 }
@@ -65,6 +77,7 @@ export function LibraryPage() {
   const [resultQuery, setResultQuery] = useState('');
   const [filter, setFilter] = useState('');
   const [jurisdiction, setJurisdiction] = useState('');
+  const [confirm, setConfirm] = useState<'prune' | 'emptyTrash' | null>(null);
   useEffect(() => {
     if (!query.trim()) return;
     let active = true;
@@ -80,7 +93,7 @@ export function LibraryPage() {
         })
         .catch((e: unknown) => {
           if (active) {
-            setQueryError(e instanceof Error ? e.message : 'Search failed.');
+            setQueryError(e instanceof Error ? e.message : 'The search did not work.');
             setMatches([]);
             setResultQuery(query);
           }
@@ -91,6 +104,7 @@ export function LibraryPage() {
       clearTimeout(timer);
     };
   }, [query, state.pulls]);
+  const days = state.settings.stalenessDays;
   const searching = !!query.trim() && resultQuery !== query;
   const rows = (query.trim() ? matches : state.pulls).filter(
     (p) =>
@@ -100,27 +114,41 @@ export function LibraryPage() {
         (filter === 'review'
           ? p.needsReview && !p.reviewedAt
           : filter === 'stale'
-            ? isStale(p, state.settings.stalenessDays)
-            : p.isSample)),
+            ? isStale(p, days)
+            : filter === 'changed'
+              ? p.changed
+              : filter === 'model'
+                ? p.isModelText
+                : p.isSample)),
   );
   return (
     <>
       <PageTitle
         title="Library"
-        subtitle="Search saved sections, review source details and export documents."
+        subtitle="Every section you have pulled, with its source, pull date and checks."
         action={
-          <button
-            className="button"
-            disabled={!!busy || !state.pulls.length}
-            onClick={() =>
-              void run('Exporting index…', async () => {
-                if (await window.codepull.exportIndex()) notify('Library index exported.');
-              })
-            }
-          >
-            <Download size={14} />
-            Export index
-          </button>
+          <div className="actions">
+            <button
+              className="button"
+              disabled={!!busy || !state.pulls.length}
+              onClick={() =>
+                void run('Exporting index…', async () => {
+                  if (await window.codepull.exportIndex()) notify('Library index exported.');
+                })
+              }
+            >
+              <Download size={14} />
+              Export index
+            </button>
+            <button className="button" disabled={!!busy} onClick={() => setConfirm('prune')}>
+              <Scissors size={14} />
+              Prune history
+            </button>
+            <button className="button" disabled={!!busy} onClick={() => setConfirm('emptyTrash')}>
+              <Trash2 size={14} />
+              Empty trash
+            </button>
+          </div>
         }
       />
       <div className="panel">
@@ -128,11 +156,11 @@ export function LibraryPage() {
           <label className="search-field">
             <Search size={15} />
             <input
-              aria-label="Search saved pulls"
+              aria-label="Search the library"
               type="search"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder="Search code, section or text…"
+              placeholder="Search by code, section or words in the text…"
             />
           </label>
           <select
@@ -140,7 +168,7 @@ export function LibraryPage() {
             value={jurisdiction}
             onChange={(e) => setJurisdiction(e.target.value)}
           >
-            <option value="">All jurisdictions</option>
+            <option value="">Every jurisdiction</option>
             {Array.from(new Set(state.pulls.map((p) => p.target.jurisdiction)))
               .sort()
               .map((j) => (
@@ -148,29 +176,28 @@ export function LibraryPage() {
               ))}
           </select>
           <select
-            aria-label="Filter library status"
+            aria-label="Filter by status"
             value={filter}
             onChange={(e) => setFilter(e.target.value)}
           >
-            <option value="">All pulls</option>
+            <option value="">Every pull</option>
             <option value="review">Needs review</option>
             <option value="stale">Stale</option>
+            <option value="changed">Text changed</option>
+            <option value="model">Model text</option>
             <option value="sample">Samples</option>
           </select>
         </div>
-        {queryError && query.trim() && <Notice error>{queryError}</Notice>}
+        {queryError && query.trim() && <Notice tone="error">{queryError}</Notice>}
         {searching ? (
           <Empty icon={Search} title="Searching…" />
         ) : !rows.length ? (
-          <Empty
-            icon={LibraryBig}
-            title={state.pulls.length ? 'No matching pulls' : 'Your library is ready'}
-          >
+          <Empty icon={LibraryBig} title={state.pulls.length ? 'Nothing matches' : 'Nothing pulled yet'}>
             {state.pulls.length ? (
-              'Try another search or adjust the filters.'
+              'Try other words or change the filters.'
             ) : (
               <>
-                Completed sections are saved here with their verification reports.
+                Finished pulls are kept here with their checks. The library works without an API key.
                 {state.sampleAvailable && (
                   <>
                     <br />
@@ -188,11 +215,11 @@ export function LibraryPage() {
             <table>
               <thead>
                 <tr>
-                  <th>Section</th>
-                  <th>Jurisdiction</th>
-                  <th>Pull date</th>
-                  <th>Status</th>
-                  <th>PDF</th>
+                  <th scope="col">Section</th>
+                  <th scope="col">Jurisdiction</th>
+                  <th scope="col">Pulled</th>
+                  <th scope="col">Status</th>
+                  <th scope="col">PDF</th>
                 </tr>
               </thead>
               <tbody>
@@ -203,17 +230,19 @@ export function LibraryPage() {
                         {p.title || p.target.codeId}
                       </button>
                       <small>
-                        § {p.target.section} · {p.target.edition}
+                        {sectionLabel(p.target)} · {p.target.edition}
                       </small>
                     </td>
                     <td>{p.target.jurisdiction}</td>
                     <td>{dateTime(p.pulledAt)}</td>
-                    <td>{flags(p, state.settings.stalenessDays)}</td>
+                    <td>
+                      <PullBadges pull={p} days={days} />
+                    </td>
                     <td>
                       <button
                         disabled={!!busy}
                         className="icon-button"
-                        aria-label={'Export PDF for ' + p.title}
+                        aria-label={'Export PDF for ' + (p.title || p.target.codeId)}
                         onClick={() =>
                           void run('Exporting PDF…', async () => {
                             if (await window.codepull.exportPull(p.id, 'pdf')) notify('PDF exported.');
@@ -230,63 +259,131 @@ export function LibraryPage() {
           </div>
         )}
       </div>
+      {confirm === 'prune' && (
+        <Confirm
+          title="Prune history?"
+          label="Prune history"
+          close={() => setConfirm(null)}
+          action={async () => {
+            await window.codepull.library('prune', '');
+            notify('Older versions pruned.');
+          }}
+        >
+          For each section, CodePull keeps the newest {state.settings.keepVersions} earlier{' '}
+          {state.settings.keepVersions === 1 ? 'version' : 'versions'} and deletes the documents of older
+          ones. The current version of every section stays. This cannot be undone.
+        </Confirm>
+      )}
+      {confirm === 'emptyTrash' && (
+        <Confirm
+          title="Empty the trash?"
+          label="Empty trash"
+          close={() => setConfirm(null)}
+          action={async () => {
+            await window.codepull.library('emptyTrash', '');
+            notify('Trash emptied.');
+          }}
+        >
+          This deletes the documents of pulls you removed from the library. Their entries stay readable
+          in plans and history. This cannot be undone.
+        </Confirm>
+      )}
     </>
   );
 }
 export function Viewer({ pull, back }: { pull: PullDetail; back: () => void }) {
-  const { state, busy, run, navigate, notify, openPull, openPlan } = useWorkspace();
+  const { state, busy, run, navigate, notify, openPull, startRun } = useWorkspace();
   const [remove, setRemove] = useState(false);
   const [metadata, setMetadata] = useState(true);
   const [selectingBlocks, setSelectingBlocks] = useState(false);
+  // The exact identity of each cited section, as the library reads it from the saved text.
+  const [cited, setCited] = useState<Map<string, Target>>(new Map());
+  const followable = !pull.isSample && pull.target.scope !== 'custom';
+  useEffect(() => {
+    if (!followable || !pull.references.length) return;
+    let active = true;
+    void window.codepull
+      .knownReferences([
+        {
+          ...pull.target,
+          id: crypto.randomUUID(),
+          reason: 'Cross-references of this pull',
+          included: true,
+          forceRefresh: false,
+        },
+      ])
+      .then(
+        (found) => active && setCited(new Map(found.map((r) => [r.target.section, r.target]))),
+        () => {},
+      );
+    return () => {
+      active = false;
+    };
+    // The pull shown never changes while this viewer is mounted.
+  }, [followable, pull.id]);
+  // A remark from the pull that made this version. It is never printed in a document.
+  const note = state.jobs.find((j) => j.pullId === pull.id && j.note)?.note;
   const metadataRows: [string, string][] = [
     ['Jurisdiction', pull.target.jurisdiction],
     ['Code', pull.target.codeId],
     ['Edition', pull.target.edition],
-    ['Section', '§ ' + pull.target.section],
-    ['Scope', pull.target.scope],
-    ['Pull date', dateTime(pull.pulledAt)],
+    ['Section', sectionLabel(pull.target)],
+    ['Scope', scopeLabel[pull.target.scope]],
+    [
+      'Text basis',
+      pull.target.textBasis === 'model_via_unamended_page'
+        ? 'Model code text, read from a page without amendments'
+        : pull.isModelText
+          ? 'As adopted · this jurisdiction adopts the model text without amendments'
+          : 'As adopted by the jurisdiction',
+    ],
+    ['Pulled', dateTime(pull.pulledAt)],
     ['Source account', pull.accountLabel],
-    ['Adoption banner', pull.banner || 'No banner recorded'],
+    ['Adoption label on the page', pull.banner || 'None recorded'],
+    [
+      'Adopting-agency table',
+      pull.hasAdoptionTable
+        ? 'Captured with this section' +
+          (state.settings.includeAdoptionTable ? '' : ' · left out of documents (see Settings)')
+        : 'Not captured',
+    ],
   ];
   const op = (action: 'review' | 'delete' | 'refresh' | 'reveal' | 'rerender') =>
-    void run(action === 'rerender' ? 'Verifying documents…' : 'Updating library…', async () => {
+    void run(action === 'rerender' ? 'Making the documents again…' : 'Updating library…', async () => {
       await window.codepull.library(action, pull.id);
       if (action === 'delete') {
         setRemove(false);
         back();
-        notify('Pull removed from library.');
+        notify('Pull removed from the library.');
       } else if (action === 'refresh') {
         navigate('Pull queue');
-        notify('Refresh queued.');
+        notify('A fresh pull of this section is in the queue.');
       } else if (action !== 'reveal') {
         await openPull(pull.id);
-        notify(action === 'review' ? 'Marked reviewed.' : 'Documents regenerated.');
+        notify(action === 'review' ? 'Marked as reviewed.' : 'Documents made again and checked.');
       }
     });
   const exportFile = (fmt: 'pdf' | 'docx') =>
     void run('Exporting document…', async () => {
-      if (await window.codepull.exportPull(pull.id, fmt)) notify(fmt.toUpperCase() + ' exported.');
+      if (await window.codepull.exportPull(pull.id, fmt))
+        notify((fmt === 'pdf' ? 'PDF' : 'Word document') + ' exported.');
     });
-  const draftReference = (section: string) =>
-    void run('Drafting referenced section…', async () => {
-      const account =
-        state.accounts.find((a) => a.label === pull.accountLabel) ||
-        state.accounts.find((a) => a.isDefault);
-      const target = {
-        ...pull.target,
-        section,
-        scope: section.includes('(') ? ('subsection' as const) : ('section' as const),
-      };
-      const plan = await window.codepull.draft({
-        request: 'Referenced from ' + pull.target.codeId + ' § ' + pull.target.section,
-        mode: 'quick',
-        target,
-        accountId: account?.id ?? '',
-        forceRefresh: false,
-        includeDocx: false,
-      });
-      openPlan(plan);
+  const queuePull = (target: Target) => {
+    const account =
+      state.accounts.find((a) => a.label === pull.accountLabel) ||
+      state.accounts.find((a) => a.isDefault) ||
+      state.accounts[0];
+    void startRun({
+      request: 'Cited by ' + pull.target.codeId + ' § ' + pull.target.section,
+      mode: 'quick',
+      target,
+      accountId: account?.id ?? '',
+      forceRefresh: false,
+      includeDocx: false,
+    }).then((id) => {
+      if (id) notify(sectionLabel(target) + ' is in the pull queue.');
     });
+  };
   return (
     <>
       <button className="plain-link back-link" onClick={back}>
@@ -294,10 +391,21 @@ export function Viewer({ pull, back }: { pull: PullDetail; back: () => void }) {
         Back to library
       </button>
       <PageTitle
-        title={'Section ' + pull.target.section}
+        title={(pull.target.scope === 'article' ? 'Article ' : 'Section ') + pull.target.section}
         subtitle={pull.headerLine || pull.title}
-        action={flags(pull, state.settings.stalenessDays)}
+        action={<PullBadges pull={pull} days={state.settings.stalenessDays} />}
       />
+      <p className="pulled-line">
+        Pulled {dateTime(pull.pulledAt)} · {pull.accountLabel}
+        {pull.hasAdoptionTable ? ' · adopting-agency table captured' : ''}
+      </p>
+      {note && (
+        <div className="banner">
+          <Notice live={false}>
+            <strong>Note on this pull:</strong> {note} Notes are never printed in the documents.
+          </Notice>
+        </div>
+      )}
       <div className="viewer-toolbar actions">
         <button className="button primary" disabled={!!busy} onClick={() => exportFile('pdf')}>
           <Download size={14} />
@@ -305,15 +413,15 @@ export function Viewer({ pull, back }: { pull: PullDetail; back: () => void }) {
         </button>
         <button className="button" disabled={!!busy} onClick={() => exportFile('docx')}>
           <FileText size={14} />
-          Export DOCX
+          Export Word document
         </button>
         <button className="button" disabled={!!busy} onClick={() => op('reveal')}>
           <FolderOpen size={14} />
-          Reveal files
+          Show files
         </button>
         {pull.target.scope === 'section' && pull.blocks?.some((block) => !block.required) && (
           <button className="button" disabled={!!busy} onClick={() => setSelectingBlocks(true)}>
-            <ListChecks size={14} /> Select blocks…
+            <ListChecks size={14} /> Keep only some parts…
           </button>
         )}
         <span className="spacer" />
@@ -326,7 +434,7 @@ export function Viewer({ pull, back }: { pull: PullDetail; back: () => void }) {
         <section className="panel">
           <iframe
             sandbox=""
-            title={'Read-only section ' + pull.target.section}
+            title={'Read-only text of section ' + pull.target.section}
             srcDoc={pull.html}
             className="preview-frame"
           />
@@ -347,39 +455,37 @@ export function Viewer({ pull, back }: { pull: PullDetail; back: () => void }) {
                   ))}
                   {pull.derivedFrom && (
                     <div>
-                      <dt>Derived from</dt>
+                      <dt>Made from</dt>
                       <dd>
                         <button className="plain-link" onClick={() => void openPull(pull.derivedFrom!)}>
-                          Open original pull <ArrowRight size={12} />
+                          Open the whole section <ArrowRight size={12} />
                         </button>
                       </dd>
                     </div>
                   )}
                   <div>
-                    <dt>Source</dt>
+                    <dt>Source page</dt>
                     <dd>
-                      {pull.sourceUrl || 'Local reference'}
+                      {pull.sourceUrl || 'Sample file on this computer'}
                       {pull.sourceUrl.startsWith('https://') && (
                         <button
                           className="plain-link"
                           onClick={() =>
-                            void run('Copying source…', async () => {
+                            void run('Copying address…', async () => {
                               await navigator.clipboard.writeText(pull.sourceUrl);
-                              notify('Source URL copied.');
+                              notify('Source page address copied.');
                             })
                           }
                         >
                           <ClipboardCopy size={12} />
-                          Copy URL
+                          Copy address
                         </button>
                       )}
                     </dd>
                   </div>
                 </dl>
                 <details className="details" open>
-                  <summary>
-                    Verification ({pull.checks.filter((c) => c.status !== 'warning').length} checks)
-                  </summary>
+                  <summary>Checks ({pull.checks.filter((c) => c.status !== 'warning').length})</summary>
                   <VerificationRows rows={pull.checks.filter((c) => c.status === 'warning' && !c.gap)} />
                   <VerificationRows rows={pull.checks.filter((c) => c.status !== 'warning')} />
                 </details>
@@ -392,41 +498,106 @@ export function Viewer({ pull, back }: { pull: PullDetail; back: () => void }) {
                   )}
                 </details>
                 {!!pull.references.length && (
-                  <details className="details">
+                  <details className="details" open>
                     <summary>Cross-references ({pull.references.length})</summary>
-                    <div className="stack-small">
-                      {pull.references.map((r, i) => {
-                        const section = r.replace(/^(?:§+\s*|section\s+)/i, '').trim();
-                        const usable = /^[a-z]*\d+[a-z]?(?:[.-]\d+[a-z]?)*(?:\([a-z0-9]+\))*$/i.test(
+                    <ul className="reference-list" aria-label="Cross-references in the same code">
+                      {pull.references.map((section) => {
+                        const target: Target = cited.get(section) ?? {
+                          ...pull.target,
                           section,
+                          scope: section.includes('(') ? 'subsection' : 'section',
+                        };
+                        const saved = state.pulls.find(
+                          (p) => !p.isSample && sameTarget(p.target, target),
                         );
+                        const job = state.jobs.find(
+                          (j) => isOpen(j.status) && sameTarget(j.target, target),
+                        );
+                        // A citation of one of this section's own parts needs no pull.
+                        const inside = section.startsWith(pull.target.section + '(');
                         return (
-                          <div key={i} className="row-between">
-                            <span>{r}</span>
-                            {usable && pull.target.scope !== 'custom' && (
-                              <button
-                                disabled={!!busy}
-                                className="plain-link"
-                                onClick={() => draftReference(section)}
-                              >
-                                Draft pull
+                          <li key={section} data-reference={section}>
+                            <span className="grow">
+                              {sectionLabel(target)}
+                              {inside ? (
+                                <small>Part of this pull</small>
+                              ) : saved ? (
+                                <small>In your library · pulled {dateTime(saved.pulledAt)}</small>
+                              ) : (
+                                job && <small>{jobStatus[job.status].label} in the queue</small>
+                              )}
+                            </span>
+                            {inside ? null : saved ? (
+                              <button className="plain-link" onClick={() => void openPull(saved.id)}>
+                                Open pull
                                 <ArrowRight size={12} />
                               </button>
+                            ) : job ? (
+                              <button className="plain-link" onClick={() => navigate('Pull queue')}>
+                                Open queue
+                                <ArrowRight size={12} />
+                              </button>
+                            ) : (
+                              followable && (
+                                <button
+                                  disabled={!!busy}
+                                  className="plain-link"
+                                  aria-label={'Queue pull of ' + sectionLabel(target)}
+                                  onClick={() => queuePull(target)}
+                                >
+                                  <Plus size={12} />
+                                  Queue pull
+                                </button>
+                              )
                             )}
-                          </div>
+                          </li>
                         );
                       })}
-                    </div>
+                    </ul>
+                  </details>
+                )}
+                {!!pull.extractLocators?.length && (
+                  <details className="details">
+                    <summary>
+                      Source-standard pointers ({pull.extractLocators.length}) · not followed
+                    </summary>
+                    <p className="hint">
+                      Bracketed pointers to the standard a passage was taken from. They are listed for
+                      you and never pulled.
+                    </p>
+                    <ul className="list-clean">
+                      {pull.extractLocators.map((r) => (
+                        <li key={r}>{r}</li>
+                      ))}
+                    </ul>
+                  </details>
+                )}
+                {!!pull.externalReferences?.length && (
+                  <details className="details">
+                    <summary>
+                      Other standards cited ({pull.externalReferences.length}) · not followed
+                    </summary>
+                    <p className="hint">
+                      CodePull follows cross-references inside the same code only. These are listed for
+                      you and never pulled.
+                    </p>
+                    <ul className="list-clean">
+                      {pull.externalReferences.map((r) => (
+                        <li key={r}>{r}</li>
+                      ))}
+                    </ul>
                   </details>
                 )}
                 {!!pull.versions.length && (
                   <details className="details">
-                    <summary>Pull history ({pull.versions.length})</summary>
+                    <summary>Versions ({pull.versions.length})</summary>
                     <div className="stack-small">
                       {pull.versions.map((v) => (
                         <button key={v.id} className="plain-link" onClick={() => void openPull(v.id)}>
                           <History size={13} />
-                          {dateTime(v.pulledAt)}
+                          Pulled {dateTime(v.pulledAt)}
+                          {v.id === pull.id ? ' · showing' : ''}
+                          {v.changed ? ' · text changed' : ''}
                         </button>
                       ))}
                     </div>
@@ -436,18 +607,18 @@ export function Viewer({ pull, back }: { pull: PullDetail; back: () => void }) {
                   {!pull.reviewedAt && (
                     <button className="button" disabled={!!busy} onClick={() => op('review')}>
                       <ShieldCheck size={14} />
-                      Mark reviewed
+                      Mark as reviewed
                     </button>
                   )}
-                  {!pull.isSample && pull.target.scope !== 'custom' && (
+                  {followable && (
                     <button className="button" disabled={!!busy} onClick={() => op('refresh')}>
                       <RefreshCw size={14} />
-                      Refresh from site
+                      Pull again
                     </button>
                   )}
                   <button className="button" disabled={!!busy} onClick={() => op('rerender')}>
                     <FileText size={14} />
-                    Re-render
+                    Make documents again
                   </button>
                   <button className="button danger" disabled={!!busy} onClick={() => setRemove(true)}>
                     <Trash2 size={14} />
@@ -464,7 +635,8 @@ export function Viewer({ pull, back }: { pull: PullDetail; back: () => void }) {
         <Modal title="Remove this pull?" close={() => setRemove(false)}>
           <div className="stack">
             <p className="hint">
-              Remove {pull.target.codeId} § {pull.target.section} from the active library.
+              Remove {pull.target.codeId} {sectionLabel(pull.target)} from the library. Its documents
+              stay on disk until you empty the trash.
             </p>
             <div className="actions">
               <button className="button" onClick={() => setRemove(false)}>
@@ -488,7 +660,7 @@ function PartialPullDialog({ pull, close }: { pull: PullDetail; close: () => voi
   const [reason, setReason] = useState('');
   const omitted = blocks.length - retained.size;
   const save = () =>
-    void run('Verifying partial pull…', async () => {
+    void run('Checking the partial pull…', async () => {
       const id = await window.codepull.derivePartial(
         pull.id,
         blocks.filter((block) => retained.has(block.id)).map((block) => block.id),
@@ -496,10 +668,10 @@ function PartialPullDialog({ pull, close }: { pull: PullDetail; close: () => voi
       );
       close();
       await openPull(id);
-      notify('Partial pull saved with its omission record.');
+      notify('Partial pull saved, with a record of what was left out.');
     });
   return (
-    <Modal wide title="Select blocks to keep" close={close}>
+    <Modal wide title="Keep only some parts" close={close}>
       <form
         className="stack"
         onSubmit={(e) => {
@@ -508,12 +680,12 @@ function PartialPullDialog({ pull, close }: { pull: PullDetail; close: () => voi
         }}
       >
         <p className="hint">
-          Choose the material to include in a new partial pull of § {pull.target.section}. Omitted ranges
-          appear as gap markers in the document.
+          Choose what goes into a new, partial pull of § {pull.target.section}. Each part you leave out
+          is marked as a gap in the document.
         </p>
         <div className="row-between">
           <strong className="muted">
-            {retained.size} of {blocks.length} retained
+            {retained.size} of {blocks.length} kept
           </strong>
           <div className="actions">
             <button
@@ -521,14 +693,14 @@ function PartialPullDialog({ pull, close }: { pull: PullDetail; close: () => voi
               type="button"
               onClick={() => setRetained(new Set(blocks.map((b) => b.id)))}
             >
-              Select all
+              Keep everything
             </button>
             <button
               className="plain-link"
               type="button"
               onClick={() => setRetained(new Set(blocks.filter((b) => b.required).map((b) => b.id)))}
             >
-              Clear optional
+              Keep only what is required
             </button>
           </div>
         </div>
@@ -554,19 +726,19 @@ function PartialPullDialog({ pull, close }: { pull: PullDetail; close: () => voi
           ))}
         </div>
         <label className="field">
-          Reason for omissions
+          Why these parts are left out
           <input
             required
             maxLength={600}
             value={reason}
             onChange={(e) => setReason(e.target.value)}
-            placeholder="Explain the requested scope"
+            placeholder="Kept with the pull, never printed in the document"
           />
         </label>
-        {error && <Notice error>{error}</Notice>}
+        {error && <Notice tone="error">{error}</Notice>}
         <div className="row-between">
           <span className="hint">
-            {omitted ? omitted + ' omitted' : 'Omit at least one optional block.'}
+            {omitted ? omitted + ' left out' : 'Leave out at least one part.'}
           </span>
           <div className="actions">
             <button type="button" className="button" onClick={close}>
