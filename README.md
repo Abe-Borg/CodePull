@@ -195,7 +195,7 @@ Approved pulls run from **Pull queue**. Each account works through its own pulls
 | Finding the page / Reading the section / Checking the documents | Running |
 | Done | Saved in the library. **Open pull** shows it |
 | Needs attention | Stopped for a reason only you can deal with. It is never retried by itself |
-| Failed | A technical fault, after three tries |
+| Failed | A network or server fault that lasted through three tries, or an unexpected fault. Nothing else is retried |
 | Cancelled | You cancelled it |
 
 The **Pacing** panel shows each account's page loads this hour and today against its limits.
