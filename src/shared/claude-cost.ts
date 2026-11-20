@@ -4,14 +4,15 @@
  *
  * Most pulls never call Claude: the catalog and the page reader find and read the page by
  * themselves. Claude is asked for one pull only when CodePull cannot place it: once to search the
- * code's contents (a `fallback_nav` run at the request limits in Settings), then, if the user
- * allowed it, once to look at the page (`VISUAL_LIMITS` in `src/agent/visual.ts`). Each stops at its
- * limits, so what one pull can cost has a ceiling, and what the queue can still cost is that ceiling
+ * code's contents (a `fallback_nav` run within `QUEUE_SEARCH_TOKENS` in `src/agent/budget.ts`), then,
+ * if the user allowed it, once to look at the page (`VISUAL_LIMITS` in `src/agent/visual.ts`). Both
+ * budgets are fixed, unlike requests and plans, which have no token limits. Each call stops at its
+ * budget, so what one pull can cost has a ceiling, and what the queue can still cost is that ceiling
  * times the pulls still to run.
  *
  * Every figure is an estimate from the price list in the app (`assets/pricing.json`), never a bill.
  */
-import type { Budgets, ClaudeOutlook, ClaudeSpend, Job, ModelPrice } from './bridge';
+import type { ClaudeOutlook, ClaudeSpend, Job, ModelPrice } from './bridge';
 
 /** How many finished pulls the projection looks back over. */
 export const HISTORY_PULLS = 200;
@@ -36,7 +37,7 @@ export function runCeiling(price: ModelPrice, inputTokens: number, outputTokens:
 }
 
 export interface PullCeiling {
-  /** A search of the code's contents for the page, at the request limits. */
+  /** A search of the code's contents for the page, within its fixed budgets. */
   search: number;
   /** A look at the page, at its fixed limits. Part of `total` only while the setting is on. */
   look: number;
@@ -50,26 +51,25 @@ export const priceOf = (outlook: ClaudeOutlook, model = outlook.model): ModelPri
   Object.hasOwn(outlook.prices, model) ? outlook.prices[model] : undefined;
 
 /**
- * What Claude can cost on one pull, from the limits in Settings and the model's prices (the queue's
- * model unless another is named). Undefined when the price list has no price for the model: the
- * cost is then unknown, not nothing.
+ * What Claude can cost on one pull, from the fixed budgets and the model's prices (the queue's model
+ * unless another is named). Undefined when the price list has no price for the model: the cost is
+ * then unknown, not nothing.
  */
 export function pullCeiling(
   outlook: ClaudeOutlook,
-  budgets: Pick<Budgets, 'requestInputTokens' | 'requestOutputTokens'>,
   lookOn: boolean,
   model = outlook.model,
 ): PullCeiling | undefined {
   const price = priceOf(outlook, model);
   if (!price) return undefined;
-  // A search runs with `limitsFor('fallback_nav')`: the request limits. Its input limit is checked
-  // against each request before it is sent, so its input never passes the limit. Its output limit is
-  // checked before each request too, so the last reply may cross it by up to one reply. The look
-  // checks its own input limit the same way, and has no more steps than its output allows for.
+  // A search runs with `limitsFor('fallback_nav')`. Its input budget is checked against each request
+  // before it is sent, so its input never passes the budget. Its output budget is checked before each
+  // request too, so the last reply may cross it by up to one whole reply. The look checks its input
+  // the same way, and asks for no more than its step limit times its output for one step.
   const search = runCeiling(
     price,
-    budgets.requestInputTokens,
-    budgets.requestOutputTokens + outlook.searchTokensPerCall,
+    outlook.search.inputTokens,
+    outlook.search.outputTokens + outlook.search.perCall,
   );
   const look = runCeiling(price, outlook.look.inputTokens, outlook.look.outputTokens);
   return { search, look, lookOn, total: outlook.available ? search + (lookOn ? look : 0) : 0 };

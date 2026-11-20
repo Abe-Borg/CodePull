@@ -72,6 +72,8 @@ function registerIpc() {
     'catalog',
     'diagnostics',
     'wipeAll',
+    'clearContent',
+    'dismiss',
     'knownReferences',
     'savePlan',
     'approve',

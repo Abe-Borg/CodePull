@@ -101,6 +101,13 @@ small {
   gap: 11px;
   padding: 0 10px;
   margin-bottom: 49px;
+  background: none;
+  border: 0;
+  border-radius: 8px;
+  text-align: left;
+}
+.brand:hover strong {
+  color: #fff;
 }
 .brand strong {
   color: #f5faf5;
@@ -227,6 +234,16 @@ small {
   font-weight: 600;
   color: #344339;
 }
+.crumb-link {
+  background: none;
+  border: 0;
+  padding: 0;
+  color: inherit;
+}
+.crumb-link:hover {
+  color: var(--green);
+  text-decoration: underline;
+}
 .topbar-end {
   margin-left: auto;
   gap: 15px;
@@ -324,6 +341,22 @@ main {
 }
 .section-heading h2 {
   font-size: 18px;
+}
+.section-heading .actions {
+  gap: 16px;
+}
+.section-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  background: none;
+  border: 0;
+  padding: 0;
+  font-weight: inherit;
+  letter-spacing: inherit;
+}
+.section-toggle:hover {
+  color: var(--green);
 }
 .segmented {
   display: flex;

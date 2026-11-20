@@ -48,8 +48,8 @@ These are tested by name (`rule_R…` in `test/`). A change that weakens one is 
     saved password, the site's own home or sign-in page (`permittedSignIn`). Tool arguments and
     request text never become a path or query: address parts are checked to be short names.
 12. A stop on an account is cleared only by the user's Resume. No page read clears it.
-13. A pause, a site-wide stop or a source-access notice not accepted stops every automated page
-    load, for the queue, sign-in and Claude alike (`pacedDriver` in `src/browser/driver.ts`). While the user
+13. A pause or a site-wide stop stops every automated page load, for the queue, sign-in and Claude
+    alike (`pacedDriver` in `src/browser/driver.ts`). While the user
     has an account's window open, no app code touches that account's page (`PullService.guarded`).
 
 ## Do not load the live site from an agent session
@@ -61,9 +61,9 @@ is learned from the owner's own session through the app's text-free page outline
 with invented words in `test/fixtures/site.cjs`.
 
 The app itself opens pages automatically: the owner decided on 19 November 2026 that this is the
-only way it works (`docs/adr/0006-access-modes.md`). The source-access notice states the site's
-position before the first page load. That decision is the owner's; it does not relax the rule above
-for development sessions.
+only way it works (`docs/adr/0006-access-modes.md`), and the same day removed the in-app
+source-access notice. The site's position is recorded in `docs/compliance/upcodes.md` and the README.
+Those decisions are the owner's; they do not relax the rule above for development sessions.
 
 ## This repository is public
 
@@ -81,6 +81,9 @@ original plan and any signed-in notes stay out of the repository (see `.gitignor
   `actions` list in `src/main/index.ts`, and `Workspace`. `test/security.test.ts` checks they agree.
   The screens test keeps its own copy of the action list (`test/review-renderer.electron.cjs`): add
   the name there too, or the screen gets "No handler registered".
+- **"Delete all content" must know every content table.** A new table that holds the user's pulls,
+  plans, jobs, requests or log lines is emptied in `Store.clearContent`; one that holds accounts,
+  sign-ins, settings or the catalog is not. `test/store.test.ts` lists what must be empty afterwards.
 - **Validate at the boundary.** Everything arriving from the screens or from Claude's tool arguments
   is parsed with zod before use.
 - **Models are discovered from the user's key.** Do not hard-code a model id in `src`. First
@@ -98,16 +101,19 @@ original plan and any signed-in notes stay out of the repository (see `.gitignor
   every screen inside one (`src/ui/App.tsx`).
 - **A Claude call made for a queued pull names the pull** (`RunSpec.jobId`, or `jobId` on a run the
   caller records itself). Without it, its cost is missing from the pull, the plan and the queue's
-  Claude cost panel. Keep every such call bounded by limits that `pullCeiling` in
-  `src/shared/claude-cost.ts` prices, with its input limit checked against each request before it is
-  sent (`Limits.inputBeforeSending`), or the queue's "at most" figure stops being true.
+  Claude cost panel. Keep every such call within fixed token budgets that `pullCeiling` in
+  `src/shared/claude-cost.ts` prices (`QUEUE_SEARCH_TOKENS` via `Limits.tokens`, `VISUAL_LIMITS`), with
+  the input budget checked against each request before it is sent, or the queue's "at most" figure
+  stops being true. Requests and plans have no token limit; only the queue's own calls do.
 - **Saved site passwords:** page programs in `src/sites/upcodes/sign-in.ts` take field names only;
   `test/security.test.ts` checks it. Sign-in uses `ctx.driver.openSignIn` and `ctx.driver.pace` so
   it is paced and halted like any load. Never retry a failed sign-in by itself.
 - **Screenshot fallback:** Claude's tools there are pointing tools only (`src/agent/visual.ts`). Any
   page it leads to is checked with `permittedAutomated` and loaded through the paced driver; the text
   is read by `captureSelection`. A hidden window paints nothing, so `driver.look` shows it without
-  focus and `stopLooking` hides it.
+  focus and `stopLooking` hides it. Requests use `tool_choice: auto` with strict tools, because
+  current models refuse a forced choice. Thinking goes back unchanged, except thinking from before
+  the newest screenshot: replacing an older screenshot edits that turn (`outgoing`, decision 8).
 - **Documents are reproducible.** The same tree must give the same PDF and Word bytes: reissue decides
   what changed by checksum. Never put a time, a random ID or a path into a rendered file;
   `src/document/stable.ts` removes the two times Chromium and the Word writer add.

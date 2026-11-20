@@ -37,7 +37,6 @@ const costText = (spend: ClaudeSpend) => {
 function unavailable(state: ReturnType<typeof useWorkspace>['state']) {
   if (state.claude.available) return '';
   if (!state.hasKey) return 'there is no Anthropic API key';
-  if (!state.settings.acceptedTerms) return 'the source-access notice is not accepted';
   return 'the selected model is not available to your key';
 }
 
@@ -59,7 +58,7 @@ export function ClaudeCostPanel({ jobs, scope }: { jobs: Job[]; scope: string })
   const { state, navigate } = useWorkspace();
   const outlook = state.claude;
   const settings = state.settings;
-  const ceiling = pullCeiling(outlook, settings.budgets, settings.visualFallback);
+  const ceiling = pullCeiling(outlook, settings.visualFallback);
   const q = queueOutlook(jobs, outlook, ceiling);
   if (!q.remaining && !q.spent.tokens && !q.working.length) return null;
   const history = outlook.history;
@@ -69,7 +68,7 @@ export function ClaudeCostPanel({ jobs, scope }: { jobs: Job[]; scope: string })
       <div className="section-heading">
         <h2>Claude cost</h2>
         <button className="plain-link" onClick={() => navigate('Settings')}>
-          Change limits <ArrowRight size={12} />
+          Claude settings <ArrowRight size={12} />
         </button>
       </div>
       <div className="panel">
@@ -131,7 +130,7 @@ export function ClaudeCostPanel({ jobs, scope }: { jobs: Job[]; scope: string })
           <p className="hint">
             Most pulls cost nothing in Claude: CodePull finds and reads the page by itself. Claude is
             asked only for a section it cannot place: a search of the code&rsquo;s contents
-            {ceiling && <>, at most {money(ceiling.search)} a pull at your limits</>}
+            {ceiling && <>, at most {money(ceiling.search)} a pull</>}
             {settings.visualFallback && (
               <>, then a look at the page{ceiling && <>, at most {money(ceiling.look)}</>}</>
             )}
@@ -186,7 +185,7 @@ export function PlanClaude({
 }) {
   const { state } = useWorkspace();
   const outlook = state.claude;
-  const ceiling = pullCeiling(outlook, state.settings.budgets, state.settings.visualFallback);
+  const ceiling = pullCeiling(outlook, state.settings.visualFallback);
   const drafting = plan.claude?.tokens ? plan.claude : undefined;
   const drafted = drafting
     ? drafting.unpricedTokens && !drafting.estCostUsd

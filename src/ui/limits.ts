@@ -21,11 +21,7 @@ export const pacingLimits: Record<keyof Pacing, Limit> = {
 };
 export const budgetLimits: Record<keyof Budgets, Limit> = {
   requestIterations: { min: 2, max: 40, initial: 14 },
-  requestInputTokens: { min: 20_000, max: 2_000_000, initial: 150_000 },
-  requestOutputTokens: { min: 2_000, max: 200_000, initial: 24_000 },
   planIterations: { min: 2, max: 60, initial: 24 },
-  planInputTokens: { min: 40_000, max: 4_000_000, initial: 400_000 },
-  planOutputTokens: { min: 4_000, max: 400_000, initial: 64_000 },
   maxPlanItems: { min: 1, max: 60, initial: 30 },
 };
 /** Cross-reference caps on a project plan. `initial` is what applies when a plan carries none. */

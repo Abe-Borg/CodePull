@@ -1,6 +1,7 @@
 # 6. One way of working: the app opens the pages itself
 
-**Status:** accepted. Revised a second time on 19 November 2026, on the owner's decision.
+**Status:** accepted. Revised a second time on 19 November 2026, on the owner's decision, and a third
+time the same day: the in-app source-access notice is removed.
 
 ## Context
 
@@ -21,21 +22,24 @@ a batch and walk away. That is the product.
 
 - **The app opens the pages itself.** There is no access-mode setting. The queue opens pages in the
   user's own signed-in session, at the pace of one careful person, and pulls what they approved.
-- **The site's position is stated, once, where the user agrees to use the site.** The source-access
-  notice, accepted before anything touches the site, says that UpCodes' robots.txt asks automated
-  tools not to access it, and that the risk to the account is the user's. Nothing touches the site
-  before it is accepted; withdrawing it stops every pull at once.
+- **The site's position is stated in the documentation, not in a notice inside the app.** The README
+  and [docs/compliance/upcodes.md](../compliance/upcodes.md) say that UpCodes' robots.txt asks
+  automated tools not to access it, and that the risk to the account is the user's. An earlier
+  revision made the user accept a source-access notice before the first page load; the owner removed
+  it, so the app has no acceptance step and no setting for one. Pause all is the way to stop every
+  pull at once.
 - **Capture by hand stays as a recovery**, not a mode: for a pull the app could not read, and for a
   waiting pull while the queue is paused.
-- Settings stored by the previous version (`automationMode`, `automationAcknowledged`) are read
-  without those keys.
+- Settings stored by earlier versions (`automationMode`, `automationAcknowledged`, `acceptedTerms`)
+  are read without those keys. Migration 0008 removes `acceptedTerms` from what is stored.
 
 ## Why
 
 - The value of the product is unattended pulling. A mode in which every pull waits for a person is
   the old manual workflow.
-- The risk falls on the user's own subscription, and the user is told so before the first page load.
-  The decision to accept it is theirs and the owner's.
+- The risk falls on the user's own subscription. The decision to accept it is theirs and the owner's.
+  The owner, who is also the user, found a notice to tick on every new install to be friction with
+  no benefit to them; the documentation keeps the record.
 - Everything that keeps the app polite applies in full: pacing below everything, stops it never works
   around, no account switching.
 

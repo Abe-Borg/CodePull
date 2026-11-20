@@ -448,10 +448,8 @@ export function createRuntime(deps: RuntimeDeps): AgentRuntime {
     const effort = model?.effort
       ? defaults.roles[run.kind === 'project_plan' ? 'planner' : 'agent'].effort
       : undefined;
-    const maxTokens = Math.min(
-      model?.maxOutputTokens ?? limits.maxTokensPerCall,
-      limits.maxTokensPerCall,
-    );
+    // No output cap of the app's own: each call may use the model's whole output.
+    const maxTokens = model?.maxOutputTokens ?? limits.fallbackTokensPerCall;
     const fallbacks = defaults.models[run.model]?.fallbacks === true;
     const secrets = [key, ...deps.secrets()];
     const pricing = deps.pricing();
@@ -609,11 +607,9 @@ export function createRuntime(deps: RuntimeDeps): AgentRuntime {
     const known = deps.models?.();
     const refusal = !spec.userText.trim()
       ? 'Enter a request or project description.'
-      : !settings.acceptedTerms
-        ? 'Review and accept the data-use notice in Settings to use Claude.'
-        : !model || (known && !known.some((entry) => entry.id === model))
-          ? 'Refresh models in Settings and select an available Claude model.'
-          : undefined;
+      : !model || (known && !known.some((entry) => entry.id === model))
+        ? 'Refresh models in Settings and select an available Claude model.'
+        : undefined;
     if (refusal) {
       finish(state, 'failed', refusal);
       return { runId: run.id, done: Promise.resolve(run) };

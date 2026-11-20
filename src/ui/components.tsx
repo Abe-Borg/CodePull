@@ -98,12 +98,18 @@ export function Workspace({
         />
       )}
       <aside className={`sidebar ${mobileMenu ? 'sidebar-open' : ''}`}>
-        <div className="brand">
+        <button
+          type="button"
+          className="brand"
+          title="Home"
+          aria-label="CodePull home"
+          onClick={() => nav('New request')}
+        >
           <span className="brand-icon">
             <Layers3 size={23} strokeWidth={2.1} />
           </span>
           <strong>CodePull</strong>
-        </div>
+        </button>
         <nav aria-label="Main navigation">
           <div className="nav-group-label">Workspace</div>
           {tabs.map(([name, Icon], index) => (
@@ -144,7 +150,9 @@ export function Workspace({
             <Menu size={18} />
           </button>
           <div className="breadcrumb">
-            <span>Workspace</span>
+            <button type="button" className="crumb-link" title="Home" onClick={() => nav('New request')}>
+              Workspace
+            </button>
             <ChevronRight size={13} />
             <strong>{page}</strong>
           </div>

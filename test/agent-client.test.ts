@@ -25,6 +25,7 @@ import {
   readPricing,
   tools,
 } from '../src/agent';
+import { describeStop, QUEUE_SEARCH_TOKENS } from '../src/agent/budget';
 import { budgetLimits } from '../src/shared/validation';
 import { settingsWith } from './helpers/fake-services';
 
@@ -63,6 +64,10 @@ test('the model list comes from the Models API, not from a fixed list', async ()
         info('model-gone', { lifecycle: 'retired' }),
         info('model-small', { max_tokens: 64_000, capabilities: { effort: { supported: false } } }),
         info('model-bare', { display_name: '', max_tokens: null, capabilities: null }),
+        info('model-strict', {
+          capabilities: { effort: { supported: true }, structured_outputs: { supported: true } },
+        }),
+        info('model-loose', { capabilities: { structured_outputs: { supported: false } } }),
         info('model-new'),
         info('any-future-family-9'),
       ],
@@ -73,6 +78,14 @@ test('the model list comes from the Models API, not from a fixed list', async ()
     { id: 'model-new', name: 'MODEL-NEW', maxOutputTokens: 128_000, effort: true },
     { id: 'model-small', name: 'MODEL-SMALL', maxOutputTokens: 64_000 },
     { id: 'model-bare', name: 'model-bare' },
+    {
+      id: 'model-strict',
+      name: 'MODEL-STRICT',
+      maxOutputTokens: 128_000,
+      effort: true,
+      structuredOutputs: true,
+    },
+    { id: 'model-loose', name: 'MODEL-LOOSE', maxOutputTokens: 128_000, structuredOutputs: false },
     { id: 'any-future-family-9', name: 'ANY-FUTURE-FAMILY-9', maxOutputTokens: 128_000, effort: true },
   ]);
   assert.deepEqual(seen, [{ limit: 100, lifecycle: ['active'] }]);
@@ -244,26 +257,26 @@ test('budgets come from settings and usage is counted per attempt', () => {
   const settings = settingsWith();
   assert.deepEqual(limitsFor('request', settings), {
     maxIterations: budgetLimits.requestIterations.initial,
-    maxInputTokens: budgetLimits.requestInputTokens.initial,
-    maxOutputTokens: budgetLimits.requestOutputTokens.initial,
     wallClockMs: 15 * 60_000,
     maxToolErrorsInARow: 3,
-    maxTokensPerCall: 16_000,
-    inputBeforeSending: false,
+    fallbackTokensPerCall: 64_000,
   });
   const plan = limitsFor('project_plan', settings);
   assert.equal(plan.maxIterations, budgetLimits.planIterations.initial);
-  assert.equal(plan.maxInputTokens, budgetLimits.planInputTokens.initial);
-  assert.equal(plan.maxTokensPerCall, 32_000);
   assert.deepEqual(limitsFor('xref_expand', settings), limitsFor('request', settings));
-  // The queue's search for a page has the request limits, and checks its input limit against each
-  // request before sending it, so the queue can say what it costs at most.
-  assert.deepEqual(
-    { ...limitsFor('fallback_nav', settings), inputBeforeSending: false },
-    limitsFor('request', settings),
-  );
-  assert.equal(limitsFor('fallback_nav', settings).inputBeforeSending, true);
-  assert.equal(limitsFor('request', settings).inputBeforeSending, false);
+  // The queue's search for a page has the request steps, plus fixed token budgets that no setting
+  // changes, so the queue can say what one pull costs at most. Requests and plans have none.
+  const { tokens, ...searchSteps } = limitsFor('fallback_nav', settings);
+  assert.deepEqual(searchSteps, limitsFor('request', settings));
+  assert.deepEqual(tokens, { ...QUEUE_SEARCH_TOKENS });
+  assert.equal(limitsFor('request', settings).tokens, undefined);
+  assert.equal(limitsFor('project_plan', settings).tokens, undefined);
+  // Tokens are not a setting any more: only steps, time and the plan size are.
+  assert.deepEqual(Object.keys(budgetLimits).sort(), [
+    'maxPlanItems',
+    'planIterations',
+    'requestIterations',
+  ]);
 
   const limits = limitsFor('request', settings);
   const usage = {
@@ -275,20 +288,23 @@ test('budgets come from settings and usage is counted per attempt', () => {
   };
   assert.equal(budgetStop(usage, limits, 1, 0), undefined);
   assert.equal(budgetStop({ ...usage, iterations: 14 }, limits, 1, 0), 'iterations');
-  assert.equal(budgetStop({ ...usage, cacheWrite: 10_000 }, limits, 1, 0), 'input_tokens');
-  assert.equal(budgetStop({ ...usage, output: 24_000 }, limits, 1, 0), 'output_tokens');
-  assert.equal(budgetStop(usage, limits, 1, 15 * 60_000), 'wall_clock');
+  // However many tokens a run uses, tokens alone never stop it.
   assert.equal(
-    budgetStop({ ...usage, iterations: 27, output: 47_000 }, limits, 2, 29 * 60_000),
+    budgetStop({ ...usage, input: 50_000_000, cacheRead: 9_000_000, output: 3_000_000 }, limits, 1, 0),
     undefined,
   );
+  assert.equal(budgetStop(usage, limits, 1, 15 * 60_000), 'wall_clock');
+  assert.equal(budgetStop({ ...usage, iterations: 27 }, limits, 2, 29 * 60_000), undefined);
   assert.equal(budgetStop({ ...usage, iterations: 14 }, limits, 0, 0), 'iterations');
-  // A request that would carry the run past its input limit is not sent, where that is checked.
+  // The queue's search does not send a request that would carry it past its input budget
+  // (149,999 sent so far of 150,000), and stops once its output budget is used.
   const search = limitsFor('fallback_nav', settings);
-  assert.equal(budgetStop(usage, limits, 1, 0, 20_000), undefined, 'a watched run checks after');
-  assert.equal(budgetStop(usage, search, 1, 0, 1), undefined, 'exactly at the limit is allowed');
+  assert.equal(budgetStop(usage, limits, 1, 0, 20_000), undefined, 'a request has no token budget');
+  assert.equal(budgetStop(usage, search, 1, 0, 1), undefined, 'exactly at the budget is allowed');
   assert.equal(budgetStop(usage, search, 1, 0, 2), 'input_tokens');
-  assert.equal(budgetStop({ ...usage, cacheWrite: 10_000 }, search, 1, 0), 'input_tokens');
+  assert.equal(budgetStop({ ...usage, cacheWrite: 10_001 }, search, 1, 0), 'input_tokens');
+  assert.equal(budgetStop({ ...usage, output: 24_000 }, search, 1, 0), 'output_tokens');
+  assert.match(describeStop('input_tokens', search), /budget of 150,000 input tokens/);
 
   const pricing = { priced: { input: 2, output: 10, cacheRead: 0.1, cacheWrite: 2.5 } };
   const response = {

@@ -6,7 +6,7 @@ import { randomUUID } from 'node:crypto';
 import { cpSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { estimateCost, limitsFor } from '../src/agent/budget';
+import { estimateCost, limitsFor, QUEUE_SEARCH_TOKENS } from '../src/agent/budget';
 import type { RunRecord } from '../src/agent/services';
 import { VISUAL_LIMITS } from '../src/agent/visual';
 import { Store, now } from '../src/db/store';
@@ -25,19 +25,23 @@ import {
 import { defaultSettings } from '../src/shared/validation';
 
 const price: ModelPrice = { input: 4, output: 20, cacheRead: 0.2, cacheWrite: 5 };
+// What `Workspace.state` sends for the queue's search: its fixed budgets.
+const searchTokens = (() => {
+  const { tokens } = limitsFor('fallback_nav', defaultSettings);
+  return { inputTokens: tokens!.input, outputTokens: tokens!.output };
+})();
 const outlook = (patch: Partial<ClaudeOutlook> = {}): ClaudeOutlook => ({
   model: 'model-a',
   prices: { 'model-a': price },
   available: true,
+  search: { ...searchTokens, perCall: 128_000 },
   look: {
     inputTokens: VISUAL_LIMITS.inputTokens,
     outputTokens: VISUAL_LIMITS.actions * VISUAL_LIMITS.maxTokens,
   },
-  searchTokensPerCall: 16_000,
   history: { pulls: 0, helped: 0, estCostUsd: 0 },
   ...patch,
 });
-const budgets = defaultSettings.budgets;
 const close = (actual: number, expected: number) =>
   assert.ok(Math.abs(actual - expected) < 1e-9, `${actual} is not ${expected}`);
 
@@ -45,18 +49,18 @@ test('a run at its limits never costs more than its ceiling, however its input w
   // Every input token at the dearest rate: a cache write here.
   close(runCeiling(price, 1_000_000, 1_000_000), 5 + 20);
   close(runCeiling({ ...price, cacheWrite: 1 }, 1_000_000, 0), 4);
-  const limits = limitsFor('fallback_nav', defaultSettings);
-  const ceiling = pullCeiling(outlook(), budgets, false)!;
-  // The search the queue starts runs at the request limits; one reply may cross the output limit.
+  const ceiling = pullCeiling(outlook(), false)!;
+  // The search the queue starts sends at most its input budget, and receives its output budget plus
+  // one whole reply, which may ask for the model's whole output.
   for (const billed of [
-    { input_tokens: limits.maxInputTokens },
-    { cache_creation_input_tokens: limits.maxInputTokens },
-    { cache_read_input_tokens: limits.maxInputTokens },
+    { input_tokens: QUEUE_SEARCH_TOKENS.input },
+    { cache_creation_input_tokens: QUEUE_SEARCH_TOKENS.input },
+    { cache_read_input_tokens: QUEUE_SEARCH_TOKENS.input },
   ])
     assert.ok(
       estimateCost(
         'model-a',
-        { ...billed, output_tokens: limits.maxOutputTokens + limits.maxTokensPerCall },
+        { ...billed, output_tokens: QUEUE_SEARCH_TOKENS.output + 128_000 },
         { 'model-a': price },
       ) <=
         ceiling.search + 1e-12,
@@ -75,30 +79,26 @@ test('a run at its limits never costs more than its ceiling, however its input w
 });
 
 test('the ceiling for one pull counts the look at the page only while it is on, and nothing without Claude', () => {
-  const off = pullCeiling(outlook(), budgets, false)!;
-  const on = pullCeiling(outlook(), budgets, true)!;
+  const off = pullCeiling(outlook(), false)!;
+  const on = pullCeiling(outlook(), true)!;
   close(off.total, off.search);
   close(on.total, on.search + on.look);
-  close(
-    off.search,
-    (budgets.requestInputTokens * 5 + (budgets.requestOutputTokens + 16_000) * 20) / 1_000_000,
-  );
-  // Higher limits raise it, as the user types them in Settings.
+  close(off.search, (150_000 * 5 + (24_000 + 128_000) * 20) / 1_000_000);
+  // A model that may write more in one reply raises it.
   assert.ok(
-    pullCeiling(outlook(), { ...budgets, requestInputTokens: 2 * budgets.requestInputTokens }, false)!
-      .search > off.search,
+    pullCeiling(outlook({ search: { ...searchTokens, perCall: 256_000 } }), false)!.search > off.search,
   );
-  // Without a key, a model or the notice the queue cannot call Claude: the most it can cost is nothing.
-  assert.equal(pullCeiling(outlook({ available: false }), budgets, true)!.total, 0);
+  // Without a key or a model the queue cannot call Claude: the most it can cost is nothing.
+  assert.equal(pullCeiling(outlook({ available: false }), true)!.total, 0);
   // A model the price list does not know costs an unknown amount, not nothing.
-  assert.equal(pullCeiling(outlook({ prices: {} }), budgets, true), undefined);
-  assert.equal(pullCeiling(outlook(), budgets, true, 'model-b'), undefined);
+  assert.equal(pullCeiling(outlook({ prices: {} }), true), undefined);
+  assert.equal(pullCeiling(outlook(), true, 'model-b'), undefined);
   // A name that is not a model ID is not looked up on the object's prototype.
-  assert.equal(pullCeiling(outlook(), budgets, true, 'constructor'), undefined);
+  assert.equal(pullCeiling(outlook(), true, 'constructor'), undefined);
 });
 
 test('the likely cost waits for enough history and never exceeds the ceiling', () => {
-  const ceiling = pullCeiling(outlook(), budgets, false)!;
+  const ceiling = pullCeiling(outlook(), false)!;
   const few = outlook({ history: { pulls: HISTORY_MIN - 1, helped: 3, estCostUsd: 9 } });
   assert.equal(averagePerPull(few), undefined);
   assert.deepEqual(Object.keys(project(10, few, ceiling)), ['ceilingUsd']);
@@ -153,7 +153,7 @@ test('the queue adds up what was spent and projects only the pulls still to run'
     [true, true, false, false, false, false],
     'a stopped pull runs again only when the user retries it',
   );
-  const ceiling = pullCeiling(outlook(), budgets, true)!;
+  const ceiling = pullCeiling(outlook(), true)!;
   const q = queueOutlook(jobs, outlook(), ceiling);
   close(q.spent.estCostUsd, 0.34);
   assert.equal(q.spent.tokens, 59_100);
@@ -351,7 +351,7 @@ test('a section two plans ask for is one pull, and its Claude cost is counted on
   const rows = db.jobs().filter((j) => j.id === first.job.id);
   assert.equal(rows.length, 2, 'listed once for each plan');
   close(spentOn(rows).estCostUsd, 0.1);
-  const q = queueOutlook(rows, outlook(), pullCeiling(outlook(), budgets, false));
+  const q = queueOutlook(rows, outlook(), pullCeiling(outlook(), false));
   close(q.spent.estCostUsd, 0.1);
   assert.equal(q.remaining, 1);
 });
@@ -362,7 +362,7 @@ test('runs recorded by the previous version are linked to their pulls from the l
   const before = path.join(w.dir, 'migrations-0.3');
   mkdirSync(before);
   for (const script of readdirSync(path.resolve('src/db/migrations')))
-    if (parseInt(script) < 8)
+    if (parseInt(script) < 9)
       cpSync(path.join(path.resolve('src/db/migrations'), script), path.join(before, script));
   const old = w.open(before);
   const at = now();

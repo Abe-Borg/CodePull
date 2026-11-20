@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import Anthropic from '@anthropic-ai/sdk';
 import { allowedTools, compactTranscript, createRuntime, readTurn, type RunSpec } from '../src/agent';
+import { QUEUE_SEARCH_TOKENS } from '../src/agent/budget';
 import {
   harness,
   type ModelCall,
@@ -45,32 +46,30 @@ test('a run started for a queued pull records the pull, so its cost shows on it'
   assert.ok(!('jobId' in h.runs.get(other)!), 'a request is not tied to a pull');
 });
 
-test('the queue’s search for a page never sends past its input limit; a watched request may', async () => {
+test('the queue’s search for a page never sends past its input budget; a watched request has none', async () => {
   const script = () =>
     scriptedClient([
-      { calls: [lookup('a')], usage: { input_tokens: 6_000 } },
-      { calls: [lookup('b')], usage: { input_tokens: 7_000 } },
-      { text: 'Done.', usage: { input_tokens: 8_000 } },
+      { calls: [lookup('a')], usage: { input_tokens: 60_000 } },
+      { calls: [lookup('b')], usage: { input_tokens: 70_000 } },
+      { text: 'Done.', usage: { input_tokens: 80_000 } },
     ]);
   const sent = (run: { usage: { input: number; cacheRead: number; cacheWrite: number } }) =>
     run.usage.input + run.usage.cacheRead + run.usage.cacheWrite;
   const searchClient = script();
-  const searchHarness = harness({ budgets: { requestInputTokens: 20_000 } as never });
-  const search = await createRuntime(searchHarness.deps(searchClient)).start(
+  const search = await createRuntime(harness().deps(searchClient)).start(
     request('Find § 1.1', { kind: 'fallback_nav', jobId: 'job-1' }),
   ).done;
-  // The third request would carry the second (7,000), its reply and the new results: over 20,000.
+  // The third request would carry the second (70,000), its reply and the new results: past 150,000.
   assert.equal(searchClient.calls.length, 2);
   assert.equal(search.status, 'awaiting_user');
-  assert.match(search.question?.text ?? '', /limit of 20,000 input tokens/);
-  assert.ok(sent(search) <= 20_000, String(sent(search)));
+  assert.match(search.question?.text ?? '', /budget of 150,000 input tokens/);
+  assert.ok(sent(search) <= QUEUE_SEARCH_TOKENS.input, String(sent(search)));
 
   const requestClient = script();
-  const watched = await createRuntime(
-    harness({ budgets: { requestInputTokens: 20_000 } as never }).deps(requestClient),
-  ).start(request('x 1.1')).done;
-  assert.equal(requestClient.calls.length, 3, 'a watched request checks after each request');
-  assert.ok(sent(watched) > 20_000);
+  const watched = await createRuntime(harness().deps(requestClient)).start(request('x 1.1')).done;
+  assert.equal(requestClient.calls.length, 3, 'a request has no token budget');
+  assert.equal(watched.status, 'complete');
+  assert.ok(sent(watched) > QUEUE_SEARCH_TOKENS.input);
 });
 
 test('a request loop sends a frozen, cached prefix and an append-only transcript', async () => {
@@ -92,7 +91,8 @@ test('a request loop sends a frozen, cached prefix and an append-only transcript
 
   const first = client.calls[0]!.body;
   assert.equal(first.model, 'model-agent');
-  assert.equal(first.max_tokens, 16000);
+  // No output cap of the app's own: the model's whole output, as the Models API reports it.
+  assert.equal(first.max_tokens, 64000);
   assert.deepEqual(first.tool_choice, { type: 'auto' });
   assert.deepEqual(first.output_config, { effort: 'medium' });
   assert.deepEqual(first.cache_control, { type: 'ephemeral' });
@@ -142,7 +142,7 @@ test('a request loop sends a frozen, cached prefix and an append-only transcript
   assert.equal(run.promptHash.length, 64);
 });
 
-test('a project plan uses the planner model, its own tools and a larger output allowance', async () => {
+test("a project plan uses the planner model, its own tools and that model's whole output", async () => {
   const h = harness();
   const client = scriptedClient(['No plan was needed.']);
   const run = await createRuntime(h.deps(client)).start({
@@ -153,7 +153,7 @@ test('a project plan uses the planner model, its own tools and a larger output a
   }).done;
   const body = client.calls[0]!.body;
   assert.equal(run.model, 'model-planner');
-  assert.equal(body.max_tokens, 32000);
+  assert.equal(body.max_tokens, 128000);
   assert.deepEqual(body.output_config, { effort: 'high' });
   assert.deepEqual(
     (body.tools as { name: string }[]).map((tool) => tool.name),
@@ -162,12 +162,12 @@ test('a project plan uses the planner model, its own tools and a larger output a
   assert.match(String(messagesOf(client.calls[0]!)[0]!.content), /<context>[\s\S]*"previous_facts"/);
   assert.match(String(messagesOf(client.calls[0]!)[0]!.content), /kind: project_plan/);
 
-  // A model whose capabilities are unknown gets no effort setting and the default ceiling.
+  // A model whose capabilities are unknown gets no effort setting and a streamed 64,000 ceiling.
   const plain = harness({ model: 'model-plain' });
   const plainClient = scriptedClient(['ok']);
   await createRuntime(plain.deps(plainClient)).start(request('CEC 2022 695.3')).done;
   assert.ok(!('output_config' in plainClient.calls[0]!.body));
-  assert.equal(plainClient.calls[0]!.body.max_tokens, 16000);
+  assert.equal(plainClient.calls[0]!.body.max_tokens, 64000);
   // The explicit model on a spec wins over the settings.
   const chosen = scriptedClient(['ok']);
   const explicit = await createRuntime(plain.deps(chosen)).start(request('x', { model: 'model-agent' }))
@@ -183,7 +183,6 @@ test('a run that cannot start fails at once without calling Claude', async () =>
     RegExp,
   ][] = [
     [{}, { apiKey: async () => undefined }, 'CEC 695.3', /Add your Anthropic API key/],
-    [{ acceptedTerms: false }, {}, 'CEC 695.3', /data-use notice/],
     [{ model: '' }, {}, 'CEC 695.3', /select an available Claude model/],
     [{ model: 'model-retired' }, {}, 'CEC 695.3', /select an available Claude model/],
     [{}, {}, '   ', /Enter a request/],
@@ -383,7 +382,7 @@ test('a run that reaches a limit asks before spending more', async () => {
   assert.equal(held.status, 'awaiting_user');
   assert.equal(client.calls.length, 2);
   assert.deepEqual(held.question, {
-    text: 'This run reached its limit of 2 tool rounds. Continue with another allowance of the same size?',
+    text: 'This run reached its limit of 2 steps. Continue with another allowance of the same size?',
     options: ['Continue', 'Stop'],
     allowFreeText: false,
     kind: 'budget',
@@ -410,23 +409,20 @@ test('a run that reaches a limit asks before spending more', async () => {
   assert.equal(completed.summary, 'All done.');
   assert.equal(completed.usage.iterations, 3);
 
-  // Token and time limits stop a run the same way.
-  const tokens = harness({ budgets: { requestInputTokens: 20_000 } as never });
+  // Tokens never stop a run: a heavy turn goes on to the next one.
+  const tokens = harness();
   const heavy = scriptedClient([
-    { calls: [lookup('a')], usage: { input_tokens: 9_000, cache_read_input_tokens: 12_000 } },
-    'unreachable',
+    {
+      calls: [lookup('a')],
+      usage: { input_tokens: 900_000, cache_read_input_tokens: 1_200_000, output_tokens: 250_000 },
+    },
+    'Done after a heavy turn.',
   ]);
-  const overTokens = await createRuntime(tokens.deps(heavy)).start(request('x 1.1')).done;
-  assert.match(overTokens.question?.text ?? '', /limit of 20,000 input tokens/);
-  assert.equal(heavy.calls.length, 1);
+  const heavyRun = await createRuntime(tokens.deps(heavy)).start(request('x 1.1')).done;
+  assert.equal(heavyRun.status, 'complete');
+  assert.equal(heavy.calls.length, 2);
 
-  const output = harness({ budgets: { requestOutputTokens: 2_000 } as never });
-  const wordy = scriptedClient([
-    { calls: [lookup('a')], usage: { output_tokens: 2_500 } },
-    'unreachable',
-  ]);
-  const overOutput = await createRuntime(output.deps(wordy)).start(request('x 1.1')).done;
-  assert.match(overOutput.question?.text ?? '', /limit of 2,000 output tokens/);
+  // Time stops a run the way steps do.
 
   const slow = harness();
   const dawdle = scriptedClient([
@@ -835,7 +831,7 @@ test('unattended runs navigate or triage within their own tools and cannot stop 
     assert.deepEqual(offered, [...allowedTools(kind)]);
     assert.ok(!offered.includes('ask_user') && !offered.includes('plan_pulls'));
     assert.match(String(messagesOf(client.calls[0]!)[0]!.content), new RegExp('kind: ' + kind));
-    assert.equal(client.calls[0]!.body.max_tokens, 16000);
+    assert.equal(client.calls[0]!.body.max_tokens, 64000);
     assert.deepEqual(h.services.calls, []);
   }
 });
