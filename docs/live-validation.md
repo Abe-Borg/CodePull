@@ -204,6 +204,19 @@ If you ever see the site ask for human verification or tell you to slow down, th
 have stopped that account and paused the site. If it did not, choose **Pause all** and export
 diagnostics.
 
+## 16. Check for updates
+
+This needs no UpCodes account. The update check was tested against a recorded GitHub, not the real
+one, so run it once on the network you work from.
+
+| Check | Expected |
+|---|---|
+| Before you choose the button | **Settings → About** says CodePull checks only when you ask |
+| **Check for updates** on the newest release | "You have the latest version" with your version number and the time |
+| The same on your office network or VPN | The same answer. "Could not reach GitHub" means a firewall or proxy blocks `api.github.com`; ask for it to be allowed, or look at the releases page by hand |
+| On an older release, once a newer one is out | The panel names the newer version, its date and its installer; **What is new** shows its notes as plain text |
+| **Open download page** | Your browser opens that version's release page on GitHub, and the installer named in the panel is on it |
+
 ## When something is wrong
 
 **Settings → Advanced → Export diagnostics** saves a zip with the app's version, settings, queue

@@ -142,6 +142,41 @@ function recordedClaude() {
   };
   return { state, factory };
 }
+/**
+ * A recorded GitHub for Check for updates. Each check takes the next answer; the page the app would
+ * open in the browser is kept instead of opened.
+ */
+function recordedReleases() {
+  const state = { answers: [], requests: [], opened: [] };
+  const fetch = async (url, init) => {
+    state.requests.push({ url, headers: init.headers, credentials: init.credentials });
+    const answer = state.answers.shift();
+    if (!answer) throw new Error('The recording has no answer.');
+    if (answer instanceof Error) throw answer;
+    return {
+      ok: answer.status >= 200 && answer.status < 300,
+      status: answer.status,
+      headers: { get: () => null },
+      json: async () => answer.body,
+    };
+  };
+  return { state, fetch, open: async (url) => void state.opened.push(url) };
+}
+/** A release as GitHub describes it, with notes written the way the release workflow writes them. */
+const githubRelease = (version) => ({
+  tag_name: 'v' + version,
+  name: 'CodePull ' + version,
+  draft: false,
+  prerelease: false,
+  published_at: '2026-11-20T12:00:00Z',
+  html_url: 'https://elsewhere.example/not-the-release-page',
+  body:
+    'CodePull ' +
+    version +
+    ' keeps tables whole.\n\n- **Faster** queue with `pacing` kept.\n\n### Windows x64\n\n' +
+    '[User guide](https://github.com/Abe-Borg/CodePull/blob/main/docs/user-guide.md)\n',
+  assets: [{ name: 'CodePull-Setup-' + version + '-x64.exe' }, { name: 'SHA256SUMS.txt' }],
+});
 const call = (name, input) => ({ name, input });
 const hang = Symbol('a turn that never answers');
 
@@ -303,6 +338,7 @@ async function exercise() {
   createOldWorkspace(path.join(workDir, 'app.db'), migrations, ['agent_runs']);
   const store = new Store(path.join(workDir, 'app.db'), migrations);
   const claude = recordedClaude();
+  const releases = recordedReleases();
   const win = new BrowserWindow({
     width: 1390,
     height: 920,
@@ -338,6 +374,7 @@ async function exercise() {
       assetsDir: path.join(project, 'assets'),
       clientFactory: claude.factory,
       passwordEncryption: async () => true,
+      releases,
     },
   );
   // The same channels, frame check and error wording as src/main/index.ts.
@@ -375,6 +412,8 @@ async function exercise() {
     'settings',
     'key',
     'search',
+    'checkForUpdates',
+    'openDownloadPage',
   ])
     ipcMain.handle('codepull:' + name, async (event, ...args) => {
       if (
@@ -1946,6 +1985,77 @@ async function exercise() {
       'drafting a whole code loads its contents and nothing else',
     );
 
+    // Check for updates. Nothing asked GitHub before the button was chosen. A check that cannot
+    // reach GitHub says so, the latest version says so, and a newer release names its installer and
+    // opens its own page, built by the main process rather than taken from GitHub's answer.
+    assert.deepEqual(releases.state.requests, [], 'nothing checked for updates by itself');
+    const { version } = await ws.state();
+    const newer = Number(version.split('.')[0]) + 1 + '.0.0';
+    releases.state.answers.push(
+      new TypeError('net::ERR_INTERNET_DISCONNECTED'),
+      { status: 200, body: githubRelease(version) },
+      { status: 200, body: githubRelease(newer) },
+    );
+    await ui(
+      async (version, newer) => {
+        const t = window.t;
+        await t.go('Settings');
+        const updates = () => t.find('[aria-label="Updates"]');
+        t.expect(['CodePull checks only when you ask.', 'Check for updates'], updates());
+        t.expect('One request to GitHub, only when you choose Check for updates');
+        await t.click('Check for updates');
+        await t.waitFor('the failed check', () =>
+          t.find('.notice-warn', (el) => t.text(el).includes('could not reach GitHub'), updates()),
+        );
+        t.expect('Could not check for updates.', updates());
+        await t.idle();
+        await t.click('Check for updates');
+        await t.waitFor('the current version', () =>
+          t.text(updates()).includes('You have the latest version, ' + version + '.'),
+        );
+        if (t.find('.notice-warn', () => true, updates()) || t.button('Open download page'))
+          throw Error('The up-to-date answer still shows the failure or a download.');
+        await t.idle();
+        await t.click('Check for updates');
+        await t.waitFor('the newer release', () => t.find('.update-card', () => true, updates()));
+        t.expect(
+          [
+            'CodePull ' + newer + ' is available. You have ' + version + '.',
+            'published',
+            'CodePull-Setup-' + newer + '-x64.exe',
+            'Quit CodePull, then run what you downloaded.',
+            'Your library, accounts, plans and settings stay where they are',
+          ],
+          updates(),
+        );
+        updates().querySelector('details.release-notes summary').click();
+        const notes = await t.waitFor('the release notes', () =>
+          t.find('.release-notes-text', () => true, updates()),
+        );
+        t.expect(['keeps tables whole.', '• Faster queue with pacing kept.', 'Windows x64'], notes);
+        if (/\*\*|`|\]\(|https?:/.test(notes.textContent))
+          throw Error('The release notes show markup or an address: ' + notes.textContent);
+        await t.idle();
+        await t.click('Open download page');
+        await t.idle();
+        updates().scrollIntoView();
+        t.plainCopy();
+      },
+      version,
+      newer,
+    );
+    await shot('13-updates.png');
+    assert.equal(releases.state.requests.length, 3);
+    for (const request of releases.state.requests) {
+      assert.equal(request.url, 'https://api.github.com/repos/Abe-Borg/CodePull/releases/latest');
+      assert.equal(request.credentials, 'omit');
+      assert.equal(request.headers['User-Agent'], 'CodePull/' + version);
+    }
+    assert.deepEqual(releases.state.opened, [
+      'https://github.com/Abe-Borg/CodePull/releases/tag/v' + newer,
+    ]);
+    assert.equal((await ws.state()).update.status, 'available');
+
     saveTo = path.join(exportsDir, 'diagnostics.zip');
     await ui(async () => {
       const t = window.t;
@@ -2085,7 +2195,7 @@ async function exercise() {
         'expired sign-in with Sign in and Retry, explicit re-assignment, the site-paused banner and Resume, Pause all, ' +
         'the pacing countdown, cancelling a running pull, capture by hand, library badges and clean-up, ' +
         'a limit question, stopping and restarting a request, a refused credential, the sample, a finished plan and ' +
-        'its bundle, the other account actions with a saved password, a whole code drafted with its estimate, diagnostics, the app without a key, ' +
+        'its bundle, the other account actions with a saved password, a whole code drafted with its estimate, checking for updates, diagnostics, the app without a key, ' +
         'the home lists folded and cleared, the brand and breadcrumb leading home, a workspace that began in ' +
         '0.1.3, and a screen that could not be drawn.',
     );

@@ -240,6 +240,20 @@ queue; it is not a fault and not a block on the account.
 Opening an account's window hands that account to the user. Whatever app code was doing with its page
 ends at once, and nothing else uses the page until they choose Done.
 
+## Checking for updates
+
+`Workspace.checkForUpdates` runs only when the user chooses **Check for updates** in Settings → About.
+Nothing checks at start-up or on a timer. It makes one request, with Electron's `net.fetch` and no
+cookies, to GitHub's latest-release endpoint for this repository (`src/main/updates.ts`), and compares
+the release's version number with the app's. The answer stays in memory for the session
+(`State.update`). Release notes are turned into plain text in the main process before the screens see
+them. Nothing is downloaded or installed.
+
+**Open download page** opens the release page in the default browser. The address is built from the
+version number alone (`releasePage`), never taken from GitHub's answer or from the screens. It is the
+app's only `shell.openExternal`, and `test/security.test.ts` keeps it that way. See
+[decision 9](adr/0009-update-check.md).
+
 ## Storage
 
 Everything is local, under the app's data folder (`%APPDATA%\CodePull` on Windows).
@@ -271,7 +285,7 @@ Each screen has its own, so the others keep working.
 
 | Folder | Responsibility |
 |---|---|
-| `src/main` | Start-up, IPC allowlist, the Workspace, library and bundles, saved site passwords, logging, request resolver |
+| `src/main` | Start-up, IPC allowlist, the Workspace, library and bundles, saved site passwords, logging, request resolver, the update check |
 | `src/ui` | Screens. No network access, no Node access |
 | `src/shared` | Types and validation shared by both sides, the whole-code helpers and estimate, and what Claude may cost in the queue |
 | `src/db` | SQLite store, migrations, cross-reference expansion |

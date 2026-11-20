@@ -1820,6 +1820,45 @@ progress::-webkit-progress-value {
 .about {
   grid-template-columns: repeat(2, minmax(0, 1fr));
 }
+.update-card {
+  display: grid;
+  gap: 10px;
+  padding: 12px 14px;
+  border: 1px solid #d4e1cc;
+  border-radius: 8px;
+  background: #f1f6ec;
+  font-size: 13px;
+}
+.update-card code {
+  font-family: 'Cascadia Mono', Consolas, monospace;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.update-steps {
+  margin: 6px 0 0;
+  padding-left: 20px;
+  font-size: 12px;
+  line-height: 1.55;
+  color: #38563d;
+}
+.release-notes summary {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--green);
+}
+.release-notes-text {
+  margin-top: 8px;
+  max-height: 260px;
+  overflow: auto;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface);
+  font-size: 12px;
+  line-height: 1.55;
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
 .section-number {
   white-space: nowrap;
 }

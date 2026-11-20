@@ -34,7 +34,7 @@ The left side has six screens.
 | **Pull queue** | Watch pulls run. Deal with the ones that stopped |
 | **Library** | Find, read, export and manage what you have pulled |
 | **Accounts** | Add your site accounts and sign in |
-| **Settings** | Claude, access to the site, pacing, the library, diagnostics |
+| **Settings** | Claude, access to the site, pacing, the library, diagnostics, updates |
 
 **New request** is the home screen. The CodePull name and icon at the top of the left side, and
 **Workspace** at the start of the path above each screen, both bring you back to it.
@@ -502,6 +502,32 @@ cost shows on the pull and in the queue's **Claude cost** panel.
   sign-in, then restarts the app. Type WIPE to confirm.
 
 Neither touches files you exported to other folders.
+
+## Updating CodePull
+
+Open **Settings → About** and choose **Check for updates**. CodePull asks GitHub for the latest
+release, once, and only when you choose the button. The answer appears under the button:
+
+| You see | What it means |
+|---|---|
+| **You have the latest version** | Nothing to do |
+| **CodePull x.y.z is available** | A newer version is out. The panel shows when it was published, the installer to download and, under **What is new**, its release notes |
+| **This copy is newer than the latest release** | You are running a build from source that is ahead of the last release |
+| **Could not check for updates** | The reason follows: no connection, a firewall or proxy that blocks `api.github.com`, or GitHub limiting checks from your network for a while (it says how long) |
+
+To update:
+
+1. Choose **Open download page**. The release's page on GitHub opens in your browser.
+2. Download the installer the panel names, `CodePull-Setup-<version>-x64.exe` on Windows.
+3. Quit CodePull, then run the installer. Windows SmartScreen warns because the installer is not
+   signed; choose **More info → Run anyway**.
+
+The new version installs over the old one. Your library, accounts, saved passwords, plans and
+settings stay in the same data folder, and the new version opens them. Pulls waiting in the queue
+are still waiting, each on its own account.
+
+CodePull never checks, downloads or installs an update by itself. The check sends GitHub this
+version's number and, like any web request, your network address. It sends nothing about your work.
 
 ## Good habits
 

@@ -84,13 +84,28 @@ test('the bridge exposes named operations only, each on the allowlist', () => {
   assert.match(main, /senderFrame|event\.sender/);
 });
 
-test('no code is built from strings, and nothing opens an external program', () => {
+test('no code is built from strings, and only the download button opens an external program', () => {
+  const opens: string[] = [];
   for (const file of sources('src')) {
     const text = read(file);
     assert.ok(!/\beval\(|new Function\(/.test(text), file);
-    assert.ok(!/shell\.openExternal\(/.test(text), file);
     assert.ok(!/child_process/.test(text), file);
+    for (const m of text.matchAll(/openExternal\b[^\n]*/g))
+      opens.push(file.split(path.sep).join('/') + ': ' + m[0]);
   }
+  // One call, in the main process, with an address the screens cannot choose: the release page of a
+  // version number checked by `releasePage` (test/updates.test.ts tries hostile values on it).
+  assert.deepEqual(opens, ['src/main/workspace.ts: openExternal(page);']);
+  const workspace = read('src/main/workspace.ts');
+  const method = workspace.slice(
+    workspace.indexOf('async openDownloadPage() {'),
+    workspace.indexOf('async zipBundle('),
+  );
+  assert.match(
+    method,
+    /^async openDownloadPage\(\) \{\n\s+const page = releasePage\(this\.updateCheck\?\.latest\?\.version\);\n/,
+  );
+  assert.match(method, /\n\s+await shell\.openExternal\(page\);\n/);
 });
 
 test('rule_R5: a saved site password is typed by the main process and kept nowhere else', () => {

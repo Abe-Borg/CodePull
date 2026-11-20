@@ -123,6 +123,8 @@ It runs on Windows, macOS and Linux. Windows is the main target.
 - Send section text or screenshots to Claude, unless you turn that on. See
   [What Claude sees](#what-claude-sees-and-what-it-costs).
 - Upload, share or sync your library. It is a folder on your computer.
+- Check for updates, download or install anything by itself. **Check for updates** asks GitHub only
+  when you choose it, and the new version is yours to download and run.
 
 ## Install and run
 
@@ -148,6 +150,36 @@ To get an installer instead of running from source, see
 
 Open **New request** and choose **Open sample pull**. It opens § 210.7 of a made-up *Field Recording
 Handbook*, so you can see a pull, its checks and its exports without touching any site.
+
+### Update to a new version
+
+Open **Settings → About** and choose **Check for updates**. CodePull asks GitHub for the latest
+release and says one of four things: you have the latest version, a newer one is available, your copy
+is newer than the latest release (a build from source), or why the check could not finish (no
+connection, a firewall or proxy that blocks `api.github.com`, or GitHub limiting checks from your
+network for a while). It checks only when you choose the button. Nothing is downloaded or installed
+by the app.
+
+When a newer version is available, the panel names it, the date it was published and the installer
+to download (`CodePull-Setup-<version>-x64.exe` on Windows), and **What is new** shows its release
+notes. **Open download page** opens that release's page on GitHub in your browser. Then:
+
+1. Download the installer from the release page.
+2. Quit CodePull.
+3. Run the installer. Windows SmartScreen warns because the installer is not signed; choose **More
+   info → Run anyway**.
+
+The new version installs over the old one and opens the same data folder, so your library, accounts,
+saved passwords, plans and settings carry over. When the new version changes the database, its first
+start copies `app.db` to `app.db.bak-<number>` beside it before changing anything.
+
+Running from source? Update the checkout instead:
+
+```bash
+git pull
+npm ci
+npm start
+```
 
 ## First run
 
@@ -582,6 +614,14 @@ limits.
 - **Wipe all data** deletes every pull, document and plan, the activity log, your saved API key, saved
   site passwords and the browser sessions of all accounts, then restarts. Files you exported elsewhere are not touched.
 
+### About
+
+- The CodePull version and the UpCodes reader version.
+- **Check for updates** asks GitHub for the latest release and says whether a newer one is out. When
+  one is, **Open download page** opens its release page in your browser. See
+  [Update to a new version](#update-to-a-new-version).
+- **What leaves this computer**: every kind of request the app makes, and when.
+
 ## Where your data is
 
 Everything is on your computer, in the app's data folder. On Windows that is `%APPDATA%\CodePull`.
@@ -599,8 +639,11 @@ Everything is on your computer, in the app's data folder. On Windows that is `%A
 The database and documents are ordinary files, protected by your Windows account and nothing more.
 They hold code text you are licensed to read. They hold no passwords.
 
-There is no telemetry, no crash reporting and no update check. The app talks to UpCodes, and to
-Anthropic when you use Claude. Nothing else.
+There is no telemetry and no crash reporting. The app talks to UpCodes, to Anthropic when you use
+Claude, and to GitHub when you choose **Check for updates**. Nothing else. The update check is one
+request for the latest CodePull release. It carries the app's version number and, like any web
+request, your network address, and nothing about your work. It goes out only when you choose the
+button.
 
 ### If you used an earlier version
 
@@ -661,7 +704,7 @@ with invented text, and against a recorded Claude.
 | `npm run test:batch` | Twenty sections on one account, paused and closed twice mid-run, and a combined PDF of all twenty |
 | `npm run test:visual` | The screenshot fallback with a recorded Claude: numbered marks, refused links, a linked chapter, a wrong start refused by the reader, the pull saved for review |
 | `npm run test:workflow` | The whole product with a recorded Claude: request, question, project plan, approval, cross-references, bundle and its combined PDF, a reissue pass that loads no page, and deleting all content while the key, settings, accounts and sign-ins stay |
-| `npm run test:review` | The screens, including saving and forgetting a password, the screenshot-fallback switch, a whole code drafted with its estimate, the home lists folded and cleared, and the brand and breadcrumb leading home |
+| `npm run test:review` | The screens, including saving and forgetting a password, the screenshot-fallback switch, a whole code drafted with its estimate, the home lists folded and cleared, the brand and breadcrumb leading home, and checking for updates against a recorded GitHub (a check that cannot connect, the latest version, a newer release and its download page) |
 | `npm run test:fidelity` | What the page prints is what the documents print: the formatting checklist, keep-with-next pagination, figures and equations as pictures, whole chapters and appendices, reproducible documents and a reissue pass, review pictures, site chrome inside a section, and wide, long and spanned tables. Each document is read back: the PDF with pdf.js (fonts, sizes, positions), the Word file as XML |
 
 Every rule in [What it never does](#what-it-never-does) has a test named for it. Search `test/` for
@@ -682,7 +725,7 @@ systems.
 
 | Folder | What is in it |
 |---|---|
-| `src/main` | Start-up, the operations the screens can call, the library and bundles, saved site passwords, logging |
+| `src/main` | Start-up, the operations the screens can call, the library and bundles, saved site passwords, logging, the update check |
 | `src/ui` | The screens. They have no network access and no file access |
 | `src/browser` | Account windows, navigation rules, pacing |
 | `src/sites` | The contract a code site must meet, and the UpCodes module |
@@ -714,7 +757,7 @@ Each of these is optional or later work in the plan this app was built from.
 |---|---|
 | A picture of the source beside every block of every pull | Pictures are kept only for blocks a check flags. For the rest, compare with the page yourself. The source address is one click away |
 | A figure taller or wider than the account window | It stays a gap. Capture by hand with the window enlarged, or compare with the page |
-| Automatic updates | Build or download a new version yourself. An update check would contact GitHub, which the app does not do today |
+| Automatic updates | **Settings → About → Check for updates** says when a newer version is out and opens its download page. Downloading and running the installer is yours to do: the installer is not signed, so the app does not install anything by itself, and it never checks unless you ask |
 | A signed installer | Windows SmartScreen warns the first time. Signing needs a code-signing certificate bought in your name or your company's |
 | Encryption of the library | Files are protected by your operating-system account |
 | A second code site | The contract is in place. See [Adding a code site](docs/adding-a-site.md) |

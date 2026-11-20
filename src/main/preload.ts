@@ -34,6 +34,8 @@ const bridge: Bridge = {
   wipeAll: (confirm) => invoke('wipeAll', confirm),
   clearContent: (confirm) => invoke('clearContent', confirm),
   dismiss: (list, id) => invoke('dismiss', list, id),
+  checkForUpdates: () => invoke('checkForUpdates'),
+  openDownloadPage: () => invoke('openDownloadPage'),
   subscribe: (listener) => {
     const handler = () => listener();
     ipcRenderer.on('codepull:changed', handler);

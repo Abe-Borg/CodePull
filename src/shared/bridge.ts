@@ -325,6 +325,28 @@ export interface AgentRun {
   /** Taken off the home screen's recent list by the user. Its plan, pulls and cost stay. */
   dismissed: boolean;
 }
+/** The answer to Check for updates. Kept in memory for the session; nothing checks by itself. */
+export interface UpdateCheck {
+  /**
+   * `available`: a newer release is out. `current`: this is the latest release. `ahead`: this copy
+   * is newer than the latest release (a build from source). `failed`: see `error`.
+   */
+  status: 'available' | 'current' | 'ahead' | 'failed';
+  checkedAt: string;
+  /** This copy's version. */
+  current: string;
+  latest?: {
+    version: string;
+    name: string;
+    publishedAt?: string;
+    /** The release notes as published, as plain text, shortened. */
+    notes: string;
+    /** The Windows installer's file name, when the release has one attached. */
+    installer?: string;
+  };
+  /** Why the check could not finish, in plain words. */
+  error?: string;
+}
 export interface State {
   accounts: Account[];
   plans: Plan[];
@@ -339,6 +361,8 @@ export interface State {
   /** What the queue's Claude calls may cost. */
   claude: ClaudeOutlook;
   version: string;
+  /** The last update check this session, if the user asked for one. */
+  update?: UpdateCheck;
   sampleAvailable: boolean;
   runs: AgentRun[];
   automation: {
@@ -485,6 +509,16 @@ export interface Bridge {
    * stays in the library, and a request keeps its plan, its pulls and its cost.
    */
   dismiss(list: 'requests' | 'pulls', id?: string): Promise<void>;
+  /**
+   * Ask GitHub for the latest release and compare it with this copy. Only on the user's request.
+   * Never rejects for a network problem: the answer says why the check could not finish.
+   */
+  checkForUpdates(): Promise<UpdateCheck>;
+  /**
+   * Open the release page of the version the last check found, or the latest release, in the
+   * default browser. The address is built by the main process; the screens cannot choose it.
+   */
+  openDownloadPage(): Promise<void>;
 }
 declare global {
   interface Window {

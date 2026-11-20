@@ -1,4 +1,4 @@
-import { app, dialog, Notification, safeStorage, session, shell } from 'electron';
+import { app, dialog, net, Notification, safeStorage, session, shell } from 'electron';
 import fs from 'node:fs/promises';
 import { existsSync, readFileSync, renameSync, writeFileSync, rmSync } from 'node:fs';
 import path from 'node:path';
@@ -40,6 +40,7 @@ import type {
   PlanItem,
   State,
   Target,
+  UpdateCheck,
 } from '../shared/bridge';
 import {
   draft as draftSchema,
@@ -80,6 +81,7 @@ import { chapterDesignation, reservedLabel } from '../shared/harvest';
 import { createLog, scrubText, type AppLog } from './log';
 import { parseExact } from './resolver';
 import { zipBundle, type BundleIndex } from './zip-bundle';
+import { checkLatestRelease, releasePage, type ReleaseFetch } from './updates';
 
 const SITE = 'upcodes';
 const requiredLabel = z.string().trim().min(1).max(100);
@@ -100,6 +102,11 @@ export interface WorkspaceOptions {
    * keyring say yes, so the feature can be exercised; the app asks the operating system.
    */
   passwordEncryption?: () => Promise<boolean>;
+  /**
+   * Tests answer the update check themselves and record the page that would open. The app asks
+   * GitHub with Electron's `net.fetch` and opens the page in the default browser.
+   */
+  releases?: { fetch: ReleaseFetch; open: (url: string) => Promise<void> };
 }
 
 export class Workspace implements Omit<Bridge, 'subscribe'> {
@@ -130,6 +137,9 @@ export class Workspace implements Omit<Bridge, 'subscribe'> {
   /** The queue's clock. Waits are shown against it, as the scheduler decides by it. */
   private clock: Clock;
   private lastHealthCheck = 0;
+  /** The last update check this session. Nothing checks until the user asks. */
+  private updateCheck?: UpdateCheck;
+  private updateChecking?: Promise<UpdateCheck>;
   constructor(
     readonly store: Store,
     private dataDir: string,
@@ -659,6 +669,7 @@ export class Workspace implements Omit<Bridge, 'subscribe'> {
         history: this.store.claudeHistory(),
       },
       version: app.getVersion(),
+      update: this.updateCheck,
       sampleAvailable: true,
       runs: (() => {
         const dismissed = this.store.dismissedRuns();
@@ -1562,6 +1573,33 @@ export class Workspace implements Omit<Bridge, 'subscribe'> {
     const p = this.store.plan(id.parse(planId));
     if (!p.bundlePath) throw Error('Export a bundle first.');
     shell.showItemInFolder(path.join(p.bundlePath, 'INDEX.md'));
+  }
+  /** Ask GitHub for the latest release. Two clicks while one check is out share its answer. */
+  async checkForUpdates(): Promise<UpdateCheck> {
+    this.updateChecking ??= checkLatestRelease(
+      app.getVersion(),
+      this.options.releases?.fetch ?? ((url, init) => net.fetch(url, init)),
+    )
+      .then((result) => {
+        this.updateCheck = result;
+        this.log('updates', 'checked', {
+          status: result.status,
+          current: result.current,
+          latest: result.latest?.version,
+        });
+        this.changed();
+        return result;
+      })
+      .finally(() => {
+        this.updateChecking = undefined;
+      });
+    return this.updateChecking;
+  }
+  /** Open the release page the last check found, built from its version number alone. */
+  async openDownloadPage() {
+    const page = releasePage(this.updateCheck?.latest?.version);
+    if (this.options.releases) return this.options.releases.open(page);
+    await shell.openExternal(page);
   }
   async zipBundle(planId: string) {
     const row = this.store.one(

@@ -94,6 +94,8 @@ function registerIpc() {
     'settings',
     'key',
     'search',
+    'checkForUpdates',
+    'openDownloadPage',
   ] as const;
   for (const name of actions)
     ipcMain.handle('codepull:' + name, async (event, ...args: unknown[]) => {
