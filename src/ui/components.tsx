@@ -77,7 +77,8 @@ export function Workspace({
   waiting: number;
   /** The default account, with a short remark when it cannot pull as it is. */
   account?: { label: string; ready: boolean; remark: string };
-  usage: { tokens: number; cost: number };
+  /** This month's Claude usage, and whether Claude is working now. */
+  usage: { tokens: number; cost: number; working: boolean };
 }) {
   const [mobileMenu, setMobileMenu] = useState(false);
   const nav = (name: Page) => {
@@ -97,12 +98,18 @@ export function Workspace({
         />
       )}
       <aside className={`sidebar ${mobileMenu ? 'sidebar-open' : ''}`}>
-        <div className="brand">
+        <button
+          type="button"
+          className="brand"
+          title="Home"
+          aria-label="CodePull home"
+          onClick={() => nav('New request')}
+        >
           <span className="brand-icon">
             <Layers3 size={23} strokeWidth={2.1} />
           </span>
           <strong>CodePull</strong>
-        </div>
+        </button>
         <nav aria-label="Main navigation">
           <div className="nav-group-label">Workspace</div>
           {tabs.map(([name, Icon], index) => (
@@ -143,16 +150,22 @@ export function Workspace({
             <Menu size={18} />
           </button>
           <div className="breadcrumb">
-            <span>Workspace</span>
+            <button type="button" className="crumb-link" title="Home" onClick={() => nav('New request')}>
+              Workspace
+            </button>
             <ChevronRight size={13} />
             <strong>{page}</strong>
           </div>
           <div className="topbar-end">
             <button
               className="chip token-meter"
-              title="Claude usage this month. The cost is an estimate. Open settings."
+              title={
+                (usage.working ? 'Claude is working now; the figures grow as it replies. ' : '') +
+                'Claude usage this month. The cost is an estimate. Open settings.'
+              }
               onClick={() => nav('Settings')}
             >
+              {usage.working && <LoaderCircle size={12} className="spin" aria-hidden="true" />}
               Claude · {compact(usage.tokens)} tokens · est. {money(usage.cost)} this month
             </button>
             <button

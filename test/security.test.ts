@@ -176,7 +176,7 @@ test('rule_R9: the screenshot fallback can only point, and app code checks every
   const look = ws.slice(ws.indexOf('private async lookAtPage('), ws.indexOf('private watchSignIn('));
   assert.ok(look.includes('if (!this.adapter.permittedAutomated(url)) return false;'));
   assert.ok(look.includes('ctx.driver.open(accountId, url'), 'a load bypasses the paced driver');
-  assert.ok(look.includes('if (!settings.visualFallback || !settings.acceptedTerms) return;'));
+  assert.ok(look.includes('if (!settings.visualFallback) return;'));
   // The section is read from the page by the same reader as a capture by hand, never from Claude.
   assert.ok(look.includes('this.adapter.captureSelection(ctx, t)'));
   assert.ok(look.includes("read.tree.meta.heuristicsUsed = ['visual_section_boundary']"));

@@ -92,6 +92,8 @@ export interface Plan {
   bundlePath?: string;
   /** Set for a whole-code plan: every chapter the contents list, in order. */
   harvest?: Harvest;
+  /** What Claude cost to draft this plan. Its pulls carry their own (`Job.claude`). */
+  claude?: ClaudeSpend;
 }
 export interface AccountPace {
   /** ISO time of the next permitted page load, when one is being waited for. */
@@ -141,6 +143,19 @@ export interface Job {
   /** ISO time before which the scheduler will not start this job (pacing or network backoff). */
   notBefore?: string;
   updatedAt: string;
+  /** What Claude cost on this job: a search for its page, a look at the page. Absent when Claude was not asked. */
+  claude?: ClaudeSpend;
+}
+/** Claude calls made for one piece of work, as recorded so far. An estimate from the price list. */
+export interface ClaudeSpend {
+  /** What the priced runs cost. Runs on a model with no listed price add nothing here. */
+  estCostUsd: number;
+  /** Input (cached or not) and output tokens. */
+  tokens: number;
+  /** Tokens of runs whose model had no listed price: their cost is unknown, not nothing. */
+  unpricedTokens: number;
+  /** One of the runs is still working. */
+  running: boolean;
 }
 export interface PullReview {
   id: string;
@@ -159,6 +174,8 @@ export interface Pull extends PullReview {
   isModelText: boolean;
   status: string;
   changed: boolean;
+  /** Taken off the home screen's recent list by the user. It stays in the library. */
+  dismissed: boolean;
 }
 export interface Check {
   id: string;
@@ -197,13 +214,12 @@ export interface Pacing {
   /** Accounts that may pull at the same time (hard maximum 4). */
   activeWorkers: number;
 }
+/** Claude's working limits. Tokens are not capped: a run is bounded by its steps and its time. */
 export interface Budgets {
+  /** Model calls one plain-language request may make before it stops and asks to continue. */
   requestIterations: number;
-  requestInputTokens: number;
-  requestOutputTokens: number;
+  /** Model calls one project plan may make before it stops and asks to continue. */
   planIterations: number;
-  planInputTokens: number;
-  planOutputTokens: number;
   /** Largest plan Claude may draft (hard maximum 60). */
   maxPlanItems: number;
 }
@@ -216,11 +232,6 @@ export interface Settings {
   autoRefreshStale: boolean;
   /** Superseded revisions kept per exact key. */
   keepVersions: number;
-  /**
-   * The user accepted the source-access notice, which also states the site's own position on
-   * automated access. Nothing touches the site before this.
-   */
-  acceptedTerms: boolean;
   textSharing: TextSharing;
   /**
    * Let Claude look at screenshots of a page when the reader cannot find a section or its chapter.
@@ -241,6 +252,8 @@ export interface Model {
   maxOutputTokens?: number;
   /** Whether the Models API reports support for the effort control. */
   effort?: boolean;
+  /** Whether the Models API reports support for strict tool schemas. Absent when not reported. */
+  structuredOutputs?: boolean;
 }
 export interface RunQuestion {
   text: string;
@@ -256,6 +269,41 @@ export interface RunUsage {
   cacheRead: number;
   cacheWrite: number;
   estCostUsd: number;
+}
+/** US dollars per million tokens for one model. An editable estimate, never a bill. */
+export interface ModelPrice {
+  input: number;
+  output: number;
+  cacheRead: number;
+  cacheWrite: number;
+}
+/**
+ * What the queue may still spend on Claude, and what it has spent on pulls before. Most pulls never
+ * call Claude; it is asked only when CodePull cannot find a page by itself. The screens work out
+ * the figures with `src/shared/claude-cost.ts`.
+ */
+export interface ClaudeOutlook {
+  /** The model the queue's Claude runs use (`Settings.model`). */
+  model: string;
+  /**
+   * Prices from the price list in the app for the models the key offers, keyed by model ID. A model
+   * the list has no price for is missing: its cost is unknown, not nothing.
+   */
+  prices: Record<string, ModelPrice>;
+  /** The queue can call Claude: a key and a model the key offers. */
+  available: boolean;
+  /**
+   * The fixed token budgets of the queue's search for a page (`QUEUE_SEARCH_TOKENS`), and what one of
+   * its requests may ask for: the model's whole output. No setting changes them.
+   */
+  search: { inputTokens: number; outputTokens: number; perCall: number };
+  /** Hard limits of one look at the page (`VISUAL_LIMITS`), with its output for every step. */
+  look: { inputTokens: number; outputTokens: number };
+  /**
+   * The last finished pulls (at most `HISTORY_PULLS`), how many Claude helped with, and its cost.
+   * A pull Claude worked on with a model that had no listed price is left out: its cost is unknown.
+   */
+  history: { pulls: number; helped: number; estCostUsd: number };
 }
 export interface AgentRun {
   id: string;
@@ -274,6 +322,8 @@ export interface AgentRun {
   model: string;
   createdAt: string;
   updatedAt: string;
+  /** Taken off the home screen's recent list by the user. Its plan, pulls and cost stay. */
+  dismissed: boolean;
 }
 /** The answer to Check for updates. Kept in memory for the session; nothing checks by itself. */
 export interface UpdateCheck {
@@ -308,6 +358,8 @@ export interface State {
   keyStorage: string;
   models: Model[];
   usage: { input: number; output: number; estCostUsd: number };
+  /** What the queue's Claude calls may cost. */
+  claude: ClaudeOutlook;
   version: string;
   /** The last update check this session, if the user asked for one. */
   update?: UpdateCheck;
@@ -447,6 +499,16 @@ export interface Bridge {
   diagnostics(action: 'export' | 'outline', accountId?: string): Promise<boolean>;
   /** Remove the database rows, documents, browser profiles and saved key, then quit. */
   wipeAll(confirm: 'WIPE'): Promise<void>;
+  /**
+   * Delete every pull, document, plan, queued job, request, bundle, catalog entry and log line.
+   * Settings, the API key, accounts, their saved passwords and their sign-in sessions stay.
+   */
+  clearContent(confirm: 'DELETE'): Promise<void>;
+  /**
+   * Take one entry, or every entry, off the home screen's recent list. Nothing is deleted: a pull
+   * stays in the library, and a request keeps its plan, its pulls and its cost.
+   */
+  dismiss(list: 'requests' | 'pulls', id?: string): Promise<void>;
   /**
    * Ask GitHub for the latest release and compare it with this copy. Only on the user's request.
    * Never rejects for a network problem: the answer says why the check could not finish.

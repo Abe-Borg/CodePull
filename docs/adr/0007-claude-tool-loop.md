@@ -21,8 +21,20 @@ refs. It never receives an address, a cookie or, by default, a line of code text
   too. `excerpts`: `read_excerpt` may return a bounded passage from a pull already in the library.
 - **A plan is a draft.** `plan_pulls` validates every item against the catalog and returns the ones it
   rejects. `enqueue` refuses a plan the user has not approved.
-- **Budgets.** Turns, input tokens, output tokens and working time are capped per run. At a cap the run
-  pauses and asks. A run nobody is watching is stopped instead.
+- **Budgets.** Steps (model calls) and working time are capped per run. At a cap the run pauses and
+  asks. A run nobody is watching is stopped instead. Tokens are not capped: the owner removed the
+  input and output token limits on 19 November 2026. Each call's `max_tokens` is the model's own
+  output maximum as the Models API reports it (64,000 when it reports none; calls are streamed). The
+  step limit is what bounds a run's size and cost, together with the byte cap on every tool result
+  (`maxResultBytes`) and the 4 KB cap on site notes. A call that still reaches the model's output or
+  context limit ends the run with a message to split the request. Stored settings from earlier
+  versions are read without the token keys, and migration 0008 removes them.
+- **One exception: the queue's own search for a page.** On 20 November 2026 the owner chose fixed
+  token budgets for the `fallback_nav` run the queue starts, and only for it (`QUEUE_SEARCH_TOKENS`:
+  150,000 input and 24,000 output tokens, not a setting). Its input budget is checked against each
+  request before it is sent. Nobody watches that run, and with the budgets what one queued pull can
+  cost has a ceiling the queue shows ([decision 9](0009-claude-cost-in-the-queue.md)). Requests and
+  plans keep no token limit.
 - **Transcripts are append-only.** Reasoning blocks are sent back unchanged, as the API requires. When
   the prompt or tools change under a stored run, its earlier reasoning is dropped once.
 - **Refusals.** For model families that support it, the request opts into Anthropic's server-side

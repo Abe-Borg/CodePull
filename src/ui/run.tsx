@@ -6,6 +6,7 @@ import {
   MessageCircleQuestion,
   RotateCcw,
   Send,
+  X,
 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import type { AgentRun, Job } from '../shared/bridge';
@@ -30,12 +31,15 @@ export function RunPanel({
   run,
   reuse,
   planLink = true,
+  close,
 }: {
   run: AgentRun;
   /** Put a stopped or refused request back in the form. */
   reuse?: (run: AgentRun) => void;
   /** False where the panel already sits on the plan it produced. */
   planLink?: boolean;
+  /** Put a finished request's panel away. A request still working stays in view. */
+  close?: () => void;
 }) {
   const { state, openPull, openPlan, navigate } = useWorkspace();
   const [answer, setAnswer] = useState('');
@@ -94,6 +98,11 @@ export function RunPanel({
           >
             <CircleStop size={14} />
             Stop
+          </button>
+        )}
+        {!live && close && (
+          <button className="icon-button" aria-label="Close this request" title="Close" onClick={close}>
+            <X size={16} />
           </button>
         )}
       </div>

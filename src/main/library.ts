@@ -267,6 +267,17 @@ export class Library {
     }
   }
   /** Remove document folders that no library row refers to, left by an interrupted capture. */
+  /** Remove every file the library holds, once no row refers to them. Never a folder being written. */
+  async clearFiles() {
+    for (const name of await fs.readdir(this.root).catch(() => [] as string[])) {
+      if (this.staging.has(name)) continue;
+      if (/^\d{4}$/.test(name)) {
+        for (const pull of await fs.readdir(path.join(this.root, name)).catch(() => [] as string[]))
+          if (!this.staging.has(pull))
+            await fs.rm(path.join(this.root, name, pull), { recursive: true, force: true });
+      } else await fs.rm(path.join(this.root, name), { recursive: true, force: true });
+    }
+  }
   async sweepOrphans() {
     // Earlier versions kept by a reissue are known too.
     const known = new Set(

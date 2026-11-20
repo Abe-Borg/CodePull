@@ -3,6 +3,7 @@ import { ArrowRight, LogIn, Play, RefreshCw, X } from 'lucide-react';
 import type { Plan, PullDetail, RunRequest, State } from '../shared/bridge';
 import { Busy, Notice, ScreenGuard, Toast, Workspace, type Page } from './components';
 import { AppContext } from './context';
+import { claudeWorking } from '../shared/claude-cost';
 import { accountStatus, isOpen, plural, readable } from './format';
 import { RequestPage } from './request';
 import { PlanReview, PlansPage } from './plans';
@@ -185,7 +186,11 @@ export function App() {
               mainAccount.status === 'ok' ? '' : accountStatus(mainAccount.status).label.toLowerCase(),
           }
         }
-        usage={{ tokens: state.usage.input + state.usage.output, cost: state.usage.estCostUsd }}
+        usage={{
+          tokens: state.usage.input + state.usage.output,
+          cost: state.usage.estCostUsd,
+          working: state.runs.some((r) => r.status === 'running') || state.jobs.some(claudeWorking),
+        }}
       >
         {error && (
           <div className="global-message">

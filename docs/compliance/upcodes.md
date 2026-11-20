@@ -8,7 +8,7 @@
 |---|---|
 | What does the site say about automated access? | **It asks automated tools to stay away.** Its robots.txt turns away every automated agent except a few named search and SEO crawlers, and lists AI agents by name. Details below. |
 | Have the site's terms of service been reviewed for your use? | **No.** That review is the owner's, or their counsel's. Nothing in this repository answers it. |
-| What does the app do? | **It opens the pages itself**, in your own signed-in session, at the pace of a person. The owner decided on 19 November 2026 that this is the only way it works. The source-access notice states the site's position before the first page load. |
+| What does the app do? | **It opens the pages itself**, in your own signed-in session, at the pace of a person. The owner decided on 19 November 2026 that this is the only way it works, and, the same day, to remove the in-app source-access notice. The site's position is recorded here and in the README. |
 | Has the software been run against the live site? | **No.** The reader and the queue are proven against a synthetic site in real Chromium. See [live validation](../live-validation.md). |
 | Who may use the app meanwhile? | The owner, on their own subscription, at their own judgment. Do not distribute it until the rows above are settled. |
 
@@ -33,9 +33,10 @@ site wants to be treated by software that opens its pages without a person drivi
 
 What follows from it:
 
-1. **You are told before the first page load.** The source-access notice, which must be accepted
-   before the app touches the site, says that UpCodes' robots.txt asks automated tools not to access
-   it, and that the risk to your account is yours. The honest reasons to go ahead are that UpCodes
+1. **The site's position is written down here and in the README**, not in a notice inside the app.
+   An earlier version asked the user to accept a source-access notice before the first page load;
+   the owner removed it on 19 November 2026. UpCodes' robots.txt asks automated tools not to access
+   the site, and the risk to your account is yours. The honest reasons to go ahead are that UpCodes
    has agreed to it for your account, or that you have decided to accept that risk. The note at the
    end of this page asks them.
 2. **An earlier version started in a manual "assisted" mode.** The owner decided against keeping it:
@@ -94,8 +95,6 @@ What follows from it:
 
 - **Pause all** on the queue stops all automatic navigation at once. The pull in flight returns to
   the queue.
-- Unticking the source-access notice in **Settings → Source access** does the same, until you accept
-  it again.
 - For a build that must not drive the site at all, set `enabled: false` in
   `src/sites/upcodes/adapter.ts`. A disabled adapter is never offered or driven.
 

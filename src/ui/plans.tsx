@@ -37,6 +37,7 @@ import {
 } from './format';
 import { referenceCaps } from './limits';
 import { PullReviewDetails } from './pull-review';
+import { PlanClaude } from './claude-cost';
 import { AccountSelect, blankTarget, SourceUrlField, TargetFields } from './request';
 import { RunPanel } from './run';
 
@@ -879,11 +880,21 @@ export function PlanReview({ initial, back }: { initial: Plan; back: () => void 
                         : 'Only the selected sections are pulled.'}
                     </>
                   )}
+                  <br />
+                  <PlanClaude
+                    plan={plan}
+                    jobs={jobs}
+                    pulls={toBrowse}
+                    more={follows ? total : 0}
+                    unit={unit}
+                  />
                 </>
               ) : (
                 <>
                   {plural(included.length, 'section')} ·{' '}
                   {jobs.filter((j) => j.fromCache && j.pull).length} served from your library
+                  <br />
+                  <PlanClaude plan={plan} jobs={jobs} pulls={0} more={0} unit={unit} />
                 </>
               )}
             </div>

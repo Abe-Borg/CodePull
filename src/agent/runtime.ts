@@ -46,6 +46,8 @@ export interface RunSpec {
   options: RunRecord['options'];
   /** Default: `settings().model`, or `settings().plannerModel` for a project plan. */
   model?: string;
+  /** The queue job the run works for, so what it costs shows on that job. */
+  jobId?: string;
 }
 export interface AgentRuntime {
   start(spec: RunSpec): { runId: string; done: Promise<RunRecord> };
@@ -97,6 +99,12 @@ interface Live {
   controller: AbortController;
   /** When the current stretch of work began, for the wall-clock limit. */
   since: number;
+  /**
+   * An upper bound on the input tokens of the next request: the last request's input, its reply,
+   * and the bytes of what was added after it (a token is never shorter than a byte). Unknown, and
+   * 0, before the first reply of this stretch of work.
+   */
+  nextInput?: number;
 }
 
 const fallbackBeta = 'server-side-fallback-2026-07-01';
@@ -440,10 +448,8 @@ export function createRuntime(deps: RuntimeDeps): AgentRuntime {
     const effort = model?.effort
       ? defaults.roles[run.kind === 'project_plan' ? 'planner' : 'agent'].effort
       : undefined;
-    const maxTokens = Math.min(
-      model?.maxOutputTokens ?? limits.maxTokensPerCall,
-      limits.maxTokensPerCall,
-    );
+    // No output cap of the app's own: each call may use the model's whole output.
+    const maxTokens = model?.maxOutputTokens ?? limits.fallbackTokensPerCall;
     const fallbacks = defaults.models[run.model]?.fallbacks === true;
     const secrets = [key, ...deps.secrets()];
     const pricing = deps.pricing();
@@ -467,6 +473,7 @@ export function createRuntime(deps: RuntimeDeps): AgentRuntime {
         limits,
         header.allowances,
         activeMs(state),
+        state.nextInput,
       );
       if (stop)
         return suspend(
@@ -496,6 +503,12 @@ export function createRuntime(deps: RuntimeDeps): AgentRuntime {
       const message = await request(state, client, body, pricing);
       run.usage = addUsage(run.usage, message.usage, run.model, pricing);
       run.usage.iterations += 1;
+      // The next request carries all of this one and its reply, then whatever is added below.
+      state.nextInput =
+        (message.usage.input_tokens ?? 0) +
+        (message.usage.cache_read_input_tokens ?? 0) +
+        (message.usage.cache_creation_input_tokens ?? 0) +
+        (message.usage.output_tokens ?? 0);
       if (message.stop_reason === 'refusal') return finish(state, 'failed', refusalMessage);
       if (
         message.stop_reason === 'max_tokens' ||
@@ -519,6 +532,7 @@ export function createRuntime(deps: RuntimeDeps): AgentRuntime {
       const results = await runTurn(state, turn.calls, settings);
       if (!results) return;
       state.api.push({ role: 'user', content: results });
+      state.nextInput += Buffer.byteLength(JSON.stringify(results));
       persist(state);
       if (header.errorStreak >= limits.maxToolErrorsInARow)
         return finish(
@@ -575,6 +589,7 @@ export function createRuntime(deps: RuntimeDeps): AgentRuntime {
       result: { pullIds: [], jobIds: [] },
       options: { ...spec.options },
       usage: emptyUsage(),
+      ...(spec.jobId ? { jobId: spec.jobId } : {}),
       promptHash: promptHash(system, toolDefinitions, notes),
       createdAt: at,
       updatedAt: at,
@@ -592,11 +607,9 @@ export function createRuntime(deps: RuntimeDeps): AgentRuntime {
     const known = deps.models?.();
     const refusal = !spec.userText.trim()
       ? 'Enter a request or project description.'
-      : !settings.acceptedTerms
-        ? 'Review and accept the data-use notice in Settings to use Claude.'
-        : !model || (known && !known.some((entry) => entry.id === model))
-          ? 'Refresh models in Settings and select an available Claude model.'
-          : undefined;
+      : !model || (known && !known.some((entry) => entry.id === model))
+        ? 'Refresh models in Settings and select an available Claude model.'
+        : undefined;
     if (refusal) {
       finish(state, 'failed', refusal);
       return { runId: run.id, done: Promise.resolve(run) };

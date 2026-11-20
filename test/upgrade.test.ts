@@ -72,8 +72,12 @@ test('a workspace made by 0.1.3 opens with its accounts, plans, queue, library a
 
   // What the old version stored is kept. What it did not have starts at this version's defaults.
   const settings = db.settings();
-  // The notice now says the app opens pages by itself. It is asked for again before any page loads.
-  assert.equal(settings.acceptedTerms, false);
+  // There is no source-access notice and no token limit any more: the stored keys are removed.
+  assert.ok(!('acceptedTerms' in settings));
+  const stored = JSON.parse(
+    String(db.one("SELECT value_json FROM settings WHERE key='preferences'")?.value_json),
+  ) as Record<string, unknown>;
+  assert.ok(!('acceptedTerms' in stored), 'the old notice key is gone from what is stored');
   assert.equal(settings.stalenessDays, 90);
   assert.equal(settings.autoRefreshStale, true);
   assert.equal(settings.visualFallback, false);

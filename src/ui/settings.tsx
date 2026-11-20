@@ -15,6 +15,7 @@ import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } fr
 import type { Budgets, Pacing, Settings, TextSharing, UpdateCheck } from '../shared/bridge';
 import { Badge, Busy, Confirm, Modal, Notice, PageTitle } from './components';
 import { useWorkspace } from './context';
+import { pullCeiling } from '../shared/claude-cost';
 import { calendarDate, dateTime, money } from './format';
 import { budgetLimits, fasterThanDefault, libraryLimits, pacingLimits, type Limit } from './limits';
 
@@ -24,7 +25,6 @@ interface Form {
   plannerModel: string;
   textSharing: TextSharing;
   visualFallback: boolean;
-  acceptedTerms: boolean;
   showBrowser: boolean;
   includeAdoptionTable: boolean;
   autoRefreshStale: boolean;
@@ -43,7 +43,6 @@ const toForm = (s: Settings): Form => ({
   plannerModel: s.plannerModel,
   textSharing: s.textSharing,
   visualFallback: s.visualFallback,
-  acceptedTerms: s.acceptedTerms,
   showBrowser: s.showBrowser,
   includeAdoptionTable: s.includeAdoptionTable,
   autoRefreshStale: s.autoRefreshStale,
@@ -103,15 +102,52 @@ const pacingFields: { key: keyof Pacing; label: string; unit: string; hard: stri
     help: 'Each account still keeps its own pace.',
   },
 ];
-const budgetFields: { key: keyof Budgets; label: string; unit: string }[] = [
-  { key: 'requestIterations', label: 'Steps for one request', unit: 'steps' },
-  { key: 'requestInputTokens', label: 'Input tokens for one request', unit: 'tokens' },
-  { key: 'requestOutputTokens', label: 'Output tokens for one request', unit: 'tokens' },
-  { key: 'planIterations', label: 'Steps for one project plan', unit: 'steps' },
-  { key: 'planInputTokens', label: 'Input tokens for one project plan', unit: 'tokens' },
-  { key: 'planOutputTokens', label: 'Output tokens for one project plan', unit: 'tokens' },
-  { key: 'maxPlanItems', label: 'Largest plan Claude may draft', unit: 'sections' },
+const budgetFields: { key: keyof Budgets; label: string; unit: string; help: string }[] = [
+  {
+    key: 'requestIterations',
+    label: 'Steps for one request',
+    unit: 'steps',
+    help: 'A step is one call to Claude: it reads what the tools found and decides what to do next. A quick pull usually takes 3 to 6.',
+  },
+  {
+    key: 'planIterations',
+    label: 'Steps for one project plan',
+    unit: 'steps',
+    help: 'A plan takes more: reading your notes, recording the facts, checking each code, then drafting.',
+  },
+  {
+    key: 'maxPlanItems',
+    label: 'Largest plan Claude may draft',
+    unit: 'sections',
+    help: 'The most sections Claude may put in one plan. Sections past it are left out of the draft, and Claude is told which. You still review every item, and each one can cost page loads.',
+  },
 ];
+/**
+ * What Claude can cost on one queued pull with the model and the look-at-the-page switch as chosen.
+ * The queue's search for a page and the look have fixed token budgets; requests and plans have none.
+ */
+function QueueCeiling({ model, lookOn }: { model: string; lookOn: boolean }) {
+  const { state } = useWorkspace();
+  if (!model) return null;
+  const ceiling = pullCeiling(state.claude, lookOn, model);
+  return (
+    <p className="hint" data-ceiling>
+      {ceiling ? (
+        <>
+          In the pull queue, Claude&rsquo;s search for a page CodePull cannot find by itself has a fixed
+          token budget: at most {money(ceiling.search)} a pull with {model}
+          {lookOn && <>, and a look at the page adds at most {money(ceiling.look)}</>}. Most pulls do not
+          need Claude at all.
+        </>
+      ) : (
+        <>
+          The price list in the app has no price for {model}, so what Claude can cost on a pull cannot be
+          estimated.
+        </>
+      )}
+    </p>
+  );
+}
 const sharing: { value: TextSharing; title: string; sent: string }[] = [
   {
     value: 'none',
@@ -313,6 +349,8 @@ export function SettingsPage() {
   const [removeKey, setRemoveKey] = useState(false);
   const [wipe, setWipe] = useState(false);
   const [wipeWord, setWipeWord] = useState('');
+  const [clear, setClear] = useState(false);
+  const [clearWord, setClearWord] = useState('');
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [form, setForm] = useState<Form>(() => toForm(state.settings));
   const saved = toForm(state.settings);
@@ -385,7 +423,6 @@ export function SettingsPage() {
         plannerModel: form.plannerModel,
         textSharing: form.textSharing,
         visualFallback: form.visualFallback,
-        acceptedTerms: form.acceptedTerms,
         showBrowser: form.showBrowser,
         includeAdoptionTable: form.includeAdoptionTable,
         autoRefreshStale: form.autoRefreshStale,
@@ -543,7 +580,9 @@ export function SettingsPage() {
             </fieldset>
             <p className="hint">
               Your request and your project notes are always sent when you use Claude. Whole sections are
-              never sent at any setting.
+              never sent at any setting. This keeps the code text you license on this computer, keeps
+              wording on a page from steering Claude, and keeps each step small: Claude needs section
+              numbers and headings to choose what to pull, never the text itself.
             </p>
             <label className="checkline">
               <input
@@ -565,8 +604,10 @@ export function SettingsPage() {
             <div className="rule" />
             <h3>Limits for one piece of work</h3>
             <p className="hint">
-              When a request or plan reaches a limit, CodePull stops and asks whether to continue with
-              another allowance of the same size.
+              Tokens are not capped for your requests and plans: each call may use the model&rsquo;s
+              whole output. These limits stop a request that goes in circles. When one is reached,
+              CodePull stops and asks whether to continue with another allowance of the same size. A
+              request also pauses to ask after 15 minutes of work.
             </p>
             <div className="grid-two">
               {budgetFields.map((f) => (
@@ -577,13 +618,18 @@ export function SettingsPage() {
                   value={form.budgets[f.key]}
                   limit={budgetLimits[f.key]}
                   error={errors['budgets.' + f.key]}
-                  note={limitNote(budgetLimits[f.key], f.unit)}
+                  note={
+                    <>
+                      {f.help} Allowed: {limitNote(budgetLimits[f.key], f.unit)}.
+                    </>
+                  }
                   change={(value) =>
                     setNumber('budgets.' + f.key, { budgets: { ...form.budgets, [f.key]: value } })
                   }
                 />
               ))}
             </div>
+            <QueueCeiling model={form.model} lookOn={form.visualFallback} />
             <div className="rule" />
             <div className="usage" role="status">
               <strong>This month</strong>
@@ -598,44 +644,20 @@ export function SettingsPage() {
             </div>
           </div>
         </section>
-        <section className="panel" aria-label="Source access">
+        <section className="panel" aria-label="Pulling">
           <div className="panel-heading">
             <div className="inline">
               <ShieldCheck size={17} />
-              <h2>Source access</h2>
+              <h2>Pulling</h2>
             </div>
-            <Badge
-              value={state.settings.acceptedTerms ? 'Notice accepted' : 'Notice not accepted'}
-              tone={state.settings.acceptedTerms ? 'good' : 'warn'}
-            />
           </div>
           <div className="panel-body stack">
             <p className="hint">
               CodePull opens each page for you in your own signed-in session, reads the section, checks
               it and saves it. It keeps to the pacing below and stops whenever the site asks for sign-in,
-              a human check or a subscription.
+              a human check or a subscription. It never buys, starts a trial or signs up for anything,
+              and never moves a pull to another account by itself.
             </p>
-            <div className="notice-text">
-              <strong>Source-access notice.</strong> Use your own subscription and follow the source’s
-              terms. CodePull works only inside your signed-in session. It never buys, starts a trial or
-              signs up for anything, and never moves a pull to another account by itself. When you use
-              Claude, your request, your project notes and the page details allowed by the text-sharing
-              setting above are sent to the Anthropic API.
-              <br />
-              <br />
-              UpCodes&rsquo; robots.txt asks automated tools not to access its site (read on 19 November
-              2026). CodePull opens pages automatically, so check that your subscription allows it. Your
-              account is yours to risk.
-            </div>
-            <label className="checkline">
-              <input
-                type="checkbox"
-                name="acceptedTerms"
-                checked={form.acceptedTerms}
-                onChange={(e) => set({ acceptedTerms: e.target.checked })}
-              />
-              I have read this notice, and I may access and export the material I pull.
-            </label>
             <label className="checkline">
               <input
                 type="checkbox"
@@ -798,6 +820,30 @@ export function SettingsPage() {
             <div className="rule" />
             <div className="row-between">
               <div className="grow">
+                <strong>Delete all content</strong>
+                <p className="hint">
+                  Deletes every pull and document, every plan, the pull queue, every request and the
+                  activity log. Keeps your settings, your API key, your accounts with their saved
+                  passwords and sign-ins, and the code lists CodePull has read. Files you exported
+                  elsewhere are not touched. CodePull keeps running.
+                </p>
+              </div>
+              <button
+                type="button"
+                className="button danger"
+                disabled={!!busy}
+                onClick={() => {
+                  setClearWord('');
+                  setClear(true);
+                }}
+              >
+                <Trash2 size={14} />
+                Delete all content…
+              </button>
+            </div>
+            <div className="rule" />
+            <div className="row-between">
+              <div className="grow">
                 <strong>Wipe all data</strong>
                 <p className="hint">
                   Deletes every pull and document, every plan, the activity log, your saved API key and
@@ -880,6 +926,51 @@ export function SettingsPage() {
           Plain-language requests and project plans will need a new key. Your library, exact section
           requests and the queue keep working.
         </Confirm>
+      )}
+      {clear && (
+        <Modal title="Delete all content?" close={() => setClear(false)}>
+          <form
+            className="stack"
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (clearWord !== 'DELETE') return;
+              void run('Deleting all content…', async () => {
+                await window.codepull.clearContent('DELETE');
+                setClear(false);
+                notify('All content deleted. Settings, accounts and sign-ins are kept.');
+              });
+            }}
+          >
+            <p className="hint">
+              This deletes every pull, document and plan, the pull queue, every request and the activity
+              log. Pulls in progress stop. It cannot be undone. Your settings, API key, accounts, saved
+              passwords and sign-ins stay, and so does this month&rsquo;s Claude usage.
+            </p>
+            <label className="field">
+              Type DELETE to confirm
+              <input
+                autoFocus
+                autoComplete="off"
+                spellCheck={false}
+                value={clearWord}
+                onChange={(e) => setClearWord(e.target.value)}
+              />
+            </label>
+            {error && <Notice tone="error">{error}</Notice>}
+            <div className="actions">
+              <button type="button" className="button" onClick={() => setClear(false)}>
+                Keep my content
+              </button>
+              <button
+                type="submit"
+                className="button danger"
+                disabled={!!busy || clearWord !== 'DELETE'}
+              >
+                Delete all content
+              </button>
+            </div>
+          </form>
+        </Modal>
       )}
       {wipe && (
         <Modal title="Wipe all data?" close={() => setWipe(false)}>

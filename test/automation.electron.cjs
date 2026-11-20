@@ -107,9 +107,9 @@ async function exercise() {
   };
   try {
     ws.start();
-    // Nothing touches the site before the source-access notice is accepted.
-    assert.equal((await ws.state()).settings.acceptedTerms, false);
-    await ws.settings({ acceptedTerms: true });
+    // There is no notice to accept: the settings do not carry one, and none can be saved.
+    assert.ok(!('acceptedTerms' in (await ws.state()).settings));
+    await assert.rejects(ws.settings({ acceptedTerms: true }), /acceptedTerms|Unrecognized/);
     await ws.account('add', '', 'Account A');
     await ws.account('add', '', 'Account B');
     const [A, B] = (await ws.state()).accounts;

@@ -106,14 +106,80 @@ implements on top of the pull service, catalog, library and store.
   the user raised the sharing level to allow bounded excerpts.
 - Website text that reaches Claude (titles, banners) is in fields named `untrusted_…` and is cleaned
   first. Outbound requests are scanned for credentials and the run is refused if one is found.
-- Each run has limits on turns, tokens and time. At a limit the run stops and asks.
+- Each run has limits on steps (model calls) and working time. Tokens are not capped: each call may
+  use the model's whole output. At a limit the run stops and asks. See "Claude's context" below.
 - A request that names an exact section, or pastes a viewer address, never reaches Claude at all.
+- Each run records its tokens and an estimated cost after every reply (`addUsage`, priced from
+  `assets/pricing.json`). A run made for a queued pull also records the pull (`agent_runs.job_id`), so
+  the queue shows what Claude cost on each pull, each plan and the open work, while it works
+  ([decision 9](adr/0009-claude-cost-in-the-queue.md)).
 
 Four kinds of run exist: `request` (one plain-language request), `project_plan` (facts and a draft
 plan; cannot pull), `fallback_nav` (find one page the catalog could not place; cannot ask) and
 `xref_expand` (reserved; the queue follows cross-references deterministically today). The screenshot
 fallback (`src/agent/visual.ts`) is not a tool-loop run: it has its own five pointing tools, no
 access to the library or the catalog, and is recorded as a `fallback_nav` run for its cost.
+
+## What Claude costs while the queue works
+
+A pull calls Claude at most twice, and only when the app cannot place it: a `fallback_nav` search,
+then the look at the page within `VISUAL_LIMITS`. Unlike requests and plans, which have no token
+limit, both have fixed token budgets: the search `QUEUE_SEARCH_TOKENS` (`Limits.tokens`, set only for
+`fallback_nav`), the look `VISUAL_LIMITS.inputTokens` and its per-step output. Both check the input
+budget against the request they are about to send, not only against what was sent before, and the
+queue's search is never granted another allowance. So one pull has a cost ceiling, and
+`src/shared/claude-cost.ts` works out, from those budgets and the model's listed prices:
+
+- the ceiling for one pull (`pullCeiling`), priced with every input token at the dearest input rate;
+- the most the pulls still to run can cost (that ceiling times the waiting and running pulls);
+- what they are likely to cost, at the average Claude cost per pull over the last 200 finished pulls
+  (`Store.claudeHistory`), once at least 10 have finished;
+- what was spent, from each job's runs (`Job.claude`, summed in `Store.jobs`), each job counted once
+  although the job list holds a job shared by two plans once for each (`uniqueJobs`). Tokens of runs
+  costed at nothing, on a model with no listed price, are kept apart as unpriced, so the spend shows
+  as unknown rather than free.
+
+`Workspace.state` sends the inputs (`State.claude`: the model, the prices of the models the key
+offers, the search and look budgets with the output one request may ask for, and the history); the
+screens do the arithmetic, so the Settings screen can show the ceiling for a model the user has not
+saved yet. A run saves its usage after every reply and
+the screens are told, so the figures move while the queue runs.
+
+## Claude's context
+
+A run is one conversation, sent whole with every step (`src/agent/runtime.ts`). It is append-only
+while live, because reasoning blocks must go back unchanged. What keeps it small:
+
+- Tool results are refs, counts and short titles, never section text. Each tool has a byte cap
+  (`maxResultBytes`, 1 to 8 KB); `boundResult` shortens the longest lists until the result fits.
+- Site notes are cut to 4 KB (`boundSiteNotes`). The system prompt and tools are a frozen prefix
+  with a cache marker, and the conversation uses automatic caching, so repeated input is billed at
+  cache-read rates.
+- Steps are capped per run (`limitsFor`). A run the user continues gets another allowance of the
+  same size and keeps its conversation. Only the queue's search for a page also has token budgets
+  (see above).
+- `max_tokens` is the model's own output maximum from the Models API (64,000 when it reports none).
+- On `max_tokens` or `model_context_window_exceeded` the run ends with a message to split the
+  request. There is no compaction or context editing during a run.
+- A finished transcript is compacted for storage (`compactTranscript`): reasoning removed, tool
+  results older than six turns reduced to one line.
+
+The screenshot fallback (`src/agent/visual.ts`) keeps only the latest screenshot in its messages and
+replaces earlier ones with a line.
+
+## The home screen's lists and deleting content
+
+The home screen lists recent requests and pulls. Taking one off sets `dismissed_at` on its row
+(`Store.dismiss`); nothing else changes, and a request still running stays listed. Whether a list is
+folded is kept in the page's `localStorage`.
+
+`Workspace.clearContent` deletes the user's content without a restart: the scheduler is held in
+memory (`Scheduler.hold`), every pull in flight is aborted and awaited (`Scheduler.settle`), every
+Claude run is stopped and every section Claude read but did not save is discarded (agent services'
+`dispose`), then `Store.clearContent` empties the content tables in one transaction and
+`Library.clearFiles` removes the files. Accounts, their session records, saved passwords, browser
+profiles, settings, the API key and the catalog stay. Request rows keep only their token counts and
+cost, emptied of text, so the month's usage stays true; rows without request text are not listed.
 
 ## Whole codes and reissues
 
@@ -130,9 +196,9 @@ one with the old and new checksums.
 
 ## The queue
 
-`src/queue/scheduler.ts` runs approved jobs once the user has accepted the source-access notice
-(see [decision 6](adr/0006-access-modes.md)). A job belongs to one account for its whole life. There is no code path that moves work to another account; only the user can do
-that, one job at a time, and it is logged.
+`src/queue/scheduler.ts` runs approved jobs (see [decision 6](adr/0006-access-modes.md)). A job
+belongs to one account for its whole life. There is no code path that moves work to another account;
+only the user can do that, one job at a time, and it is logged.
 
 - State changes are compare-and-swap updates, so a crash or a double start cannot corrupt a job.
 - Jobs that share a loaded chapter run back to back without another page load.
@@ -165,8 +231,8 @@ these freely and raise them only as far as the hard limits in `src/shared/valida
 
 ## Stops
 
-Three things stop automated browsing: the user's pause, a site-wide stop after a verification
-challenge or a rate limit, and a source-access notice not accepted (or withdrawn). The check
+Two things stop automated browsing: the user's pause, and a site-wide stop after a verification
+challenge or a rate limit. The check
 sits beside pacing, under every automated page load, and runs again after the pacing wait. It holds
 for the queue, for Claude's tools and for catalog reads alike. Work that meets a stop goes back to the
 queue; it is not a fault and not a block on the account.
@@ -194,7 +260,7 @@ Everything is local, under the app's data folder (`%APPDATA%\CodePull` on Window
 
 | What | Where |
 |---|---|
-| Plans, jobs, pulls, catalog, runs, logs | `app.db` (SQLite, with full-text search over pulled text) |
+| Plans, jobs, pulls, catalog, runs (with their tokens, estimated cost and the job each worked for), logs | `app.db` (SQLite, with full-text search over pulled text) |
 | Documents and trees | `artifacts/` |
 | Pictures of image blocks, named by checksum | `artifacts/<year>/<pull>/images/` |
 | Pictures of flagged blocks' source, for review in the app only | `artifacts/<year>/<pull>/review/` |
@@ -221,7 +287,7 @@ Each screen has its own, so the others keep working.
 |---|---|
 | `src/main` | Start-up, IPC allowlist, the Workspace, library and bundles, saved site passwords, logging, request resolver, the update check |
 | `src/ui` | Screens. No network access, no Node access |
-| `src/shared` | Types and validation shared by both sides, and the whole-code helpers and estimate |
+| `src/shared` | Types and validation shared by both sides, the whole-code helpers and estimate, and what Claude may cost in the queue |
 | `src/db` | SQLite store, migrations, cross-reference expansion |
 | `src/browser` | Account windows, navigation policy, pacing |
 | `src/sites` | The site adapter contract, the registry, the catalog, and the UpCodes module |

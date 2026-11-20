@@ -44,6 +44,8 @@ export async function listModels(
     const model: Model = { id: info.id, name: info.display_name || info.id };
     if (positive(info.max_tokens)) model.maxOutputTokens = info.max_tokens;
     if (info.capabilities?.effort?.supported === true) model.effort = true;
+    const strict = info.capabilities?.structured_outputs?.supported;
+    if (typeof strict === 'boolean') model.structuredOutputs = strict;
     models.push(model);
   }
   return models;
