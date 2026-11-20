@@ -14,6 +14,7 @@ import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } fr
 import type { Budgets, Pacing, Settings, TextSharing } from '../shared/bridge';
 import { Badge, Busy, Confirm, Modal, Notice, PageTitle } from './components';
 import { useWorkspace } from './context';
+import { pullCeiling } from '../shared/claude-cost';
 import { money } from './format';
 import { budgetLimits, fasterThanDefault, libraryLimits, pacingLimits, type Limit } from './limits';
 
@@ -120,6 +121,32 @@ const budgetFields: { key: keyof Budgets; label: string; unit: string; help: str
     help: 'The most sections Claude may put in one plan. Sections past it are left out of the draft, and Claude is told which. You still review every item, and each one can cost page loads.',
   },
 ];
+/**
+ * What Claude can cost on one queued pull with the model and the look-at-the-page switch as chosen.
+ * The queue's search for a page and the look have fixed token budgets; requests and plans have none.
+ */
+function QueueCeiling({ model, lookOn }: { model: string; lookOn: boolean }) {
+  const { state } = useWorkspace();
+  if (!model) return null;
+  const ceiling = pullCeiling(state.claude, lookOn, model);
+  return (
+    <p className="hint" data-ceiling>
+      {ceiling ? (
+        <>
+          In the pull queue, Claude&rsquo;s search for a page CodePull cannot find by itself has a fixed
+          token budget: at most {money(ceiling.search)} a pull with {model}
+          {lookOn && <>, and a look at the page adds at most {money(ceiling.look)}</>}. Most pulls do not
+          need Claude at all.
+        </>
+      ) : (
+        <>
+          The price list in the app has no price for {model}, so what Claude can cost on a pull cannot be
+          estimated.
+        </>
+      )}
+    </p>
+  );
+}
 const sharing: { value: TextSharing; title: string; sent: string }[] = [
   {
     value: 'none',
@@ -475,10 +502,10 @@ export function SettingsPage() {
             <div className="rule" />
             <h3>Limits for one piece of work</h3>
             <p className="hint">
-              Tokens are not capped: each call may use the model&rsquo;s whole output. These limits stop
-              a request that goes in circles. When one is reached, CodePull stops and asks whether to
-              continue with another allowance of the same size. A request also pauses to ask after 15
-              minutes of work.
+              Tokens are not capped for your requests and plans: each call may use the model&rsquo;s
+              whole output. These limits stop a request that goes in circles. When one is reached,
+              CodePull stops and asks whether to continue with another allowance of the same size. A
+              request also pauses to ask after 15 minutes of work.
             </p>
             <div className="grid-two">
               {budgetFields.map((f) => (
@@ -500,6 +527,7 @@ export function SettingsPage() {
                 />
               ))}
             </div>
+            <QueueCeiling model={form.model} lookOn={form.visualFallback} />
             <div className="rule" />
             <div className="usage" role="status">
               <strong>This month</strong>

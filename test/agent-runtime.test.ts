@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import Anthropic from '@anthropic-ai/sdk';
 import { allowedTools, compactTranscript, createRuntime, readTurn, type RunSpec } from '../src/agent';
+import { QUEUE_SEARCH_TOKENS } from '../src/agent/budget';
 import {
   harness,
   type ModelCall,
@@ -28,6 +29,48 @@ const apiError = (status: number, type: string) =>
     'provider text',
     new Headers(),
   );
+
+test('a run started for a queued pull records the pull, so its cost shows on it', async () => {
+  const h = harness();
+  const client = scriptedClient(['The section is not on the site.']);
+  const { runId, done } = createRuntime(h.deps(client)).start(
+    request('Find § 695.3', { kind: 'fallback_nav', jobId: 'job-1' }),
+  );
+  const run = await done;
+  assert.equal(run.jobId, 'job-1');
+  assert.equal(h.runs.get(runId)!.jobId, 'job-1');
+  const { runId: other, done: plain } = createRuntime(h.deps(scriptedClient(['Done.']))).start(
+    request('CEC 2022 695.3'),
+  );
+  await plain;
+  assert.ok(!('jobId' in h.runs.get(other)!), 'a request is not tied to a pull');
+});
+
+test('the queue’s search for a page never sends past its input budget; a watched request has none', async () => {
+  const script = () =>
+    scriptedClient([
+      { calls: [lookup('a')], usage: { input_tokens: 60_000 } },
+      { calls: [lookup('b')], usage: { input_tokens: 70_000 } },
+      { text: 'Done.', usage: { input_tokens: 80_000 } },
+    ]);
+  const sent = (run: { usage: { input: number; cacheRead: number; cacheWrite: number } }) =>
+    run.usage.input + run.usage.cacheRead + run.usage.cacheWrite;
+  const searchClient = script();
+  const search = await createRuntime(harness().deps(searchClient)).start(
+    request('Find § 1.1', { kind: 'fallback_nav', jobId: 'job-1' }),
+  ).done;
+  // The third request would carry the second (70,000), its reply and the new results: past 150,000.
+  assert.equal(searchClient.calls.length, 2);
+  assert.equal(search.status, 'awaiting_user');
+  assert.match(search.question?.text ?? '', /budget of 150,000 input tokens/);
+  assert.ok(sent(search) <= QUEUE_SEARCH_TOKENS.input, String(sent(search)));
+
+  const requestClient = script();
+  const watched = await createRuntime(harness().deps(requestClient)).start(request('x 1.1')).done;
+  assert.equal(requestClient.calls.length, 3, 'a request has no token budget');
+  assert.equal(watched.status, 'complete');
+  assert.ok(sent(watched) > QUEUE_SEARCH_TOKENS.input);
+});
 
 test('a request loop sends a frozen, cached prefix and an append-only transcript', async () => {
   const h = harness();

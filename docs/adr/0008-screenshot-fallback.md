@@ -29,9 +29,11 @@ navigate; the reader, not the model, extracts the text.
 - **The reader reads.** The two pointed-to blocks become a selection, and `captureSelection` reads it
   exactly as a capture by hand, with the same checks; a start that is not the requested section is
   refused and Claude is told why. The pull is saved with the review hint `visual_section_boundary`.
-- **Bounds:** 15 steps, 4 page loads, and at most 16,000 output tokens per step, thinking included
-  (the model's own output cap from the Models API when that is lower). One screenshot per request
-  (the latest); none is written anywhere. The run is recorded with its cost like any Claude run.
+- **Bounds:** 15 steps, 4 page loads, at most 16,000 output tokens per step, thinking included (the
+  model's own output cap from the Models API when that is lower), and 100,000 input tokens in all,
+  checked against each request before it is sent. One screenshot per request (the latest); none is
+  written anywhere. The run is recorded with its cost like any Claude run, and with the job it worked
+  for.
 - A hidden window paints nothing, so while it looks the account window is shown without taking the
   focus (`ElectronViewDriver.look`) and hidden again afterwards (`stopLooking`), unless the user has
   taken it.
@@ -94,4 +96,5 @@ and refuse it, and the reader keeps its role as the only source of text (rule 1)
 - Text on the page can try to instruct Claude. The worst it can achieve is a wrong choice among the
   checked ones: opening another code or chapter page, or a wrong boundary, which the reader's checks
   or the review catch. The synthetic test page carries such an instruction.
-- Cost: a few image requests per stopped pull, counted in the month's total.
+- Cost: a few image requests per stopped pull, counted in the month's total and shown on the pull. The
+  bounds give it a ceiling the queue shows ([decision 9](0009-claude-cost-in-the-queue.md)).

@@ -2,7 +2,13 @@
 // may adjust, and which end the look at once.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { lookForSection, VISUAL_LIMITS, type VisualDeps, type VisualPage } from '../src/agent/visual';
+import {
+  lookForSection,
+  VISUAL_LIMITS,
+  VisualGiveUp,
+  type VisualDeps,
+  type VisualPage,
+} from '../src/agent/visual';
 import { BlockedError, Halted, type SourceCapture } from '../src/sites/adapter';
 import type { PageMark } from '../src/extract/marks';
 
@@ -30,6 +36,7 @@ function setup(
   steps: Step[],
   capture: () => Promise<SourceCapture>,
   modelInfo?: VisualDeps['modelInfo'],
+  usage = { input_tokens: 10, output_tokens: 2 },
 ) {
   const calls: Body[] = [];
   const replies: object[][] = [];
@@ -68,7 +75,7 @@ function setup(
               return {
                 content,
                 stop_reason: 'content' in step ? step.stop_reason : 'tool_use',
-                usage: { input_tokens: 10, output_tokens: 2 },
+                usage,
               };
             },
           };
@@ -94,7 +101,7 @@ function setup(
       .at(-1)!
       .messages.at(-1)!
       .content.find((b) => b.type === 'tool_result')?.content ?? '';
-  return { run, calls, replies, opened, lastResult };
+  return { run, calls, replies, opened, lastResult, page };
 }
 const start = { name: 'mark_start', input: { mark: 1 } };
 const end = { name: 'mark_end', input: { mark: 2, include: false } };
@@ -265,4 +272,43 @@ test('a choice whose arguments do not fit its tool is refused, and Claude is tol
     JSON.stringify(calls[1]!.messages.at(-1)!.content),
     /could not be read.*The page has not changed/,
   );
+});
+
+test('a look never sends past its input limit, so what it can cost has a ceiling', async () => {
+  const scroll = { name: 'scroll', input: { direction: 'down' } };
+  // Two requests of 40,000 fit in 100,000; a third would not, so it is never sent.
+  const { run, calls } = setup([scroll, scroll, scroll, scroll], async () => captured, undefined, {
+    input_tokens: 40_000,
+    output_tokens: 2,
+  });
+  await assert.rejects(
+    run(),
+    (error) => error instanceof VisualGiveUp && /token limit/.test(error.message),
+  );
+  assert.equal(calls.length, 2);
+  assert.ok(2 * 40_000 <= VISUAL_LIMITS.inputTokens);
+});
+
+test('a larger screenshot counts toward the next request before it is sent', async () => {
+  const scroll = { name: 'scroll', input: { direction: 'down' } };
+  const png = (width: number, height: number) => {
+    const bytes = Buffer.alloc(24);
+    bytes.write('\x89PNG\r\n\x1a\n', 0, 'latin1');
+    bytes.write('IHDR', 12, 'ascii');
+    bytes.writeUInt32BE(width, 16);
+    bytes.writeUInt32BE(height, 20);
+    return bytes;
+  };
+  const usage = { input_tokens: 40_000, output_tokens: 2 };
+  const same = setup([scroll, scroll, scroll], async () => captured, undefined, usage);
+  same.page.screenshot = async () => png(1000, 800);
+  await assert.rejects(same.run(), VisualGiveUp);
+  assert.equal(same.calls.length, 2);
+  // The window grew: its next screenshot adds (4000 x 4000 - 1000 x 800) / 750 tokens, which leaves
+  // no room for a second request of the same size.
+  const shots = [png(1000, 800), png(4000, 4000)];
+  const grown = setup([scroll, scroll, scroll], async () => captured, undefined, usage);
+  grown.page.screenshot = async () => shots.shift() ?? png(4000, 4000);
+  await assert.rejects(grown.run(), VisualGiveUp);
+  assert.equal(grown.calls.length, 1);
 });

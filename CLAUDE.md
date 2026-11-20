@@ -99,6 +99,12 @@ original plan and any signed-in notes stay out of the repository (see `.gitignor
   the same way: build the previous version, let it write a data folder, and start the new one on it.
 - **A screen that throws while drawing shows `ScreenGuard`'s notice, never an empty window.** Keep
   every screen inside one (`src/ui/App.tsx`).
+- **A Claude call made for a queued pull names the pull** (`RunSpec.jobId`, or `jobId` on a run the
+  caller records itself). Without it, its cost is missing from the pull, the plan and the queue's
+  Claude cost panel. Keep every such call within fixed token budgets that `pullCeiling` in
+  `src/shared/claude-cost.ts` prices (`QUEUE_SEARCH_TOKENS` via `Limits.tokens`, `VISUAL_LIMITS`), with
+  the input budget checked against each request before it is sent, or the queue's "at most" figure
+  stops being true. Requests and plans have no token limit; only the queue's own calls do.
 - **Saved site passwords:** page programs in `src/sites/upcodes/sign-in.ts` take field names only;
   `test/security.test.ts` checks it. Sign-in uses `ctx.driver.openSignIn` and `ctx.driver.pace` so
   it is paced and halted like any load. Never retry a failed sign-in by itself.

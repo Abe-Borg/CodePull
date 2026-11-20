@@ -611,6 +611,24 @@ async function exercise() {
         'up to 800 characters at a time',
         'The cost is an estimate',
       ]);
+      // The most Claude can cost on one queued pull follows the model and the look-at-the-page switch
+      // as they are chosen, before they are saved.
+      const ceiling = () => t.text(t.find('[data-ceiling]'));
+      const before = ceiling();
+      if (!/fixed token budget: at most \$\d+\.\d\d a pull with claude-sonnet-5-5\./.test(before))
+        throw Error('Unexpected ceiling line: ' + before);
+      const look = document.querySelector('input[name="visualFallback"]');
+      look.click();
+      await t.waitFor('the look counted', () =>
+        /a look at the page adds at most \$\d+\.\d\d/.test(ceiling()),
+      );
+      look.click();
+      await t.waitFor('the ceiling as it was', () => ceiling() === before);
+      const chosen = document.querySelector('select[name="model"]');
+      t.type(chosen, 'claude-opus-5-5');
+      await t.waitFor('the other model', () => /a pull with claude-opus-5-5/.test(ceiling()));
+      t.type(chosen, 'claude-sonnet-5-5');
+      await t.waitFor('the ceiling as it was again', () => ceiling() === before);
 
       // A value below the hard limit is refused in place, and nothing is saved.
       const delay = document.querySelector('input[name="pacing.minDelaySec"]');
@@ -1238,6 +1256,9 @@ async function exercise() {
         '3 sections will be read from UpCodes: about 48 seconds at your pacing, one page load about every 16 seconds.',
         'Cross-references can add up to 3 more, about 48 seconds more at most.',
         'References to other standards are listed in each pull and never followed.',
+        // What Claude may cost on the pulls, cross-references included, and what drafting cost.
+        /Claude: nothing for a section CodePull finds by itself\. At most \$\d+\.\d\d if every one needed its help/,
+        /Drafting this plan cost est\. (under )?\$[\d.]+\./,
       ]);
       await t.click('Save draft');
       await t.waitFor('the saved draft', () => t.has('Draft saved.'));

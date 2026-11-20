@@ -7,6 +7,7 @@ import JSZip from 'jszip';
 import { z } from 'zod';
 import {
   createRuntime,
+  limitsFor,
   listModels,
   loadAgentAssets,
   pickModel,
@@ -304,6 +305,7 @@ export class Workspace implements Omit<Bridge, 'subscribe'> {
         `If the section is not on the site, say so and stop.`,
       options: { accountId: job.accountId, includeDocx: false, forceRefresh: true },
       model: settings.model,
+      jobId: job.id,
     });
     this.log('queue', 'fallback_nav.started', {}, { jobId: job.id, runId });
     const halt = () => this.runtime.stop(runId);
@@ -364,6 +366,7 @@ export class Workspace implements Omit<Bridge, 'subscribe'> {
       result: { pullIds: [], jobIds: [job.id] },
       options: { accountId, includeDocx: false, forceRefresh: true },
       usage: { iterations: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0, estCostUsd: 0 },
+      jobId: job.id,
       promptHash: 'visual',
       createdAt: at,
       updatedAt: at,
@@ -604,6 +607,10 @@ export class Workspace implements Omit<Bridge, 'subscribe'> {
       now().slice(0, 7) + '-01',
     );
     const settings = this.store.settings();
+    const models = this.store.models();
+    const hasKey = !!(this.memoryKey || existsSync(this.keyFile));
+    const search = limitsFor('fallback_nav', settings);
+    const selected = models.find((m) => m.id === settings.model);
     return {
       accounts: this.store.accounts().map((a) => ({
         ...a,
@@ -619,13 +626,37 @@ export class Workspace implements Omit<Bridge, 'subscribe'> {
       pulls: this.store.pulls(),
       settings,
       paused: this.store.get('paused', false),
-      models: this.store.models(),
-      hasKey: !!(this.memoryKey || existsSync(this.keyFile)),
+      models,
+      hasKey,
       keyStorage: (await this.encryption()) ? 'OS-encrypted storage' : 'Memory for this session',
       usage: {
         input: Number(usage?.i ?? 0),
         output: Number(usage?.o ?? 0),
         estCostUsd: Number(usage?.c ?? 0),
+      },
+      claude: {
+        model: settings.model,
+        prices: Object.fromEntries(
+          models
+            .filter((m) => Object.hasOwn(this.assets.pricing, m.id))
+            .map((m) => [m.id, this.assets.pricing[m.id]!]),
+        ),
+        // The same conditions `findPage` and `lookAtPage` check before they call Claude.
+        available: hasKey && !!selected,
+        search: {
+          inputTokens: search.tokens!.input,
+          outputTokens: search.tokens!.output,
+          // A search's request asks for the model's whole output, as `runtime.ts` sends it.
+          perCall: selected?.maxOutputTokens ?? search.fallbackTokensPerCall,
+        },
+        look: {
+          inputTokens: VISUAL_LIMITS.inputTokens,
+          // Each step asks for at most this, as `lookForSection` sends it.
+          outputTokens:
+            VISUAL_LIMITS.actions *
+            Math.min(selected?.maxOutputTokens ?? VISUAL_LIMITS.maxTokens, VISUAL_LIMITS.maxTokens),
+        },
+        history: this.store.claudeHistory(),
       },
       version: app.getVersion(),
       sampleAvailable: true,

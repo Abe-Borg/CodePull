@@ -294,6 +294,42 @@ async function exercise() {
     assert.equal(run.status, 'complete');
     assert.equal(run.usage.iterations, 7);
     assert.ok(run.usage.input > 0, 'the cost of looking is counted');
+    // What Claude cost shows on the pull itself: every search for its page and the look.
+    const linked = store.all(
+      'SELECT prompt_hash,est_cost_usd,input_tokens,output_tokens,cache_read_tokens,cache_write_tokens FROM agent_runs WHERE job_id=?',
+      done.id,
+    );
+    assert.ok(
+      linked.some((r) => r.prompt_hash === 'visual'),
+      'the look is recorded on the pull',
+    );
+    // A search for the page runs only for a section the reader could not find, not for a page it
+    // did not recognise; each one that ran is on the pull too.
+    const searches = store.all(
+      "SELECT run_id FROM logs WHERE event='fallback_nav.started' AND job_id=?",
+      done.id,
+    );
+    assert.equal(
+      linked.filter((r) => r.prompt_hash !== 'visual').length,
+      searches.length,
+      'every search for the page is recorded on the pull',
+    );
+    const state = await ws.state();
+    const costed = state.jobs.find((j) => j.id === done.id).claude;
+    assert.equal(costed.running, false);
+    assert.equal(
+      costed.tokens,
+      linked.reduce(
+        (sum, r) => sum + r.input_tokens + r.output_tokens + r.cache_read_tokens + r.cache_write_tokens,
+        0,
+      ),
+    );
+    assert.ok(costed.estCostUsd > 0, 'priced from the price list in the app');
+    assert.ok(Math.abs(costed.estCostUsd - linked.reduce((sum, r) => sum + r.est_cost_usd, 0)) < 1e-9);
+    // The queue can tell what one more pull like it could cost, at most.
+    assert.equal(state.claude.available, true);
+    assert.ok(state.claude.prices[MODEL], 'the model in use has a price');
+    assert.equal(state.claude.history.helped >= 1, true);
 
     // 3. Claude gives up: the pull stops with Claude's reason, and is not looked at again by itself.
     plan = [async () => ({ name: 'give_up', input: { reason: 'The chapter does not print it.' } })];

@@ -92,6 +92,8 @@ export interface Plan {
   bundlePath?: string;
   /** Set for a whole-code plan: every chapter the contents list, in order. */
   harvest?: Harvest;
+  /** What Claude cost to draft this plan. Its pulls carry their own (`Job.claude`). */
+  claude?: ClaudeSpend;
 }
 export interface AccountPace {
   /** ISO time of the next permitted page load, when one is being waited for. */
@@ -141,6 +143,19 @@ export interface Job {
   /** ISO time before which the scheduler will not start this job (pacing or network backoff). */
   notBefore?: string;
   updatedAt: string;
+  /** What Claude cost on this job: a search for its page, a look at the page. Absent when Claude was not asked. */
+  claude?: ClaudeSpend;
+}
+/** Claude calls made for one piece of work, as recorded so far. An estimate from the price list. */
+export interface ClaudeSpend {
+  /** What the priced runs cost. Runs on a model with no listed price add nothing here. */
+  estCostUsd: number;
+  /** Input (cached or not) and output tokens. */
+  tokens: number;
+  /** Tokens of runs whose model had no listed price: their cost is unknown, not nothing. */
+  unpricedTokens: number;
+  /** One of the runs is still working. */
+  running: boolean;
 }
 export interface PullReview {
   id: string;
@@ -255,6 +270,41 @@ export interface RunUsage {
   cacheWrite: number;
   estCostUsd: number;
 }
+/** US dollars per million tokens for one model. An editable estimate, never a bill. */
+export interface ModelPrice {
+  input: number;
+  output: number;
+  cacheRead: number;
+  cacheWrite: number;
+}
+/**
+ * What the queue may still spend on Claude, and what it has spent on pulls before. Most pulls never
+ * call Claude; it is asked only when CodePull cannot find a page by itself. The screens work out
+ * the figures with `src/shared/claude-cost.ts`.
+ */
+export interface ClaudeOutlook {
+  /** The model the queue's Claude runs use (`Settings.model`). */
+  model: string;
+  /**
+   * Prices from the price list in the app for the models the key offers, keyed by model ID. A model
+   * the list has no price for is missing: its cost is unknown, not nothing.
+   */
+  prices: Record<string, ModelPrice>;
+  /** The queue can call Claude: a key and a model the key offers. */
+  available: boolean;
+  /**
+   * The fixed token budgets of the queue's search for a page (`QUEUE_SEARCH_TOKENS`), and what one of
+   * its requests may ask for: the model's whole output. No setting changes them.
+   */
+  search: { inputTokens: number; outputTokens: number; perCall: number };
+  /** Hard limits of one look at the page (`VISUAL_LIMITS`), with its output for every step. */
+  look: { inputTokens: number; outputTokens: number };
+  /**
+   * The last finished pulls (at most `HISTORY_PULLS`), how many Claude helped with, and its cost.
+   * A pull Claude worked on with a model that had no listed price is left out: its cost is unknown.
+   */
+  history: { pulls: number; helped: number; estCostUsd: number };
+}
 export interface AgentRun {
   id: string;
   kind: 'request' | 'project_plan' | 'xref_expand' | 'fallback_nav';
@@ -286,6 +336,8 @@ export interface State {
   keyStorage: string;
   models: Model[];
   usage: { input: number; output: number; estCostUsd: number };
+  /** What the queue's Claude calls may cost. */
+  claude: ClaudeOutlook;
   version: string;
   sampleAvailable: boolean;
   runs: AgentRun[];

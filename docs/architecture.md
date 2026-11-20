@@ -109,12 +109,41 @@ implements on top of the pull service, catalog, library and store.
 - Each run has limits on steps (model calls) and working time. Tokens are not capped: each call may
   use the model's whole output. At a limit the run stops and asks. See "Claude's context" below.
 - A request that names an exact section, or pastes a viewer address, never reaches Claude at all.
+- Each run records its tokens and an estimated cost after every reply (`addUsage`, priced from
+  `assets/pricing.json`). A run made for a queued pull also records the pull (`agent_runs.job_id`), so
+  the queue shows what Claude cost on each pull, each plan and the open work, while it works
+  ([decision 9](adr/0009-claude-cost-in-the-queue.md)).
 
 Four kinds of run exist: `request` (one plain-language request), `project_plan` (facts and a draft
 plan; cannot pull), `fallback_nav` (find one page the catalog could not place; cannot ask) and
 `xref_expand` (reserved; the queue follows cross-references deterministically today). The screenshot
 fallback (`src/agent/visual.ts`) is not a tool-loop run: it has its own five pointing tools, no
 access to the library or the catalog, and is recorded as a `fallback_nav` run for its cost.
+
+## What Claude costs while the queue works
+
+A pull calls Claude at most twice, and only when the app cannot place it: a `fallback_nav` search,
+then the look at the page within `VISUAL_LIMITS`. Unlike requests and plans, which have no token
+limit, both have fixed token budgets: the search `QUEUE_SEARCH_TOKENS` (`Limits.tokens`, set only for
+`fallback_nav`), the look `VISUAL_LIMITS.inputTokens` and its per-step output. Both check the input
+budget against the request they are about to send, not only against what was sent before, and the
+queue's search is never granted another allowance. So one pull has a cost ceiling, and
+`src/shared/claude-cost.ts` works out, from those budgets and the model's listed prices:
+
+- the ceiling for one pull (`pullCeiling`), priced with every input token at the dearest input rate;
+- the most the pulls still to run can cost (that ceiling times the waiting and running pulls);
+- what they are likely to cost, at the average Claude cost per pull over the last 200 finished pulls
+  (`Store.claudeHistory`), once at least 10 have finished;
+- what was spent, from each job's runs (`Job.claude`, summed in `Store.jobs`), each job counted once
+  although the job list holds a job shared by two plans once for each (`uniqueJobs`). Tokens of runs
+  costed at nothing, on a model with no listed price, are kept apart as unpriced, so the spend shows
+  as unknown rather than free.
+
+`Workspace.state` sends the inputs (`State.claude`: the model, the prices of the models the key
+offers, the search and look budgets with the output one request may ask for, and the history); the
+screens do the arithmetic, so the Settings screen can show the ceiling for a model the user has not
+saved yet. A run saves its usage after every reply and
+the screens are told, so the figures move while the queue runs.
 
 ## Claude's context
 
@@ -127,7 +156,8 @@ while live, because reasoning blocks must go back unchanged. What keeps it small
   with a cache marker, and the conversation uses automatic caching, so repeated input is billed at
   cache-read rates.
 - Steps are capped per run (`limitsFor`). A run the user continues gets another allowance of the
-  same size and keeps its conversation.
+  same size and keeps its conversation. Only the queue's search for a page also has token budgets
+  (see above).
 - `max_tokens` is the model's own output maximum from the Models API (64,000 when it reports none).
 - On `max_tokens` or `model_context_window_exceeded` the run ends with a message to split the
   request. There is no compaction or context editing during a run.
@@ -216,7 +246,7 @@ Everything is local, under the app's data folder (`%APPDATA%\CodePull` on Window
 
 | What | Where |
 |---|---|
-| Plans, jobs, pulls, catalog, runs, logs | `app.db` (SQLite, with full-text search over pulled text) |
+| Plans, jobs, pulls, catalog, runs (with their tokens, estimated cost and the job each worked for), logs | `app.db` (SQLite, with full-text search over pulled text) |
 | Documents and trees | `artifacts/` |
 | Pictures of image blocks, named by checksum | `artifacts/<year>/<pull>/images/` |
 | Pictures of flagged blocks' source, for review in the app only | `artifacts/<year>/<pull>/review/` |
@@ -243,7 +273,7 @@ Each screen has its own, so the others keep working.
 |---|---|
 | `src/main` | Start-up, IPC allowlist, the Workspace, library and bundles, saved site passwords, logging, request resolver |
 | `src/ui` | Screens. No network access, no Node access |
-| `src/shared` | Types and validation shared by both sides, and the whole-code helpers and estimate |
+| `src/shared` | Types and validation shared by both sides, the whole-code helpers and estimate, and what Claude may cost in the queue |
 | `src/db` | SQLite store, migrations, cross-reference expansion |
 | `src/browser` | Account windows, navigation policy, pacing |
 | `src/sites` | The site adapter contract, the registry, the catalog, and the UpCodes module |

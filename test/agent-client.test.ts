@@ -25,6 +25,7 @@ import {
   readPricing,
   tools,
 } from '../src/agent';
+import { describeStop, QUEUE_SEARCH_TOKENS } from '../src/agent/budget';
 import { budgetLimits } from '../src/shared/validation';
 import { settingsWith } from './helpers/fake-services';
 
@@ -263,7 +264,13 @@ test('budgets come from settings and usage is counted per attempt', () => {
   const plan = limitsFor('project_plan', settings);
   assert.equal(plan.maxIterations, budgetLimits.planIterations.initial);
   assert.deepEqual(limitsFor('xref_expand', settings), limitsFor('request', settings));
-  assert.deepEqual(limitsFor('fallback_nav', settings), limitsFor('request', settings));
+  // The queue's search for a page has the request steps, plus fixed token budgets that no setting
+  // changes, so the queue can say what one pull costs at most. Requests and plans have none.
+  const { tokens, ...searchSteps } = limitsFor('fallback_nav', settings);
+  assert.deepEqual(searchSteps, limitsFor('request', settings));
+  assert.deepEqual(tokens, { ...QUEUE_SEARCH_TOKENS });
+  assert.equal(limitsFor('request', settings).tokens, undefined);
+  assert.equal(limitsFor('project_plan', settings).tokens, undefined);
   // Tokens are not a setting any more: only steps, time and the plan size are.
   assert.deepEqual(Object.keys(budgetLimits).sort(), [
     'maxPlanItems',
@@ -289,6 +296,15 @@ test('budgets come from settings and usage is counted per attempt', () => {
   assert.equal(budgetStop(usage, limits, 1, 15 * 60_000), 'wall_clock');
   assert.equal(budgetStop({ ...usage, iterations: 27 }, limits, 2, 29 * 60_000), undefined);
   assert.equal(budgetStop({ ...usage, iterations: 14 }, limits, 0, 0), 'iterations');
+  // The queue's search does not send a request that would carry it past its input budget
+  // (149,999 sent so far of 150,000), and stops once its output budget is used.
+  const search = limitsFor('fallback_nav', settings);
+  assert.equal(budgetStop(usage, limits, 1, 0, 20_000), undefined, 'a request has no token budget');
+  assert.equal(budgetStop(usage, search, 1, 0, 1), undefined, 'exactly at the budget is allowed');
+  assert.equal(budgetStop(usage, search, 1, 0, 2), 'input_tokens');
+  assert.equal(budgetStop({ ...usage, cacheWrite: 10_001 }, search, 1, 0), 'input_tokens');
+  assert.equal(budgetStop({ ...usage, output: 24_000 }, search, 1, 0), 'output_tokens');
+  assert.match(describeStop('input_tokens', search), /budget of 150,000 input tokens/);
 
   const pricing = { priced: { input: 2, output: 10, cacheRead: 0.1, cacheWrite: 2.5 } };
   const response = {

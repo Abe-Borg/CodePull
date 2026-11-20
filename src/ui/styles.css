@@ -1639,6 +1639,43 @@ progress::-webkit-progress-value {
 .plan-progress:first-child {
   border-top: 0;
 }
+/* Claude cost on the queue: what was spent, what is likely, and the most it can still be. */
+.cost-figures {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  gap: 13px;
+}
+.cost-figure {
+  display: grid;
+  gap: 2px;
+  background: var(--paper);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 12px 15px;
+}
+.cost-figure strong {
+  font-size: 20px;
+  font-variant-numeric: tabular-nums;
+  color: var(--teal-black);
+}
+.cost-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+}
+.cost-figure small {
+  font-size: 11px;
+  color: var(--muted);
+}
+.cost-live {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--green-deep);
+  font-variant-numeric: tabular-nums;
+}
 .steps {
   display: grid;
   gap: 10px;

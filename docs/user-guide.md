@@ -290,7 +290,10 @@ others:
 ### Approve and pull
 
 The bar at the bottom says how many sections are selected, how many are already in your library,
-how many page loads the rest will take and about how long that is at your pacing. Choose **Approve &
+how many page loads the rest will take and about how long that is at your pacing. It also says what
+Claude may cost: nothing for a section the app finds by itself, the most it can cost if every pull
+needed Claude's help, and, once you have 10 finished pulls, about what it is likely to cost at the
+rate of your recent pulls. If Claude drafted the plan, it says what drafting cost. Choose **Approve &
 run** to send the ticked sections to the queue. Nothing is pulled before that. **Save draft** keeps
 the plan for later.
 
@@ -357,6 +360,33 @@ page that is already open is still pulled, because it needs no page load.
 
 **Pause all** stops everything at once. A pull that was running goes back to waiting. Choose
 **Resume** to carry on.
+
+### What Claude costs
+
+Most pulls cost nothing in Claude. Claude is asked about a pull only when the app cannot find its
+page: first to search the code's contents, then, if **Let Claude look at the page** is on, to look at
+the page. Unlike your own requests, both have fixed token budgets that no setting changes, so one
+pull can cost only so much: with Claude Sonnet 5.5 and the look on, about $4.55 at most. If a search
+uses up its budget, the pull stops for you like one CodePull could not find.
+
+While pulls are waiting or running, the **Claude cost** panel shows three figures, which update as
+each of Claude's replies comes in:
+
+- **Spent so far**: what Claude has cost on these pulls, and the tokens.
+- **Likely for the rest**: the pulls still to run, at what Claude cost per pull over your last 200
+  finished pulls. It appears once 10 have finished.
+- **At most for the rest**: the pulls still to run, each at the most Claude can cost on one pull.
+
+The panel covers every plan and request with pulls still open. Filter the queue by plan to see one
+plan's figures. While Claude works on a pull, a line under the figures names it and shows its cost so
+far, and the same line appears on the pull. A pull Claude was asked about keeps its cost, and each
+plan's progress line shows its total. **Claude settings** opens Settings, where the line under the
+limits shows the most one pull can cost with the model and the look switch as you choose them.
+
+These are estimates from the price list in the app, not a bill. If the list has no price for your
+model, amounts show as unknown, and so does work Claude already did on such a model (or "over" the
+part that had a price). Without an API key the queue never calls Claude: a pull it cannot find
+stops and waits for you, and the panel says so.
 
 ### Pulls that need attention
 
@@ -455,9 +485,10 @@ section's text from the page between the two marks, with the same checks as a ca
 The account window appears without taking the focus while this happens, and hides again afterwards.
 
 A section found this way is saved with **Needs review** and a note: compare where it starts and ends
-with the page before relying on it. If Claude cannot find the section in 15 steps, the pull stops
-with Claude's one-line reason. It also stops, with a reason, if Claude answers a step without
-pointing at anything, or reaches its output limit for one step.
+with the page before relying on it. If Claude cannot find the section in 15 steps, or within 100,000
+input tokens, the pull stops with Claude's one-line reason. It also stops, with a reason, if Claude
+answers a step without pointing at anything, or reaches its output limit for one step. What the look
+cost shows on the pull and in the queue's **Claude cost** panel.
 
 ## Starting over
 
