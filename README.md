@@ -404,6 +404,10 @@ starts and the block where it ends, or ask to scroll. The app checks each choice
   with the same checks. A start that is not the requested section is refused, and Claude is told why.
 - At most 15 steps and 4 page loads for one pull. One screenshot goes with each request; none is
   saved.
+- Each step asks Claude for exactly one pointing choice. Claude thinks before it points, so a step may
+  use up to 16,000 output tokens, or the model's own limit if that is lower. On models that offer it,
+  each step uses low effort to stay quick. The look stops with a reason if Claude answers without
+  pointing, or reaches that limit in one step.
 - While it looks, the account window is shown without taking the focus, because a hidden window draws
   nothing. It is hidden again afterwards.
 

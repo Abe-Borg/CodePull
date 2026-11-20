@@ -237,6 +237,8 @@ export interface Model {
   maxOutputTokens?: number;
   /** Whether the Models API reports support for the effort control. */
   effort?: boolean;
+  /** Whether the Models API reports support for strict tool schemas. Absent when not reported. */
+  structuredOutputs?: boolean;
 }
 export interface RunQuestion {
   text: string;

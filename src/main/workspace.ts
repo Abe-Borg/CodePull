@@ -341,7 +341,8 @@ export class Workspace implements Omit<Bridge, 'subscribe'> {
     const settings = this.store.settings();
     if (!settings.visualFallback) return;
     const key = await this.apiKey();
-    if (!key || !this.store.models().some((m) => m.id === settings.model)) return;
+    const model = this.store.models().find((m) => m.id === settings.model);
+    if (!key || !model) return;
     const accountId = job.accountId;
     const account = this.store.account(accountId);
     const t = captureTarget(job.target);
@@ -393,6 +394,7 @@ export class Workspace implements Omit<Bridge, 'subscribe'> {
           client:
             (this.options.clientFactory as ((k: string) => never) | undefined)?.(key) ?? clientFor(key),
           model: settings.model,
+          modelInfo: model,
           secrets: [key, ...this.sitePasswords.values()],
           pricing: this.assets.pricing,
           target: t,
