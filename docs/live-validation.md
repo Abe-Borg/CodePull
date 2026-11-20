@@ -17,7 +17,7 @@ wants something from you.
 ## Before you start
 
 1. Install and start the app (see the README).
-2. In Settings, read and accept the source-access notice. Leave the pacing at its defaults.
+2. In Settings, leave the pacing at its defaults.
 3. Add an account, open its window and sign in by hand.
 
 The app opens the pages itself. Watch the first pulls with **Show the account window while CodePull

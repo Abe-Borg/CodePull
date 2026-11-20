@@ -2,32 +2,32 @@ import type { RunUsage, Settings } from '../shared/bridge';
 import type { RunKind } from './safety';
 import type { Pricing } from './services';
 
-/** Hard stops for one run. A user who chooses to continue is granted one more allowance of the same size. */
+/**
+ * Hard stops for one run. A user who chooses to continue is granted one more allowance of the same
+ * size. Tokens are not capped here: each call may use the model's whole output, and what a run sends
+ * is bounded by its steps (see `docs/adr/0007-claude-tool-loop.md`).
+ */
 export interface Limits {
   maxIterations: number;
-  /** Cumulative prompt tokens across all calls, cached or not. */
-  maxInputTokens: number;
-  maxOutputTokens: number;
   /** Time the run spends working. Waiting for the user's answer does not count. */
   wallClockMs: number;
   maxToolErrorsInARow: number;
-  /** Output ceiling for one model call, before the model's own maximum is applied. */
-  maxTokensPerCall: number;
+  /** Output ceiling for one model call when the Models API did not report the model's own. */
+  fallbackTokensPerCall: number;
 }
 
 export const wallClockMs = 15 * 60_000;
 export const maxToolErrorsInARow = 3;
+/** Used only when the Models API reports no output maximum. Calls are streamed, so size is safe. */
+export const fallbackTokensPerCall = 64_000;
 
 export function limitsFor(kind: RunKind, settings: Settings): Limits {
   const b = settings.budgets;
-  const plan = kind === 'project_plan';
   return {
-    maxIterations: plan ? b.planIterations : b.requestIterations,
-    maxInputTokens: plan ? b.planInputTokens : b.requestInputTokens,
-    maxOutputTokens: plan ? b.planOutputTokens : b.requestOutputTokens,
+    maxIterations: kind === 'project_plan' ? b.planIterations : b.requestIterations,
     wallClockMs,
     maxToolErrorsInARow,
-    maxTokensPerCall: plan ? 32_000 : 16_000,
+    fallbackTokensPerCall,
   };
 }
 
@@ -89,7 +89,7 @@ export function addUsage(
   return next;
 }
 
-export type BudgetStop = 'iterations' | 'input_tokens' | 'output_tokens' | 'wall_clock';
+export type BudgetStop = 'iterations' | 'wall_clock';
 
 /** Which limit, if any, the run has reached with the allowances granted so far. */
 export function budgetStop(
@@ -100,9 +100,6 @@ export function budgetStop(
 ): BudgetStop | undefined {
   const granted = Math.max(1, allowances);
   if (usage.iterations >= limits.maxIterations * granted) return 'iterations';
-  if (usage.input + usage.cacheRead + usage.cacheWrite >= limits.maxInputTokens * granted)
-    return 'input_tokens';
-  if (usage.output >= limits.maxOutputTokens * granted) return 'output_tokens';
   if (activeMs >= limits.wallClockMs * granted) return 'wall_clock';
   return undefined;
 }
@@ -111,11 +108,7 @@ export function describeStop(stop: BudgetStop, limits: Limits): string {
   const n = (value: number) => value.toLocaleString('en-US');
   switch (stop) {
     case 'iterations':
-      return `its limit of ${n(limits.maxIterations)} tool rounds`;
-    case 'input_tokens':
-      return `its limit of ${n(limits.maxInputTokens)} input tokens`;
-    case 'output_tokens':
-      return `its limit of ${n(limits.maxOutputTokens)} output tokens`;
+      return `its limit of ${n(limits.maxIterations)} steps`;
     case 'wall_clock':
       return `its time limit of ${n(Math.round(limits.wallClockMs / 60_000))} minutes`;
   }

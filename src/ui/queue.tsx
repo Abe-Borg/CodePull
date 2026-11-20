@@ -202,14 +202,6 @@ export function QueuePage() {
         }
       />
       <div className="stack">
-        {!state.settings.acceptedTerms && (
-          <Notice tone="warn">
-            Nothing is pulled until you accept the source-access notice.{' '}
-            <button className="plain-link" onClick={() => navigate('Settings')}>
-              Review it in Settings <ArrowRight size={12} />
-            </button>
-          </Notice>
-        )}
         {paced.length > 0 && (
           <section aria-label="Pacing">
             <div className="section-heading">
@@ -326,7 +318,6 @@ export function QueuePage() {
               // When nothing else explains the wait, show what the last check said.
               const unsure =
                 !held &&
-                state.settings.acceptedTerms &&
                 j.status === 'queued' &&
                 !j.notBefore &&
                 owner?.status === 'unconfirmed' &&

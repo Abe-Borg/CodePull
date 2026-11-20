@@ -291,7 +291,7 @@ export class Workspace implements Omit<Bridge, 'subscribe'> {
    */
   private async findPage(job: Job, signal: AbortSignal): Promise<string | undefined> {
     const settings = this.store.settings();
-    if (!settings.acceptedTerms || !(await this.apiKey())) return;
+    if (!(await this.apiKey())) return;
     if (!this.store.models().some((m) => m.id === settings.model)) return;
     const t = job.target;
     const { runId, done } = this.runtime.start({
@@ -339,7 +339,7 @@ export class Workspace implements Omit<Bridge, 'subscribe'> {
    */
   private async lookAtPage(job: Job, signal: AbortSignal): Promise<string | undefined> {
     const settings = this.store.settings();
-    if (!settings.visualFallback || !settings.acceptedTerms) return;
+    if (!settings.visualFallback) return;
     const key = await this.apiKey();
     if (!key || !this.store.models().some((m) => m.id === settings.model)) return;
     const accountId = job.accountId;
@@ -577,7 +577,7 @@ export class Workspace implements Omit<Bridge, 'subscribe'> {
       return (await safeStorage.decryptStringAsync(readFileSync(this.keyFile))).result;
     return undefined;
   }
-  private runView(r: RunRecord): AgentRun {
+  private runView(r: RunRecord, dismissed = new Set<string>()): AgentRun {
     return {
       id: r.id,
       kind: r.kind,
@@ -593,6 +593,7 @@ export class Workspace implements Omit<Bridge, 'subscribe'> {
       model: r.model,
       createdAt: r.createdAt,
       updatedAt: r.updatedAt,
+      dismissed: dismissed.has(r.id),
     };
   }
   async state(): Promise<State> {
@@ -626,7 +627,10 @@ export class Workspace implements Omit<Bridge, 'subscribe'> {
       },
       version: app.getVersion(),
       sampleAvailable: true,
-      runs: this.store.runs.list(12).map((r) => this.runView(r)),
+      runs: (() => {
+        const dismissed = this.store.dismissedRuns();
+        return this.store.runs.list(12).map((r) => this.runView(r, dismissed));
+      })(),
       automation: {
         sitePaused: this.scheduler.sitePaused,
         activeWorkers: this.scheduler.activeWorkers(),
@@ -683,8 +687,6 @@ export class Workspace implements Omit<Bridge, 'subscribe'> {
       if (model && !models.some((m) => m.id === model)) throw Error('Select a model your key can use.');
     this.store.set('preferences', mergeSettings(this.store.settings(), values));
     this.log('app', 'settings.saved', { keys: Object.keys(values) });
-    // Withdrawing the notice is a stop, not a wind-down: the pull in flight returns to the queue.
-    if (values.acceptedTerms === false) this.haltWorkers();
     if (values.showBrowser !== undefined) this.unwatched.clear();
     this.scheduler.wake();
     this.changed();
@@ -698,8 +700,6 @@ export class Workspace implements Omit<Bridge, 'subscribe'> {
    * tools and catalog reads, checked again under every automated page load.
    */
   private halted(): string | undefined {
-    const s = this.store.settings();
-    if (!s.acceptedTerms) return 'Review and accept the source-access notice in Settings first.';
     if (this.scheduler.sitePaused)
       return 'Pulling is paused for every account: the site asked for a human check or asked CodePull to slow down. The user must resume it.';
     if (this.store.get('paused', false)) return 'Pulling is paused. The user must resume the queue.';
@@ -710,12 +710,6 @@ export class Workspace implements Omit<Bridge, 'subscribe'> {
     this.browsing.add(accountId);
     this.scheduler.interrupt(accountId);
     this.pulls.interrupt(accountId);
-  }
-  private requireSiteNotice() {
-    if (!this.store.settings().acceptedTerms)
-      throw Error(
-        'Review the source-access notice in Settings before opening or pulling from a live source.',
-      );
   }
   private resolver() {
     return { catalog: this.siteCatalog, store: this.store, adapter: this.adapter };
@@ -765,7 +759,6 @@ export class Workspace implements Omit<Bridge, 'subscribe'> {
    */
   async harvest(input: HarvestRequest): Promise<Plan> {
     const req = harvestRequest.parse(input);
-    this.requireSiteNotice();
     this.store.account(req.accountId);
     const saved = this.siteCatalog.facts('upcodes', req.jurisdiction, req.codeId);
     const toc =
@@ -933,8 +926,6 @@ export class Workspace implements Omit<Bridge, 'subscribe'> {
       return run.id;
     }
     const settings = this.store.settings();
-    if (!settings.acceptedTerms)
-      throw Error('Review and accept the data-use notice in Settings to use Claude.');
     if (!(await this.apiKey()))
       throw Error('Add your Anthropic API key in Settings, or enter an exact section.');
     const model = req.mode === 'project' ? settings.plannerModel || settings.model : settings.model;
@@ -1130,7 +1121,6 @@ export class Workspace implements Omit<Bridge, 'subscribe'> {
         this.store.defaultAccount(a.id);
         break;
       case 'open':
-        this.requireSiteNotice();
         this.yieldTo(a.id);
         try {
           await this.driver.show(
@@ -1224,7 +1214,6 @@ export class Workspace implements Omit<Bridge, 'subscribe'> {
       this.changed();
       return;
     }
-    this.requireSiteNotice();
     const a = this.store.account(j.accountId);
     if (action === 'open') {
       if (!['queued', 'blocked', 'failed'].includes(j.status))
@@ -1680,6 +1669,35 @@ export class Workspace implements Omit<Bridge, 'subscribe'> {
       await zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' }),
     );
     return true;
+  }
+  async dismiss(list: 'requests' | 'pulls', entry?: string) {
+    const which = z.enum(['requests', 'pulls']).parse(list);
+    this.store.dismiss(which, entry === undefined ? undefined : id.parse(entry));
+    this.changed();
+  }
+  /**
+   * Delete every pull, document, plan, queued job, request, bundle record and log line, without a
+   * restart. Settings, the API key, accounts, their saved passwords and their sign-in sessions stay,
+   * and so do the site catalog and any stop on an account. Files exported elsewhere are not touched.
+   */
+  async clearContent(confirm: 'DELETE') {
+    z.literal('DELETE').parse(confirm);
+    // Nothing starts while the content goes: the queue holds, every pull in flight and every Claude
+    // run stops, and the files go only after the rows that name them.
+    this.scheduler.hold(true);
+    try {
+      if (!(await this.scheduler.settle()))
+        throw Error('A pull is still finishing. Try again in a moment.');
+      await this.runtime.stopAll();
+      // A section Claude read but has not saved is held in a staging folder the file sweep skips.
+      await this.agent.dispose();
+      this.store.clearContent();
+      await this.libraryService.clearFiles();
+      this.log('app', 'content.cleared', {});
+    } finally {
+      this.scheduler.hold(false);
+      this.changed();
+    }
   }
   /** Remove everything this app stored on this computer, then quit. */
   async wipeAll(confirm: 'WIPE') {

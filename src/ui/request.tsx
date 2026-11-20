@@ -1,5 +1,6 @@
 import {
   ArrowRight,
+  ChevronDown,
   ChevronRight,
   Circle,
   CircleCheck,
@@ -12,6 +13,7 @@ import {
   LoaderCircle,
   RefreshCw,
   SlidersHorizontal,
+  X,
 } from 'lucide-react';
 import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import type { AgentRun, CatalogCode, CatalogJurisdiction, RunRequest, Target } from '../shared/bridge';
@@ -112,9 +114,8 @@ export function TargetFields({
       change({ codeId: known.codeId, ...(fillEdition ? { edition: known.edition } : {}) });
   }, [listed, value.codeId]);
   const account = state.accounts.find((a) => a.id === accountId);
-  const cannotRead = !state.settings.acceptedTerms
-    ? 'Accept the source-access notice in Settings to read the list from UpCodes.'
-    : !account || ['needs_login', 'expired', 'blocked'].includes(account.status)
+  const cannotRead =
+    !account || ['needs_login', 'expired', 'blocked'].includes(account.status)
       ? 'Choose a signed-in account to read the list from UpCodes.'
       : '';
   function readFromSite() {
@@ -372,7 +373,7 @@ export function SourceUrlField({ value, change }: { value: string; change: (valu
   );
 }
 
-/** The three things a new workspace needs, each with its real state. */
+/** The two things a new workspace needs, each with its real state. */
 export function SetupChecklist({ compact = false }: { compact?: boolean }) {
   const { state, navigate } = useWorkspace();
   const signedIn = state.accounts.filter((a) => a.status === 'ok').length;
@@ -399,15 +400,6 @@ export function SetupChecklist({ compact = false }: { compact?: boolean }) {
       detail:
         'Needed for plain-language requests and project plans. The library and exact section requests work without a key.',
       action: state.hasKey ? 'Manage key' : 'Add key',
-      page: 'Settings',
-    },
-    {
-      id: 'notice',
-      done: state.settings.acceptedTerms,
-      title: 'Source-access notice',
-      status: state.settings.acceptedTerms ? 'Accepted' : 'Not reviewed yet',
-      detail: 'Confirm you may access and export the material you pull.',
-      action: 'Review notice',
       page: 'Settings',
     },
     {
@@ -464,6 +456,66 @@ export function SetupChecklist({ compact = false }: { compact?: boolean }) {
   );
 }
 
+/** A yes/no remembered on this computer, for how the home screen is laid out. */
+function useRemembered(key: string, initial: boolean) {
+  const [value, setValue] = useState(() => {
+    try {
+      const saved = localStorage.getItem(key);
+      return saved === null ? initial : saved === '1';
+    } catch {
+      return initial;
+    }
+  });
+  const change = (next: boolean) => {
+    setValue(next);
+    try {
+      localStorage.setItem(key, next ? '1' : '0');
+    } catch {
+      // It holds until CodePull closes.
+    }
+  };
+  return [value, change] as const;
+}
+
+/** A list on the home screen that can be folded away. The choice is remembered. */
+function HomeSection({
+  title,
+  remember,
+  actions,
+  children,
+}: {
+  title: string;
+  /** Where the folded state is remembered. */
+  remember: string;
+  actions?: ReactNode;
+  children: ReactNode;
+}) {
+  const [collapsed, setCollapsed] = useRemembered(remember, false);
+  const id = useId();
+  return (
+    <section aria-label={title}>
+      <div className="section-heading">
+        <h2>
+          <button
+            type="button"
+            className="section-toggle"
+            aria-expanded={!collapsed}
+            aria-controls={id}
+            onClick={() => setCollapsed(!collapsed)}
+          >
+            {collapsed ? <ChevronRight size={16} /> : <ChevronDown size={16} />}
+            {title}
+          </button>
+        </h2>
+        {!collapsed && actions && <span className="actions">{actions}</span>}
+      </div>
+      <div id={id} hidden={collapsed}>
+        {children}
+      </div>
+    </section>
+  );
+}
+
 const acknowledged = 'codepull.project-notes-notice';
 function readAcknowledged() {
   try {
@@ -474,7 +526,8 @@ function readAcknowledged() {
 }
 
 export function RequestPage() {
-  const { state, busy, startRun, shownRun, showRun, openSample, openPull, navigate } = useWorkspace();
+  const { state, busy, run, startRun, shownRun, showRun, openSample, openPull, navigate } =
+    useWorkspace();
   const [mode, setMode] = useState<RunRequest['mode']>('quick');
   const [whole, setWhole] = useState(false);
   const [modeSelected, setModeSelected] = useState(false);
@@ -552,11 +605,19 @@ export function RequestPage() {
   const shown =
     state.runs.find((r) => r.id === shownRun) ??
     state.runs.find((r) => r.status === 'running' || r.status === 'awaiting_user');
-  const recent = state.pulls.filter((p) => p.status !== 'deleted').slice(0, 4);
-  // A key is optional, so the checklist steps aside once the notice is accepted and an account is signed in.
-  const setupDone =
-    state.settings.acceptedTerms &&
-    state.accounts.some((a) => a.status === 'ok' || a.status === 'unconfirmed');
+  const listedRuns = state.runs.filter((r) => !r.dismissed);
+  const working = (r: AgentRun) => r.status === 'running' || r.status === 'awaiting_user';
+  const listedPulls = state.pulls.filter((p) => p.status !== 'deleted' && !p.dismissed);
+  const recent = listedPulls.slice(0, 4);
+  /** Off the home screen only: a pull stays in the library, a request keeps its plan and pulls. */
+  const dismiss = (list: 'requests' | 'pulls', id?: string) => {
+    if (list === 'requests' && (!id || id === shown?.id) && !(shown && working(shown))) showRun('');
+    void run(id ? 'Removing from the list…' : 'Clearing the list…', () =>
+      window.codepull.dismiss(list, id),
+    );
+  };
+  // A key is optional, so the checklist steps aside once an account is signed in.
+  const setupDone = state.accounts.some((a) => a.status === 'ok' || a.status === 'unconfirmed');
   const pace = state.settings.pacing;
   const segmented = (
     <div className="segmented" role="group" aria-label="Kind of request">
@@ -738,14 +799,26 @@ export function RequestPage() {
               </div>
             </form>
           )}
-          {shown && <RunPanel key={shown.id} run={shown} reuse={reuse} />}
-          {state.runs.length > 0 && (
-            <section>
-              <div className="section-heading">
-                <h2>Recent requests</h2>
-              </div>
+          {shown && <RunPanel key={shown.id} run={shown} reuse={reuse} close={() => showRun('')} />}
+          {listedRuns.length > 0 && (
+            <HomeSection
+              title="Recent requests"
+              remember="codepull.home.requests-collapsed"
+              actions={
+                listedRuns.some((r) => !working(r)) && (
+                  <button
+                    className="plain-link"
+                    disabled={!!busy}
+                    title="Takes every finished request off this list. Plans, pulls and costs stay."
+                    onClick={() => dismiss('requests')}
+                  >
+                    Clear list
+                  </button>
+                )
+              }
+            >
               <div className="panel">
-                {state.runs.slice(0, 8).map((r) => {
+                {listedRuns.slice(0, 8).map((r) => {
                   const status = runStatus[r.status];
                   return (
                     <div className="list-row" key={r.id}>
@@ -769,19 +842,44 @@ export function RequestPage() {
                       >
                         {shown?.id === r.id ? 'Showing' : 'Show'}
                       </button>
+                      {!working(r) && (
+                        <button
+                          className="icon-button"
+                          disabled={!!busy}
+                          aria-label="Remove this request from the list"
+                          title="Remove from this list. Its plan, pulls and cost stay."
+                          onClick={() => dismiss('requests', r.id)}
+                        >
+                          <X size={14} />
+                        </button>
+                      )}
                     </div>
                   );
                 })}
               </div>
-            </section>
+            </HomeSection>
           )}
-          <section>
-            <div className="section-heading">
-              <h2>Recent pulls</h2>
-              <button className="plain-link" onClick={() => navigate('Library')}>
-                Open library <ArrowRight size={13} />
-              </button>
-            </div>
+          <HomeSection
+            title="Recent pulls"
+            remember="codepull.home.pulls-collapsed"
+            actions={
+              <>
+                {recent.length > 0 && (
+                  <button
+                    className="plain-link"
+                    disabled={!!busy}
+                    title="Takes every pull off this list. They all stay in the library."
+                    onClick={() => dismiss('pulls')}
+                  >
+                    Clear list
+                  </button>
+                )}
+                <button className="plain-link" onClick={() => navigate('Library')}>
+                  Open library <ArrowRight size={13} />
+                </button>
+              </>
+            }
+          >
             <div className="panel">
               {recent.length ? (
                 recent.map((p) => (
@@ -802,15 +900,28 @@ export function RequestPage() {
                     ) : (
                       <Badge value="Verified" tone="good" />
                     )}
+                    <button
+                      className="icon-button"
+                      disabled={!!busy}
+                      aria-label="Remove this pull from the list"
+                      title="Remove from this list. The pull stays in the library."
+                      onClick={() => dismiss('pulls', p.id)}
+                    >
+                      <X size={14} />
+                    </button>
                   </div>
                 ))
+              ) : state.pulls.some((p) => p.status !== 'deleted') ? (
+                <Empty icon={LibraryBig} title="List cleared">
+                  New pulls appear here. Everything you pulled is still in the library.
+                </Empty>
               ) : (
                 <Empty icon={LibraryBig} title="Nothing pulled yet">
                   Finished pulls appear here with their source and pull date.
                 </Empty>
               )}
             </div>
-          </section>
+          </HomeSection>
         </div>
         <div className="stack side-stack">
           {setupDone && <SetupChecklist compact />}

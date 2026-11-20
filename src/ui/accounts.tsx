@@ -1,5 +1,4 @@
 import {
-  ArrowRight,
   Check,
   Eraser,
   ExternalLink,
@@ -20,7 +19,7 @@ import { useWorkspace } from './context';
 import { accountStatus, isOpen, plural } from './format';
 
 export function AccountsPage() {
-  const { state, busy, run, notify, error, navigate } = useWorkspace();
+  const { state, busy, run, notify, error } = useWorkspace();
   const [editor, setEditor] = useState<Account | 'new' | null>(null);
   const [name, setName] = useState('');
   const [remove, setRemove] = useState<Account | null>(null);
@@ -53,15 +52,6 @@ export function AccountsPage() {
         }
       />
       <div className="stack">
-        {!state.settings.acceptedTerms && (
-          <Notice tone="warn">
-            Accept the source-access notice before you open an account window.{' '}
-            <button className="plain-link" onClick={() => navigate('Settings')}>
-              Review it in Settings
-              <ArrowRight size={12} />
-            </button>
-          </Notice>
-        )}
         <Notice live={false}>
           You sign in once in the account window. Save the account&rsquo;s password here as well, and
           CodePull signs it in again by itself when the site signs it out, so pulls keep running while

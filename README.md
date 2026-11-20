@@ -151,24 +151,35 @@ Handbook*, so you can see a pull, its checks and its exports without touching an
 
 ## First run
 
-The **New request** screen shows a short checklist. Do the three steps once.
+The **New request** screen shows a short checklist. Do the two steps once.
 
-1. **Source-access notice.** Choose **Review notice**. In **Settings → Source access**, read the
-   notice, tick **I have read this notice, and I may access and export the material I pull**, and
-   choose **Save settings**. Nothing touches the site before this. The notice also states UpCodes' own
-   position on automated access; see [How pulls run](#how-pulls-run).
-2. **UpCodes account.** Choose **Add account**, give it a name such as "Work subscription", then
+1. **UpCodes account.** Choose **Add account**, give it a name such as "Work subscription", then
    **Open sign-in window**. Sign in to UpCodes as you normally do. The window's toolbar says when the
    app can see you are signed in. Choose **Done**. To let the app sign in again by itself when UpCodes
    signs you out, choose **Save password…** on the account and enter your UpCodes email and password.
    This is optional; see [Saved passwords](#saved-passwords).
-3. **Anthropic API key (optional).** In **Settings → Claude**, paste a key and choose **Save key**. The
+2. **Anthropic API key (optional).** In **Settings → Claude**, paste a key and choose **Save key**. The
    app lists the Claude models your key can use and picks one for requests and one for project plans.
    You can change both. Without a key you can still pull by section number or page address, and use
    the library.
 
 The key is encrypted by Windows and kept on this computer. If your system offers no encryption, the
 key is held only until you close the app.
+
+## The home screen
+
+**New request** is the home screen. Choosing the CodePull name or icon at the top of the sidebar, or
+**Workspace** at the start of the path above each screen, brings you back to it from anywhere.
+
+Below the request form it lists **Recent requests** and **Recent pulls**.
+
+- Choose a list's title to fold it away or open it again. The app remembers which lists you folded.
+- **×** on a row takes that one entry off the list. **Clear list** takes them all off. This only
+  tidies the home screen: a pull stays in the library, and a request keeps its plan, its pulls and
+  its cost. A request that is still working or waiting for your answer stays on the list until it
+  ends. New requests and new pulls appear as usual.
+- The panel that shows a request's progress has a **×** once the request has ended. A request that
+  is still working keeps its panel.
 
 ## Pull a section
 
@@ -341,12 +352,12 @@ itself.
 
 UpCodes asks automated tools not to access its site: its robots.txt turns away every automated agent
 except a few named crawlers. Opening pages automatically may be against your subscription terms and
-could put your account at risk. The source-access notice you accept once says so. Use the app only if
-UpCodes has told you it is acceptable for your account, or you accept that risk.
+could put your account at risk. Use the app only if UpCodes has told you it is acceptable for your
+account, or you accept that risk.
 [UpCodes: access and terms](docs/compliance/upcodes.md) has a note you can send them.
 
-**Pause all** stops every pull at once; withdrawing the source-access notice does too. The pull that
-was running returns to waiting and loses nothing.
+**Pause all** stops every pull at once. The pull that was running returns to waiting and loses
+nothing.
 
 If you tick **Show the account window while CodePull is pulling**, you can watch. The window is for
 watching: its address bar is inactive while the app is working.
@@ -373,7 +384,7 @@ sign-in form, then lets the pull continue. It does this once per sign-out.
   human check, sends the account to Google, Microsoft or Apple to sign in, or signs it out again
   within half an hour. None of these is retried by itself.
 - **Change password…** replaces it. **Forget password** deletes it. Removing the account deletes it
-  too, and so does **Wipe all data**.
+  too, and so does **Wipe all data**. **Delete all content** keeps it.
 
 If your computer offers no encryption for saved passwords (some Linux desktops without a keyring),
 the app does not keep one, and says so.
@@ -419,9 +430,38 @@ number or page address never uses it.
 Claude cannot open an address, type or sign in. It names pages by references the app gives it, and on
 a screenshot it can only point at the numbers the app drew.
 
-Each piece of work has limits on steps and tokens. At a limit it stops and asks whether to continue.
-The top bar shows tokens and an estimated cost for the month. The estimate comes from a price list in
-`assets/pricing.json`. Your Anthropic account shows what you are actually charged.
+Tokens are not capped by the app. Each piece of work has a limit on its steps, and pauses after 15
+minutes of work; at either it stops and asks whether to continue. The top bar shows tokens and an
+estimated cost for the month. The estimate comes from a price list in `assets/pricing.json`. Your
+Anthropic account shows what you are actually charged.
+
+### How much Claude reads at a time
+
+Each request or plan is one conversation with Claude. A **step** is one call: Claude reads everything
+so far and answers with the tools it wants to use, and the app runs them and adds the results. The
+whole conversation is sent again with each step, so it grows with every step. What keeps it small:
+
+- **Tools return references and short facts, not pages.** A page is identified by a reference
+  number, never its address. A section comes back as its number, heading and counts, never its text.
+  Every tool result has a size cap of 1 to 8 KB (roughly 250 to 2,000 tokens); a longer list is
+  shortened and marked as cut. An excerpt, only at **Outlines and short excerpts**, is at most 800
+  characters.
+- **Site notes are capped at 4 KB** before they go into Claude's instructions.
+- **Claude's instructions and tools are sent first and cached.** Anthropic keeps them, and the
+  conversation so far, for a few minutes, so each step pays a fraction of the price for what it
+  repeats.
+- **Steps bound everything.** A typical request's tool results come to tens of kilobytes. Claude
+  may call several tools in one step and nothing caps how many, but each result is capped and the
+  step limit caps the steps, so the conversation stays well below what current models can hold.
+- **A finished conversation is shortened when it is stored:** Claude's reasoning is removed and each
+  tool result older than the last six turns is reduced to one line.
+- **The screenshot fallback sends one screenshot at a time.** Earlier ones are replaced by a line.
+
+Where it could still grow too large: your request or project notes go out whole with every step (the
+app does not cut them); Claude's own reasoning stays in the conversation, and with no output cap one
+long step can add a lot; and a request you keep continuing past its step limit keeps adding to the
+same conversation. If Claude runs out of room to answer or to read, the request ends with **Claude
+reached its output or context limit before finishing. Split the request and try again.**
 
 ## Settings
 
@@ -433,22 +473,21 @@ The top bar shows tokens and an estimated cost for the month. The estimate comes
 - **Text sharing**: *Nothing from pages*, *Outlines* (default) or *Outlines and short excerpts*.
 - **Let Claude look at the page when CodePull cannot find a section on it.** Off by default. See
   [When the reader cannot place a section](#when-the-reader-cannot-place-a-section-claude-looks-at-the-page).
-- **Limits for one piece of work**:
+- **Limits for one piece of work**. Tokens are not capped: each call to Claude may use the model's
+  whole output. These limits stop a request that goes in circles. When one is reached, the app stops
+  and asks whether to continue with another allowance of the same size.
 
-| Limit | Default | Range |
-|---|---|---|
-| Steps for one request | 14 | 2 to 40 |
-| Input tokens for one request | 150,000 | 20,000 to 2,000,000 |
-| Output tokens for one request | 24,000 | 2,000 to 200,000 |
-| Steps for one project plan | 24 | 2 to 60 |
-| Input tokens for one project plan | 400,000 | 40,000 to 4,000,000 |
-| Output tokens for one project plan | 64,000 | 4,000 to 400,000 |
-| Largest plan Claude may draft | 30 sections | 1 to 60 |
+| Limit | Default | Range | What it means |
+|---|---|---|---|
+| Steps for one request | 14 | 2 to 40 | One step is one call to Claude: it reads what its tools found and decides what to do next. A quick pull usually takes 3 to 6 |
+| Steps for one project plan | 24 | 2 to 60 | A plan takes more: reading the notes, recording the facts, checking each code, then drafting |
+| Largest plan Claude may draft | 30 sections | 1 to 60 | The most sections Claude may put in one plan. Sections past it are left out and Claude is told which. You review every item before anything is pulled |
 
-### Source access
+A request also pauses to ask after 15 minutes of work. Time spent waiting for your answer does not
+count.
 
-- The source-access notice and its checkbox. The notice includes UpCodes' own position on automated
-  access.
+### Pulling
+
 - **Show the account window while CodePull is pulling**.
 - **Capture the adopting-agency table and print it in documents, when a section has one.** Off by
   default: the table is kept with the pull but not printed.
@@ -477,6 +516,11 @@ limits.
 
 - **Export diagnostics** saves a zip with the app version, your settings, the state of the queue and
   the activity log. It holds no code text, no passwords and no API key.
+- **Delete all content** deletes every pull and document, every plan, the pull queue, every request
+  and the activity log, without a restart. It keeps your settings, your API key, your accounts with
+  their saved passwords and sign-ins, the code lists the app has read, and this month's Claude usage.
+  Pulls in progress stop first. You type DELETE to confirm. Files you exported elsewhere are not
+  touched.
 - **Wipe all data** deletes every pull, document and plan, the activity log, your saved API key, saved
   site passwords and the browser sessions of all accounts, then restarts. Files you exported elsewhere are not touched.
 
@@ -500,16 +544,16 @@ They hold code text you are licensed to read. They hold no passwords.
 There is no telemetry, no crash reporting and no update check. The app talks to UpCodes, and to
 Anthropic when you use Claude. Nothing else.
 
-### If you used version 0.1
+### If you used an earlier version
 
 This version opens the same data folder, so your accounts, plans, queue and library are there when it
-starts. The first start copies the database to `app.db.bak-3` beside it, then updates it. Three things
-to know afterwards:
+starts. Before it updates the database, the first start copies it to `app.db.bak-<n>` beside it,
+where `<n>` is the number of the last update the old version applied. Things to know afterwards:
 
-- **You are asked to accept the source-access notice again.** It now says that the app opens pages
-  by itself, and what UpCodes says about that. Nothing touches the site until you accept it.
-- **Pulls that were waiting are still waiting**, each on the account it had. Once you accept the
-  notice they run by themselves, unless you had paused the queue: a paused queue stays paused.
+- **There is no source-access notice any more, and no token limit.** Settings from an earlier version
+  are read without them. Your step limits and plan size are kept.
+- **Pulls that were waiting are still waiting**, each on the account it had, and run by themselves
+  unless you had paused the queue: a paused queue stays paused.
 - **Requests you made to Claude in 0.1 are closed and no longer listed.** The plans they drafted are
   kept, and their tokens still count in the month's total. A question 0.1 was waiting on cannot be
   answered here. Ask again from **New request**.
@@ -529,7 +573,9 @@ to know afterwards:
 - **A screen says it could not be shown.** Nothing was changed. Choose **Try again**, or go to another
   screen: the others keep working. If it comes back, use **Settings → Advanced → Export diagnostics**
   and keep the line under "Details".
-- **Start over.** **Settings → Advanced → Wipe all data**.
+- **Start over.** **Settings → Advanced → Delete all content** clears the library, plans, queue and
+  requests and keeps your settings and sign-ins. **Wipe all data** removes everything, sign-ins and
+  key included.
 
 ## Build, test and package
 
@@ -552,10 +598,10 @@ with invented text, and against a recorded Claude.
 | `npm run test:golden` | Documents made from the sample match the reference layout |
 | `npm run test:browser` | The page reader: headings, lists, tables, amendments, gaps, selection, session and stop detection, navigation rules, two accounts kept apart |
 | `npm run test:automation` | Pulls through the queue: finding pages, pacing, chapter reuse, every stop, signing in again with a saved password (and stopping on a refused password, a verification code or a repeat sign-out), capture by hand, a whole code chapter by chapter with its chapter index, crash recovery |
-| `npm run test:batch` | Twenty sections on one account, paused, the notice withdrawn and closed twice mid-run, and a combined PDF of all twenty |
+| `npm run test:batch` | Twenty sections on one account, paused and closed twice mid-run, and a combined PDF of all twenty |
 | `npm run test:visual` | The screenshot fallback with a recorded Claude: numbered marks, refused links, a linked chapter, a wrong start refused by the reader, the pull saved for review |
-| `npm run test:workflow` | The whole product with a recorded Claude: request, question, project plan, approval, cross-references, bundle and its combined PDF, and a reissue pass that loads no page |
-| `npm run test:review` | The screens, including saving and forgetting a password, the screenshot-fallback switch, and a whole code drafted with its estimate |
+| `npm run test:workflow` | The whole product with a recorded Claude: request, question, project plan, approval, cross-references, bundle and its combined PDF, a reissue pass that loads no page, and deleting all content while the key, settings, accounts and sign-ins stay |
+| `npm run test:review` | The screens, including saving and forgetting a password, the screenshot-fallback switch, a whole code drafted with its estimate, the home lists folded and cleared, and the brand and breadcrumb leading home |
 | `npm run test:fidelity` | What the page prints is what the documents print: the formatting checklist, keep-with-next pagination, figures and equations as pictures, whole chapters and appendices, reproducible documents and a reissue pass, review pictures, site chrome inside a section, and wide, long and spanned tables. Each document is read back: the PDF with pdf.js (fonts, sizes, positions), the Word file as XML |
 
 Every rule in [What it never does](#what-it-never-does) has a test named for it. Search `test/` for

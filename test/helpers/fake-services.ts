@@ -402,7 +402,6 @@ export const testModels: Model[] = [
 export function settingsWith(patch: Partial<Settings> = {}): Settings {
   return {
     ...defaultSettings,
-    acceptedTerms: true,
     model: 'model-agent',
     plannerModel: 'model-planner',
     ...patch,

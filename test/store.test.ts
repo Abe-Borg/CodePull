@@ -67,7 +67,7 @@ test('the model list is whatever the key offers, and a role falls back to the sh
 });
 test('rule_R15_pacing_enforced_below_agent: saved settings are clamped to the hard limits', (t) => {
   const { db } = workspace(t);
-  assert.equal(db.settings().acceptedTerms, false, 'nothing touches the site before the notice');
+  assert.ok(!('acceptedTerms' in db.settings()), 'there is no notice to accept');
   assert.equal(db.settings().textSharing, 'outline');
   assert.equal(db.settings().visualFallback, false, 'no screenshot goes to Claude by default');
   assert.deepEqual(db.settings().pacing, {
@@ -439,4 +439,121 @@ test("a deferred job's wait is judged on the queue's clock, not the computer's",
     undefined,
     'by the computer’s clock the wait is long over',
   );
+});
+
+function storedRun(db: Store, request: string, status: 'complete' | 'running' = 'complete') {
+  const at = now();
+  const run = {
+    id: randomUUID(),
+    kind: 'request' as const,
+    status,
+    request,
+    model: 'model-a',
+    messages: [{ role: 'user', content: request }],
+    log: [{ at, text: 'Looked up the code.' }],
+    summary: 'Done.',
+    result: { pullIds: [], jobIds: [] },
+    options: { includeDocx: false, forceRefresh: false },
+    usage: {
+      iterations: 3,
+      input: 1200,
+      output: 300,
+      cacheRead: 5000,
+      cacheWrite: 800,
+      estCostUsd: 0.25,
+    },
+    promptHash: 'h',
+    createdAt: at,
+    updatedAt: at,
+  };
+  db.runs.create(run);
+  return run.id;
+}
+
+test('the home lists drop an entry or all of them, and nothing else changes', (t) => {
+  const { db } = workspace(t),
+    account = db.addAccount('A');
+  const one = result(account, 'First.');
+  const two = result(account, 'Second.', { ...target, section: '40.3' });
+  db.tx(() => {
+    db.saveResult(one);
+    db.saveResult(two);
+  });
+  db.dismiss('pulls', one.id);
+  assert.deepEqual(
+    db
+      .pulls()
+      .map((p) => [p.id, p.dismissed])
+      .sort(),
+    [
+      [one.id, true],
+      [two.id, false],
+    ].sort(),
+  );
+  db.dismiss('pulls');
+  assert.ok(db.pulls().every((p) => p.dismissed));
+  assert.equal(db.pulls().length, 2, 'every pull stays in the library');
+
+  const done = storedRun(db, 'fire pump power');
+  const working = storedRun(db, 'still going', 'running');
+  assert.throws(() => db.dismiss('requests', working), /still working/);
+  db.dismiss('requests');
+  assert.deepEqual([...db.dismissedRuns()], [done], 'a request still working stays listed');
+  assert.equal(db.runs.list(10).length, 2, 'a dismissed request keeps its record');
+});
+
+test('deleting all content keeps accounts, settings, the catalog and the month’s usage', (t) => {
+  const { db, reopen } = workspace(t),
+    account = db.addAccount('Engineering');
+  db.set('preferences', mergeSettings(db.settings(), { stalenessDays: 30 }));
+  db.catalogSet('upcodes', 'codes', 'california', [{ codeId: 'sample-code' }]);
+  const p = draft(db, account);
+  db.approve(p);
+  const saved = result(account, 'Example source.');
+  db.tx(() => {
+    db.saveResult(saved);
+    db.finish(jobFor(db, p).id, 'complete', 'Verified.', null, saved.id);
+  });
+  db.saveResult(result(account, 'Revised.'));
+  const runId = storedRun(db, 'project notes that mention the client');
+  db.run("INSERT INTO logs(ts,level,component,event) VALUES(?, 'info', 'queue', 'job.done')", now());
+  const usageBefore = db.one('SELECT SUM(est_cost_usd) c, SUM(output_tokens) o FROM agent_runs');
+
+  db.clearContent();
+  const count = (table: string) => Number(db.one(`SELECT count(*) n FROM ${table}`)?.n);
+  for (const table of [
+    'pulls',
+    'pulls_fts',
+    'artifacts',
+    'plans',
+    'pull_items',
+    'queue_jobs',
+    'job_items',
+    'bundles',
+    'reissues',
+    'logs',
+  ])
+    assert.equal(count(table), 0, table + ' is emptied');
+  assert.deepEqual(db.pulls(), []);
+  assert.deepEqual(db.plans(), []);
+  assert.deepEqual(db.jobs(), []);
+  assert.deepEqual(db.runs.list(10), [], 'no request is listed');
+  // The request's words and transcript are gone; its tokens and cost are kept for the totals.
+  const row = db.one('SELECT * FROM agent_runs WHERE id=?', runId)!;
+  assert.equal(row.request_text, null);
+  assert.equal(row.messages_json, '[]');
+  assert.equal(row.log_json, '[]');
+  assert.equal(row.summary, null);
+  assert.deepEqual(
+    db.one('SELECT SUM(est_cost_usd) c, SUM(output_tokens) o FROM agent_runs'),
+    usageBefore,
+  );
+
+  const after = reopen();
+  assert.deepEqual(
+    after.accounts().map((a) => a.label),
+    ['Engineering'],
+  );
+  assert.equal(after.settings().stalenessDays, 30, 'settings stay');
+  assert.ok(after.catalogGet('upcodes', 'codes', 'california'), 'the code lists read stay');
 });

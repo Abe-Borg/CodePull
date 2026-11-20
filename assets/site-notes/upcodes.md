@@ -30,8 +30,7 @@ Adoptions change. Treat these as places to look first, never as facts.
 
 ## When a browsing tool answers that the user must act
 
-- The queue may be paused, the site may have asked for a human check, or the user has not accepted
-  the source-access notice. No tool opens a page then. Resolve what you can from the library and the
+- The queue may be paused, or the site may have asked for a human check. No tool opens a page then. Resolve what you can from the library and the
   saved catalog, queue the pull with enqueue, and tell the user why it is waiting. Do not look for
   another way to reach the page.
 

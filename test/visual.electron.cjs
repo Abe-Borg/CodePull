@@ -141,7 +141,7 @@ async function exercise() {
   try {
     ws.start();
     await ws.key('set', KEY);
-    await ws.settings({ acceptedTerms: true, model: MODEL });
+    await ws.settings({ model: MODEL });
     assert.equal((await ws.state()).settings.visualFallback, false, 'the fallback starts off');
     await ws.account('add', '', 'Work subscription');
     [A] = (await ws.state()).accounts;

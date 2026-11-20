@@ -353,6 +353,8 @@ async function exercise() {
     'catalog',
     'diagnostics',
     'wipeAll',
+    'clearContent',
+    'dismiss',
     'knownReferences',
     'savePlan',
     'approve',
@@ -467,24 +469,22 @@ async function exercise() {
     await win.loadFile(page);
     await ui(pageTools);
 
-    // 1. First run: the checklist shows the real state of the three things a workspace needs.
+    // 1. First run: the checklist shows the real state of the two things a workspace needs.
     await ui(async () => {
       const t = window.t;
       await t.waitFor('the New request page', () => t.find('h1', (el) => t.text(el) === 'New request'));
       const steps = await t.waitFor('the setup checklist', () => {
         const items = t.all('[aria-label="Setup checklist"] li');
-        return items.length === 3 && items;
+        return items.length === 2 && items;
       });
       if (steps.some((li) => li.dataset.done !== 'false'))
         throw Error('A new workspace shows a finished setup step.');
       t.expect([
         'Set up CodePull',
-        '0 of 3 done',
+        '0 of 2 done',
         'Anthropic API key',
         'Not added',
         'The library and exact section requests work without a key.',
-        'Source-access notice',
-        'Not reviewed yet',
         'UpCodes account',
         'No account yet',
         'CodePull never sees your password.',
@@ -501,15 +501,18 @@ async function exercise() {
     await shot('01-request.png');
     await ui(async () => {
       const t = window.t;
-      // Without the notice, a plain-language request is refused with the reason and a way forward.
+      // There is no source-access notice anywhere: not in the checklist, not on any screen.
+      if (t.has('Source-access notice') || t.has('source-access notice'))
+        throw Error('The source-access notice is still shown.');
+      // Without a key, a plain-language request is refused with the reason and a way forward.
       await t.fill('Your request', 'fire pump power sources');
       await t.click('Start');
       await t.waitFor('the refusal', () =>
-        t.find('.global-message', (el) => t.text(el).includes('accept the data-use notice in Settings')),
+        t.find('.global-message', (el) => t.text(el).includes('Add your Anthropic API key in Settings')),
       );
       await t.fill('Your request', '');
     });
-    assert.equal(claude.state.calls.length, 0, 'nothing was sent before the notice was accepted');
+    assert.equal(claude.state.calls.length, 0, 'nothing was sent without a key');
 
     // A screen that cannot be drawn says so and leaves the other screens working. The record used
     // here is the one that used to leave the window empty: a question that is not in this
@@ -577,7 +580,7 @@ async function exercise() {
       );
     }
 
-    // 2. Settings: the key and its models, the limits, a refused value, and the notice.
+    // 2. Settings: the key and its models, the limits, a refused value, and no notice.
     const fields = await ui(async (key) => {
       const t = window.t;
       await t.click('Add key');
@@ -638,14 +641,24 @@ async function exercise() {
         note: t.text(input.closest('label').querySelector('small')),
       }));
 
-      // There is one way of working. The notice states the site's own position on automated
-      // access, and the screenshot fallback is off until the user turns it on.
+      // There is one way of working and no notice to accept. The screenshot fallback is off until
+      // the user turns it on.
       if (t.find('label.choice', (el) => /^(Assisted|Automated)/.test(t.text(el))))
         throw Error('An access-mode choice is still offered.');
+      if (document.querySelector('input[name="acceptedTerms"]') || t.has('Source-access notice'))
+        throw Error('The source-access notice is still offered.');
       t.expect([
         'CodePull opens each page for you in your own signed-in session',
-        'robots.txt asks automated tools not to access its site',
         'Let Claude look at the page when CodePull cannot find a section on it',
+      ]);
+      // Tokens are not capped. Steps and the plan size are, and each one says what it means.
+      if (document.querySelector('input[name$="InputTokens"], input[name$="OutputTokens"]'))
+        throw Error('A token limit is still offered.');
+      t.expect([
+        'Tokens are not capped',
+        'A step is one call to Claude',
+        'The most sections Claude may put in one plan.',
+        'keeps wording on a page from steering Claude',
       ]);
       if (document.querySelector('input[name="visualFallback"]').checked)
         throw Error('The screenshot fallback starts on.');
@@ -654,9 +667,8 @@ async function exercise() {
         (e) => e.message,
       );
       if (refusedMode === 'accepted') throw Error('The main process took an access-mode setting.');
-      document.querySelector('input[name="acceptedTerms"]').click();
       await t.click('Save settings');
-      await t.waitFor('the saved settings', () => t.has('Settings saved.') && t.has('Notice accepted'));
+      await t.waitFor('the saved settings', () => t.has('Settings saved.'));
       t.expect([
         'Everything is saved.',
         'What leaves this computer',
@@ -665,9 +677,22 @@ async function exercise() {
         'UpCodes reader version',
         'CodePull version',
         'Export diagnostics',
+        'Delete all content',
+        'Keeps your settings, your API key, your accounts with their saved',
         'Wipe all data',
         'never moves a pull to another account by itself',
       ]);
+      // Deleting all content is behind typing the word, and says what stays.
+      await t.click('Delete all content…');
+      const clearAll = () => t.button('Delete all content');
+      await t.waitFor('the delete dialog', () => t.has('Type DELETE to confirm'));
+      t.expect('Your settings, API key, accounts, saved passwords and sign-ins stay');
+      if (clearAll()) throw Error('Deleting is offered before the word is typed.');
+      await t.fill('Type DELETE to confirm', 'delete');
+      if (clearAll()) throw Error('Deleting accepts the wrong word.');
+      await t.fill('Type DELETE to confirm', 'DELETE');
+      await t.waitFor('the armed delete button', clearAll);
+      await t.click('Keep my content');
       // Wiping is behind typing the word.
       await t.click('Wipe all data…');
       const wipe = () => t.button('Wipe everything and restart');
@@ -701,7 +726,7 @@ async function exercise() {
         if (group === 'pacing') assert.match(field.note, /^Hard limit: /, key);
       }
     assert.equal(store.settings().pacing.minDelaySec, 12, 'the refused value was not saved');
-    assert.equal(store.settings().acceptedTerms, true);
+    assert.ok(!('acceptedTerms' in store.settings()));
     assert.equal(store.settings().visualFallback, false);
 
     // 3. An account: added, signed in by hand in its own window, confirmed with Done.
@@ -740,9 +765,9 @@ async function exercise() {
       await t.go('New request');
       const steps = await t.waitFor('the finished checklist', () => {
         const items = t.all('[aria-label="Setup checklist"] li');
-        return items.length === 3 && items.every((li) => li.dataset.done === 'true') && items;
+        return items.length === 2 && items.every((li) => li.dataset.done === 'true') && items;
       });
-      t.expect(['Key saved', 'Accepted', '1 signed in'], steps[0].closest('section'));
+      t.expect(['Key saved', '1 signed in', '2 of 2 done'], steps[0].closest('section'));
       t.expect('Work subscription', t.find('.topbar .account-indicator'));
     });
 
@@ -948,7 +973,7 @@ async function exercise() {
       );
       t.expect(
         [
-          'This run reached its limit of 2 tool rounds. Continue with another allowance of the same size?',
+          'This run reached its limit of 2 steps. Continue with another allowance of the same size?',
           'Reached a limit. Waiting for your decision.',
           'You can change these limits in Settings, under Claude.',
         ],
@@ -1944,6 +1969,81 @@ async function exercise() {
       assert.ok(!content.includes('dependable placeholder source'), file.name + ' holds section text');
     }
 
+    // 13. The home screen. The brand and the breadcrumb lead to it. Each recent list folds away and
+    // can lose one entry or all of them; nothing leaves the library and no request loses its plan.
+    const before = await ws.state();
+    await ui(async () => {
+      const t = window.t;
+      const home = () => t.find('h1', (el) => t.text(el) === 'New request');
+      await t.go('Library');
+      t.find('button.brand').click();
+      await t.waitFor('home, from the brand', home);
+      await t.go('Settings');
+      t.find('.crumb-link', (el) => t.text(el) === 'Workspace').click();
+      await t.waitFor('home, from the breadcrumb', home);
+
+      const section = (title) => t.find('section', (el) => el.getAttribute('aria-label') === title);
+      const toggle = (title) => section(title).querySelector('.section-toggle');
+      const rows = (title) => t.all('.list-row', section(title));
+      // Folding hides the rows and their actions; opening brings them back.
+      if (rows('Recent pulls').length !== 4) throw Error('Expected four recent pulls.');
+      toggle('Recent pulls').click();
+      await t.waitFor(
+        'the folded list of pulls',
+        () =>
+          toggle('Recent pulls').getAttribute('aria-expanded') === 'false' &&
+          !rows('Recent pulls').length &&
+          !t.button('Clear list', section('Recent pulls')),
+      );
+      toggle('Recent pulls').click();
+      await t.waitFor('the open list of pulls', () => rows('Recent pulls').length === 4);
+      // One pull off the list: the next one takes its place.
+      const titles = () => rows('Recent pulls').map((row) => t.text(row.querySelector('.plain-title')));
+      const first = titles()[0];
+      await t.click('Remove this pull from the list', () => rows('Recent pulls')[0]);
+      await t.waitFor('the pull taken off', () => !titles().includes(first) && titles().length === 4);
+      await t.idle();
+      // Then all of them.
+      await t.click('Clear list', () => section('Recent pulls'));
+      await t.waitFor(
+        'the cleared list of pulls',
+        () => t.has('List cleared') && !rows('Recent pulls').length,
+      );
+      t.expect('Everything you pulled is still in the library.');
+      await t.idle();
+
+      // A finished request's panel closes, and requests leave their list one at a time or together.
+      await t.click('Show', () => section('Recent requests'));
+      await t.waitFor('the request panel', () => t.button('Close this request', t.panel()));
+      await t.click('Close this request', () => t.panel());
+      await t.waitFor('the panel put away', () => !t.panel());
+      // The list shows up to eight, so an older request may move up into the freed row: count what
+      // is listed in the workspace, not the rows on screen.
+      const listed = async () => (await window.codepull.state()).runs.filter((r) => !r.dismissed).length;
+      const requests = await listed();
+      await t.click('Remove this request from the list', () => section('Recent requests'));
+      for (const end = Date.now() + 10000; (await listed()) !== requests - 1;) {
+        if (Date.now() > end) throw Error('The request was not taken off the list.');
+        await new Promise((resolve) => setTimeout(resolve, 40));
+      }
+      await t.idle();
+      if (section('Recent requests')) {
+        await t.click('Clear list', () => section('Recent requests'));
+        await t.waitFor('the cleared list of requests', () => !section('Recent requests'));
+        await t.idle();
+      }
+      t.plainCopy();
+    });
+    await shot('13-home-cleared.png');
+    const after = await ws.state();
+    assert.equal(after.pulls.length, before.pulls.length, 'every pull is still in the library');
+    assert.ok(after.pulls.every((p) => p.dismissed));
+    assert.equal(after.plans.length, before.plans.length, 'every plan stays');
+    assert.ok(
+      after.runs.every((r) => r.dismissed || r.status === 'running' || r.status === 'awaiting_user'),
+    );
+    assert.deepEqual(after.usage, before.usage, 'the cost of a request stays counted');
+
     const sent = JSON.stringify(claude.state.calls);
     for (const body of [
       'dependable placeholder source',
@@ -1964,7 +2064,8 @@ async function exercise() {
         'expired sign-in with Sign in and Retry, explicit re-assignment, the site-paused banner and Resume, Pause all, ' +
         'the pacing countdown, cancelling a running pull, capture by hand, library badges and clean-up, ' +
         'a limit question, stopping and restarting a request, a refused credential, the sample, a finished plan and ' +
-        'its bundle, the other account actions with a saved password, a whole code drafted with its estimate, diagnostics, the app without a key, a workspace that began in ' +
+        'its bundle, the other account actions with a saved password, a whole code drafted with its estimate, diagnostics, the app without a key, ' +
+        'the home lists folded and cleared, the brand and breadcrumb leading home, a workspace that began in ' +
         '0.1.3, and a screen that could not be drawn.',
     );
     console.log('Screenshots (' + saved.length + '): ' + shots);

@@ -105,6 +105,8 @@ export class Scheduler {
   private wakeTimer: unknown;
   private queued = false;
   private stopped = false;
+  /** Set while the user's content is being deleted. Held in memory only; never outlives the app. */
+  private held = false;
   constructor(private deps: SchedulerDeps) {}
   private now() {
     return (this.deps.now ?? Date.now)();
@@ -125,12 +127,7 @@ export class Scheduler {
     return this.working.has(accountId);
   }
   private enabled() {
-    return (
-      !this.stopped &&
-      this.deps.settings().acceptedTerms &&
-      !this.deps.store.get('paused', false) &&
-      !this.sitePaused
-    );
+    return !this.stopped && !this.held && !this.deps.store.get('paused', false) && !this.sitePaused;
   }
   /** Look for work soon. Safe to call from anywhere, any number of times. */
   wake() {
@@ -545,6 +542,19 @@ export class Scheduler {
   /** Abort running work for an account, e.g. because the user opened its window. */
   interrupt(accountId: string) {
     this.working.get(accountId)?.controller?.abort();
+  }
+  /** Start no job while held. Releasing looks for work again. */
+  hold(value: boolean) {
+    this.held = value;
+    if (!value) this.wake();
+  }
+  /** Abort every pull in flight and wait, up to `timeoutMs`, until none is running. */
+  async settle(timeoutMs = 10_000) {
+    for (const state of this.working.values()) state.controller?.abort();
+    const end = Date.now() + timeoutMs;
+    while (this.working.size && Date.now() < end)
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    return this.working.size === 0;
   }
   async stop() {
     this.stopped = true;
