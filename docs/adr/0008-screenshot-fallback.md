@@ -98,3 +98,10 @@ and refuse it, and the reader keeps its role as the only source of text (rule 1)
   or the review catch. The synthetic test page carries such an instruction.
 - Cost: a few image requests per stopped pull, counted in the month's total and shown on the pull. The
   bounds give it a ceiling the queue shows ([decision 9](0009-claude-cost-in-the-queue.md)).
+- Added 30 November 2026. The look is not started for a whole chapter (`cannotLook`): its start and
+  its end are further apart than the 15 steps of one look, so every such look ran to its limit and
+  gave up, at a cost. The queue does not ask, no run is recorded, and the pull says to capture the
+  chapter by hand or pull its sections. For an article or a subsection Claude is told what the unit
+  is and where one starts and ends. A section saved by a look records the adapter version and
+  follows the adopting-agency table setting; one with far less text than the saved pull is refused
+  as the queue's own would be.

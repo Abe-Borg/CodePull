@@ -1084,9 +1084,17 @@ async function exercise() {
         () => fresh() && t.text(fresh()).includes('Could not finish'),
       );
       t.expect('Remove the credential from the request before sending it to Claude.', fresh());
+      // Nor is it kept or shown: the request is listed with the password taken out.
+      t.expect('fire pump sections, my [redacted]', fresh());
       await t.fill('Your request', '');
+      if (document.body.innerText.includes('hunter2-very-secret'))
+        throw Error('The password typed into a request is shown on the page.');
     });
     assert.equal(claude.state.calls.length, beforeRefusal, 'a request with a password is never sent');
+    assert.ok(
+      !JSON.stringify(ws.store.all('SELECT * FROM agent_runs')).includes('hunter2-very-secret'),
+      'a password typed into a request is not stored',
+    );
 
     // 6. A project: notes, a drafted plan, a corrected fact, a re-plan, edits, approval, the queue.
     const notes =

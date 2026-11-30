@@ -14,6 +14,7 @@ const { ElectronViewDriver, pacedDriver } = require('../dist/browser/driver.js')
 const { Pacing } = require('../dist/browser/pacing.js');
 const { getSiteAdapter } = require('../dist/sites/registry.js');
 const { writeVerifiedArtifacts, treeToHtml, printPage } = require('../dist/document');
+const { BlockedError, PageTimeout, PICTURE_LIMIT } = require('../dist/sites/adapter.js');
 const { Store } = require('../dist/db/store');
 const { Library } = require('../dist/main/library');
 const { reservedChapter } = require('../dist/pull/pull-service');
@@ -2068,6 +2069,160 @@ check(
     );
     assert.ok(!JSON.stringify(failures).includes('sample'), 'no path and no query');
     assert.deepEqual(views.requestFailures(ctx.accountId), [], 'told once');
+  },
+);
+
+// ───────── Stops that come late, pages that do not answer, many pictures ─────────
+
+check(
+  'stops: a page that sends itself to a purchase page after it has loaded stops the pull, and is not read again',
+  async () => {
+    const before = pages.state.requests.length;
+    const chapterUrl = site.origin + site.mech17;
+    const stopped = (error) =>
+      error instanceof BlockedError &&
+      error.reason === 'paywall' &&
+      /purchase or sign-up/.test(error.message);
+    // App code has the page, as in the queue. The account window may be showing while the page is
+    // scrolled: that is a window for watching, not one a person opened to browse in.
+    views.on({ controlled: () => true });
+    try {
+      await assert.rejects(pull(site.mech17, '1701.1'), stopped);
+    } finally {
+      views.on({ controlled: () => false });
+    }
+    // The purchase page itself was never asked for, and the page left behind is not kept.
+    assert.deepEqual(pages.state.requests.slice(before), [site.mech17]);
+    assert.equal(ctx.driver.pageAge(ctx.accountId), Infinity);
+    assert.equal(views.currentUrl(ctx.accountId).split('#')[0], chapterUrl);
+    // The next page loads clean: the refusal belonged to the page that tried it.
+    const { tree } = await pull(site.mech1, '101.1');
+    assert.equal(tree.blocks[0].marker, '101.1');
+    assert.equal(views.refused(ctx.accountId), undefined);
+  },
+);
+
+check(
+  'stops: "too many requests" with no page at all is still a slow-down, never a network fault',
+  async () => {
+    const chapterUrl = site.origin + site.mech19;
+    await assert.rejects(
+      adapter.openSection(ctx, { url: chapterUrl, chapterUrl, confidence: 'exact_pattern' }, {}),
+      (error) => error instanceof BlockedError && error.reason === 'rate_limited',
+    );
+    ctx.driver.invalidate(ctx.accountId);
+  },
+);
+
+check(
+  'page programs: a page that does not answer is said to be that, not a network fault or a page without the text',
+  async () => {
+    await pull(site.mech1, '101.1');
+    // A program the page is too busy to answer in time: it keeps the page occupied for a while.
+    const started = Date.now();
+    const busy = () => {
+      const until = Date.now() + 2500;
+      while (Date.now() < until);
+      return true;
+    };
+    await assert.rejects(
+      views.evaluate(ctx.accountId, busy, [], { timeoutMs: 1000 }),
+      (error) =>
+        error instanceof PageTimeout &&
+        error.name === 'PageTimeout' &&
+        /did not answer CodePull within 1 seconds/.test(error.message),
+    );
+    assert.ok(Date.now() - started < 2400, 'told at the limit, not when the page was free again');
+    // The page is itself again afterwards.
+    await new Promise((resolve) => setTimeout(resolve, 2000));
+    assert.equal(await views.evaluate(ctx.accountId, () => 7), 7);
+    // Waiting for something on a page that never answers ends the same way, not with "not there".
+    const real = views.evaluate.bind(views);
+    try {
+      views.evaluate = async () => {
+        throw new PageTimeout('The page did not answer CodePull within 20 seconds.');
+      };
+      await assert.rejects(
+        views.waitFor(
+          ctx.accountId,
+          () => 1,
+          [],
+          () => false,
+          { timeoutMs: 200, pollMs: 50 },
+        ),
+        (error) => error instanceof PageTimeout,
+      );
+      // A page that answered, though never with what was waited for, is "not there", as before.
+      let calls = 0;
+      views.evaluate = async () => {
+        if (calls++ === 0) return 1;
+        throw new PageTimeout('late');
+      };
+      assert.equal(
+        await views.waitFor(
+          ctx.accountId,
+          () => 1,
+          [],
+          () => false,
+          { timeoutMs: 200, pollMs: 50 },
+        ),
+        undefined,
+      );
+      // So is a document replaced between looks, which is no timeout.
+      views.evaluate = async () => {
+        throw new Error('The document was replaced.');
+      };
+      assert.equal(
+        await views.waitFor(
+          ctx.accountId,
+          () => 1,
+          [],
+          () => false,
+          { timeoutMs: 200, pollMs: 50 },
+        ),
+        undefined,
+      );
+    } finally {
+      views.evaluate = real;
+    }
+  },
+);
+
+check(
+  'figures: a section keeps its first sixty pictures and says why the rest are gaps; a whole chapter keeps them all',
+  async () => {
+    assert.ok(site.MANY_PICTURES > PICTURE_LIMIT.section && site.MANY_PICTURES < PICTURE_LIMIT.chapter);
+    const section = await pull(site.mech18, '1801.1');
+    const kinds = (tree) => tree.blocks.map((b) => b.type);
+    assert.equal(kinds(section.tree).filter((t) => t === 'image').length, PICTURE_LIMIT.section);
+    const gaps = section.tree.blocks.filter(
+      (b) => b.type === 'gap' && b.reason === 'figure_not_captured',
+    );
+    assert.equal(gaps.length, site.MANY_PICTURES - PICTURE_LIMIT.section);
+    for (const gap of gaps) {
+      assert.match(
+        gap.detail,
+        /this pull holds 62 pictures and CodePull keeps the first 60 of one pull/,
+      );
+      assert.ok(!/did not draw it/.test(gap.detail), 'no reason that is not true');
+    }
+    // The pictures kept are the first ones, in order: the gaps close the run.
+    const order = kinds(section.tree).filter((t) => t === 'image' || t === 'gap');
+    assert.ok(order.slice(0, PICTURE_LIMIT.section).every((t) => t === 'image'));
+    assert.equal(section.result.report.checks.V2.ok && section.result.report.checks.V3.ok, true);
+    const { context, events } = fresh();
+    const chapter = await pull(site.mech18, '18', { scope: { kind: 'chapter' } }, context);
+    assert.equal(kinds(chapter.tree).filter((t) => t === 'image').length, site.MANY_PICTURES);
+    assert.ok(!chapter.tree.blocks.some((b) => b.type === 'gap'));
+    assert.equal(
+      chapter.pdf.reduce((n, p) => n + p.images, 0),
+      site.MANY_PICTURES,
+    );
+    // The scroll says what its time depended on.
+    const [scroll] = scrolled(events);
+    assert.ok(scroll.height > scroll.view && scroll.view > 0, 'page and window heights are logged');
+    assert.ok(scroll.allowedSeconds >= 360, 'the time allowed is logged');
+    assert.equal(scroll.outOfTime, undefined);
   },
 );
 

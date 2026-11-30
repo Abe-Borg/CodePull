@@ -80,11 +80,39 @@ export class VisualGiveUp extends Error {
   }
 }
 
+/**
+ * Why a target cannot be found by looking at the page, or nothing when it can. A whole chapter is
+ * the one case: Claude would have to point at its first block and at its end, which are many
+ * screens apart, and one look may take `VISUAL_LIMITS.actions` steps, each scroll being one. A
+ * look that cannot finish is not started: it would only spend its budget. Callers may ask before
+ * they open a page or record a run; `lookForSection` asks before anything else.
+ */
+export function cannotLook(target: Pick<CaptureTarget, 'scope'>): string | undefined {
+  return target.scope?.kind === 'chapter'
+    ? `A whole chapter cannot be found by looking at the page: its start and its end are further apart than the ${VISUAL_LIMITS.actions} steps one look may take, so Claude was not asked. Capture the chapter by hand, or pull its sections one at a time.`
+    : undefined;
+}
+
+/** The target as its own heading names it on the page: "Article 695", or "§ 695.4(B)". */
+export function targetName(target: Pick<CaptureTarget, 'scope' | 'section'>): string {
+  const kind = target.scope?.kind;
+  return (kind === 'article' ? 'Article ' : kind === 'chapter' ? 'Chapter ' : '§ ') + target.section;
+}
+/** What kind of unit is asked for, and so where it starts and ends. Nothing for a plain section. */
+function scopeHint(target: Pick<CaptureTarget, 'scope' | 'section'>): string | undefined {
+  const scope = target.scope;
+  if (scope?.kind === 'article')
+    return `This is a whole article: it starts at the heading that reads "Article ${target.section}" and runs to the next article or chapter heading.`;
+  if (scope?.kind === 'subsection')
+    return `This is one part of a section: it starts at the block that carries its own marker, ${scope.marker}, and ends before the next part at the same level.`;
+  return undefined;
+}
+
 const system = `You help CodePull find one section of a building code on the user's own signed-in code website.
 
 You see screenshots of the page. Red numbers mark text blocks. Blue numbers mark links. You only point at numbers: CodePull opens pages, scrolls, and reads the section's text from the page itself. You never write or repeat code text.
 
-Find the requested section's heading (its number, such as 695.5, usually followed by a title). Mark the block where it starts with mark_start. Then mark where it ends with mark_end: either the first block after the section (the next heading at the same level or higher, include false), or the section's own last block (include true) when nothing follows it on the page. Scroll down to find the end of a long section. A section includes its own subsections, lists, tables and notes.
+Each turn names what to find: a section (§ 695.5), one part of a section (§ 695.4(B)) or a whole article (Article 695), and says so when it is not a plain section. Find its heading (its number, such as 695.5, usually followed by a title). Mark the block where it starts with mark_start. Then mark where it ends with mark_end: either the first block after the section (the next heading at the same level or higher, include false), or the section's own last block (include true) when nothing follows it on the page. Scroll down to find the end of a long section. A section includes its own subsections, lists, tables and notes.
 
 If the section is not on this page, open the link to its chapter or part with open_link. Only the link numbers listed as openable can be opened.
 
@@ -213,6 +241,11 @@ const ranges = (ns: number[]) => {
  */
 export async function lookForSection(deps: VisualDeps): Promise<SourceCapture> {
   const { page, target } = deps;
+  // Before any screenshot or request: a look that cannot finish costs nothing.
+  const refused = cannotLook(target);
+  if (refused) throw new VisualGiveUp(refused);
+  const wanted = targetName(target);
+  const hint = scopeHint(target);
   let usage: RunUsage = {
     iterations: 0,
     input: 0,
@@ -249,7 +282,8 @@ export async function lookForSection(deps: VisualDeps): Promise<SourceCapture> {
     const openable = marks.filter((m) => m.kind === 'link' && m.href && deps.permitted(m.href));
     const text = [
       note,
-      `Find § ${target.section} of ${deps.codeName}.`,
+      `Find ${wanted} of ${deps.codeName}.`,
+      ...(hint ? [hint] : []),
       started ? 'The start of the section is marked. Now mark where it ends.' : 'Nothing is marked yet.',
       'Text blocks: ' + ranges(marks.filter((m) => m.kind === 'block').map((m) => m.n)) + '.',
       'Openable links: ' + ranges(openable.map((m) => m.n)) + '.',

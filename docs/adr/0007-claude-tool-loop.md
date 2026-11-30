@@ -57,3 +57,25 @@ cross-references by rule, within the plan's caps.
 
 The screenshot fallback for pages the reader cannot handle is a separate, bounded loop with its own
 pointing tools: see [decision 8](0008-screenshot-fallback.md).
+
+## Added 30 November 2026
+
+- **A page the user gave.** A "Source page address" typed with a plain-language request never
+  reached a service, while the opening message said it had been applied. It now travels in the
+  run's call options, stays with the software, and is tried first by `open_page`, `get_section` and
+  a queued pull for a ref of the same code that has no page of its own. The opening message says
+  only that there is one.
+- **A unit keeps its scope.** A queued job for a whole chapter or article was described to Claude
+  as "§ N" and `get_section` forced scope `section`, so the pull could never equal the job's key.
+  The search text names the unit and its scope, and naming a ref's own section keeps the ref's
+  scope.
+- **A re-plan keeps the user's items.** `plan_pulls` deleted every item of the draft. Items the user
+  added and cross-references they ticked are carried over after Claude's own, with their ticks, up
+  to the most a plan may hold; the result says how many.
+- **Facts survive a restart.** A plan run's facts and plan lived in memory only, so a run answered
+  after a restart drafted a plan with none. They are kept in `settings` under `run_facts:<run id>`
+  until the run ends.
+- **A save the library refuses is a stop.** `save_pull` reports a capture with far less text than
+  the saved pull as `blocked` with its reason, not as a fault inside the app.
+- **`render_document` has no default for the adopting-agency table.** Left out, the saved documents
+  stay as they are.

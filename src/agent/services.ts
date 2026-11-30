@@ -243,7 +243,15 @@ export interface PlanPullItem {
 export interface PlanPullsResult {
   plan_id: string;
   status: 'awaiting_approval';
+  /** How many of the model's own items the plan holds. */
   accepted: number;
+  /**
+   * Items the user had added to the draft by hand, kept after the model's own. A re-plan never
+   * drops them. An item the model also listed is not counted here: it is one of `accepted`.
+   */
+  carried_over: number;
+  /** The user's own items that did not fit within the software's limit for one plan. Absent when all fit. */
+  not_carried_over?: number;
   items: {
     index: number;
     jurisdiction: string;
@@ -308,8 +316,12 @@ export interface CallCtx {
   runId: string;
   kind: AgentRun['kind'];
   signal: AbortSignal;
-  /** What the user chose on the request form. The model cannot change these. */
-  options: { accountId?: string; includeDocx: boolean; forceRefresh: boolean };
+  /**
+   * What the user chose on the request form. The model cannot change these. `sourceUrl` is the page
+   * address the user gave with the request: the software tries that page first for a ref of the same
+   * code that has no page of its own. The model cannot supply one or change it.
+   */
+  options: { accountId?: string; includeDocx: boolean; forceRefresh: boolean; sourceUrl?: string };
   /** A short status line for the run log, e.g. "Opening California Electrical Code 2022…". */
   progress(text: string): void;
 }
@@ -355,7 +367,7 @@ export interface RunRecord {
   log: { at: string; text: string }[];
   summary?: string;
   result: { planId?: string; pullIds: string[]; jobIds: string[] };
-  options: CallCtx['options'] & { sourceUrl?: string; previousPlanId?: string };
+  options: CallCtx['options'] & { previousPlanId?: string };
   usage: AgentRun['usage'];
   /** The queue job this run worked for (a search for its page, a look at the page), so its cost shows on the job. */
   jobId?: string;

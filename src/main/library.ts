@@ -17,8 +17,11 @@ import {
   type VerifyReport,
 } from '../document';
 import type { Plan, PlanItem, PullDetail, Target } from '../shared/bridge';
+import { folderName, safeName } from '../shared/file-names';
+import { unitName } from '../shared/units';
+import { BlockedError } from '../sites/adapter';
 import type { BundleIndex } from './zip-bundle';
-import { replaceTogether } from './replace';
+import { renameRetrying, replaceTogether } from './replace';
 import { describeVerification } from '../document/review';
 import {
   combinePdfs,
@@ -41,11 +44,6 @@ const listed = (tree: SectionTree, kind: 'extract' | 'external') =>
         .map((r) => r.raw),
     ),
   ].slice(0, 100);
-const safeName = (s: string) =>
-  s
-    .replace(/[^a-zA-Z0-9._()-]+/g, '-')
-    .slice(0, 100)
-    .replace(/[.-]+$/g, '') || 'pull';
 const csvCell = (s: unknown) => {
   const t = String(s ?? '');
   return '"' + (/^[=+\-@\t\r]/.test(t) ? "'" : '') + t.replace(/"/g, '""') + '"';
@@ -112,13 +110,57 @@ export interface Staged {
   artifacts: Artifact[];
   includeAdoptionTable: boolean;
 }
+/** How a capture is saved: what made it, and what its documents hold. */
+export interface PublishOptions {
+  /** Runs inside the transaction that saves the pull. Throwing undoes the save. */
+  onCommit?: (id: string) => void;
+  /** The pull a partial pull was made from. */
+  derivedFrom?: string;
+  /** The version of the site adapter that read the page. */
+  adapterVersion?: string;
+  /** Render a captured adopting-agency table into the documents, as the user's setting says. */
+  includeAdoptionTable?: boolean;
+  /** A person captured this while looking at the page: see `Library.commit`. */
+  byHand?: boolean;
+}
+/** A saved pull is not replaced by a capture with fewer than half its lines… */
+const SHORTER_BY = 2;
+/** …unless the saved pull is itself this short: a few lines either way say nothing. */
+const SHORTER_FROM = 8;
+/**
+ * A capture that would have replaced a saved pull of the same exact key with far less text. The
+ * page most likely had not loaded its text, so the saved pull is kept and the capture refused.
+ */
+export class ShorterCapture extends BlockedError {
+  constructor(
+    readonly lines: number,
+    readonly savedLines: number,
+    target: Pick<Target, 'section' | 'scope'>,
+  ) {
+    super(
+      'layout_changed',
+      'The page gave ' +
+        lines +
+        (lines === 1 ? ' line' : ' lines') +
+        ' for ' +
+        unitName(target) +
+        ', where the saved pull has ' +
+        savedLines +
+        '. The saved pull was kept. If the page really is that short now, capture it by hand: that saves it anyway.',
+    );
+  }
+}
 export class Library {
   /** Folders being written that no library row refers to yet. The orphan sweep leaves them alone. */
   private staging = new Set<string>();
+  /** Staged folders being removed, so that two removals of one folder are one. */
+  private discarding = new Map<string, Promise<void>>();
   constructor(
     private store: Store,
     private root: string,
     private version: string,
+    /** Renders and checks the documents. Tests replace it; printing needs the app's own browser. */
+    private render: typeof writeVerifiedArtifacts = writeVerifiedArtifacts,
   ) {}
   file(id: string, kind: string) {
     return path.join(this.root, this.store.artifact(id, kind));
@@ -175,7 +217,7 @@ export class Library {
     this.staging.add(id);
     let result: Awaited<ReturnType<typeof writeVerifiedArtifacts>>;
     try {
-      result = await writeVerifiedArtifacts({
+      result = await this.render({
         ...c,
         identity: target,
         accountLabel: label,
@@ -234,8 +276,33 @@ export class Library {
       throw e;
     }
   }
-  /** Add a staged capture to the library in one transaction, superseding the previous revision. */
-  commit(staged: Staged, onCommit?: (id: string) => void): string {
+  /**
+   * The refusal for a capture that would replace the saved pull of its exact key with far less
+   * text: the saved pull has at least `SHORTER_FROM` lines and the capture fewer than half as many.
+   */
+  private shorterThanSaved(staged: Staged): ShorterCapture | undefined {
+    const saved = this.store.find(staged.target, staged.sample ? 'reference' : 'upcodes');
+    const savedLines = Number(saved?.raw_line_count ?? 0);
+    const lines = staged.capture.rawLines.length;
+    return savedLines >= SHORTER_FROM && lines * SHORTER_BY < savedLines
+      ? new ShorterCapture(lines, savedLines, staged.target)
+      : undefined;
+  }
+  /**
+   * Add a staged capture to the library in one transaction, superseding the previous revision.
+   *
+   * A capture with far less text than the pull it would replace is refused with `ShorterCapture`
+   * and its staged folder is removed: a page that had not loaded its text reads as a short section
+   * that passes every check, and would otherwise take the fuller pull's place in the library and in
+   * reuse. `byHand` saves it anyway: a person looking at the page chose what to capture.
+   */
+  commit(staged: Staged, onCommit?: (id: string) => void, options: { byHand?: boolean } = {}): string {
+    const refusal = options.byHand ? undefined : this.shorterThanSaved(staged);
+    if (refusal) {
+      // Whoever staged it may remove it too; the two removals are one.
+      void this.discard(staged).catch(() => {});
+      throw refusal;
+    }
     this.store.tx(() => {
       this.store.saveResult({
         id: staged.id,
@@ -258,39 +325,73 @@ export class Library {
     this.staging.delete(staged.id);
     return staged.id;
   }
-  async discard(staged: Staged) {
-    await fs.rm(staged.folder, { recursive: true, force: true });
-    this.staging.delete(staged.id);
+  /** Remove a staged capture's folder. Asking twice, even at once, removes it once. */
+  discard(staged: Staged): Promise<void> {
+    let removal = this.discarding.get(staged.id);
+    if (!removal) {
+      removal = fs
+        .rm(staged.folder, { recursive: true, force: true })
+        .then(() => {
+          this.staging.delete(staged.id);
+        })
+        .finally(() => this.discarding.delete(staged.id));
+      this.discarding.set(staged.id, removal);
+    }
+    return removal;
   }
+  /**
+   * Stage a capture and save it. The documents hold the adopting-agency table only when
+   * `includeAdoptionTable` says so, and the pull records the adapter that read the page, as a pull
+   * from the queue does. A capture that is not saved leaves no folder behind.
+   */
   async publish(
     c: Capture,
     target: Target,
     accountId: string | null,
     label: string,
     sample: boolean,
-    onCommit?: (id: string) => void,
-    derivedFrom?: string,
+    options: PublishOptions = {},
   ) {
-    const staged = await this.stage(c, target, accountId, label, sample, { derivedFrom });
+    const staged = await this.stage(c, target, accountId, label, sample, {
+      derivedFrom: options.derivedFrom,
+      adapterVersion: options.adapterVersion,
+      includeAdoptionTable: options.includeAdoptionTable,
+    });
     try {
-      return this.commit(staged, onCommit);
+      return this.commit(staged, options.onCommit, { byHand: options.byHand });
     } catch (e) {
       await this.discard(staged);
       throw e;
     }
   }
-  /** Remove document folders that no library row refers to, left by an interrupted capture. */
-  /** Remove every file the library holds, once no row refers to them. Never a folder being written. */
+  /**
+   * Remove every file the library holds, once no row refers to them. Never a folder being written.
+   * A folder another program holds does not stop the rest from going: everything that can be
+   * removed is, and then the first failure is thrown, saying how much is left.
+   */
   async clearFiles() {
+    const left: string[] = [];
+    const remove = async (target: string) => {
+      try {
+        await fs.rm(target, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+      } catch {
+        left.push(target);
+      }
+    };
     for (const name of await fs.readdir(this.root).catch(() => [] as string[])) {
       if (this.staging.has(name)) continue;
       if (/^\d{4}$/.test(name)) {
         for (const pull of await fs.readdir(path.join(this.root, name)).catch(() => [] as string[]))
-          if (!this.staging.has(pull))
-            await fs.rm(path.join(this.root, name, pull), { recursive: true, force: true });
-      } else await fs.rm(path.join(this.root, name), { recursive: true, force: true });
+          if (!this.staging.has(pull)) await remove(path.join(this.root, name, pull));
+      } else await remove(path.join(this.root, name));
     }
+    if (left.length)
+      throw Error(
+        (left.length === 1 ? 'One document folder' : left.length + ' document folders') +
+          ' could not be removed, most likely because another program has a document open. Everything else was deleted. Close the document: CodePull removes what is left the next time it starts.',
+      );
   }
+  /** Remove document folders that no library row refers to, left by an interrupted capture. */
   async sweepOrphans() {
     // Earlier versions kept by a reissue are known too.
     const known = new Set(
@@ -419,7 +520,9 @@ export class Library {
   /**
    * Render a pull again from its saved tree, source lines and pictures, with no page load, and
    * verify both documents. A document whose content differs from the library's copy replaces it;
-   * the earlier file stays on disk as an earlier version and both checksums are recorded.
+   * the earlier file stays on disk as an earlier version and both checksums are recorded. A copy
+   * that was altered or removed on disk since it was verified is replaced too, which makes it
+   * whole again; when the new render has the recorded checksum, that is a repair, not a version.
    * `delivered` holds the checksums of the copies handed out, such as in a bundle: the outcome says
    * whether the new rendering differs from those, which is what "reissued" means.
    */
@@ -443,7 +546,7 @@ export class Library {
       ),
     ) as string[];
     const boundaryConfirmed = !report.warnings.some((w) => w.code === 'boundary_unconfirmed');
-    const result = await writeVerifiedArtifacts({
+    const result = await this.render({
       tree,
       images: this.images(id, tree),
       review: {
@@ -474,19 +577,18 @@ export class Library {
             '',
         );
         const current = await fs.readFile(this.file(id, kind)).catch(() => undefined);
+        // The library's copy is the verified one only while its checksum is the recorded one.
+        const intact = !!current && sha(current) === recorded;
         const digest = await contentDigest(kind, fresh[kind].bytes);
         // Content, not bytes: a copy made before renders were reproducible still carries its time.
         const differs = async (bytes: Buffer | undefined, sha256: string) =>
           bytes ? (await contentDigest(kind, bytes)) !== digest : sha(fresh[kind].bytes) !== sha256;
-        const replace = await differs(
-          current && sha(current) === recorded ? current : undefined,
-          recorded,
-        );
+        // A copy that was altered or removed on disk is replaced whatever the new render holds:
+        // the render usually equals the recorded checksum, and the file must be made whole again.
+        const replace = !intact || (await differs(current, recorded));
         const delivered = options.delivered?.[kind] ?? recorded;
         const handedOut =
-          delivered === recorded && current && sha(current) === recorded
-            ? current
-            : await this.earlierVersion(id, kind, delivered);
+          delivered === recorded && intact ? current : await this.earlierVersion(id, kind, delivered);
         const changed = await differs(handedOut, delivered);
         if (replace) outcome.replaced.push(kind);
         outcome[kind] = { delivered, current: replace ? sha(fresh[kind].bytes) : recorded, changed };
@@ -505,17 +607,19 @@ export class Library {
             id,
             kind,
           )!;
-          this.store.run(
-            'INSERT INTO reissues(id,pull_id,kind,reissued_at,old_path,old_sha256,new_sha256,app_version) VALUES(?,?,?,?,?,?,?,?)',
-            randomUUID(),
-            id,
-            kind,
-            at,
-            String(old.path),
-            String(old.sha256),
-            outcome[kind].current,
-            this.version,
-          );
+          // A copy made whole again with the same checksum is no earlier version: nothing changed.
+          if (String(old.sha256) !== outcome[kind].current)
+            this.store.run(
+              'INSERT INTO reissues(id,pull_id,kind,reissued_at,old_path,old_sha256,new_sha256,app_version) VALUES(?,?,?,?,?,?,?,?)',
+              randomUUID(),
+              id,
+              kind,
+              at,
+              String(old.path),
+              String(old.sha256),
+              outcome[kind].current,
+              this.version,
+            );
           this.store.run(
             'UPDATE artifacts SET path=?,sha256=?,bytes=? WHERE pull_id=? AND kind=?',
             path.relative(this.root, fresh[kind].file),
@@ -658,16 +762,25 @@ export class Library {
       code: String(row.header_line),
     };
   }
+  /** A pull as an error names it, so one among many can be found: its code, unit and jurisdiction. */
+  private named(id: string): string {
+    const t = this.store.summary(this.store.pullRow(id)).target;
+    return t.codeId + ' ' + unitName(t) + ' (' + t.jurisdiction + ')';
+  }
+  /**
+   * The bytes of a pull's document, only if they are the verified ones. A file that was altered or
+   * removed on disk stops the export, bundle or combined PDF with the pull's name and the remedy.
+   */
   private async verifiedBytes(id: string, kind: 'pdf' | 'docx') {
-    const file = this.file(id, kind),
-      bytes = await fs.readFile(file);
+    const what = 'The saved ' + (kind === 'pdf' ? 'PDF' : 'Word document') + ' of ' + this.named(id);
+    const remedy =
+      ' Open that pull in the Library and choose Make documents again, which rebuilds it from the saved capture. Then export again.';
+    const bytes = await fs.readFile(this.file(id, kind)).catch((e: NodeJS.ErrnoException) => {
+      if (e.code === 'ENOENT') throw Error(what + ' is missing from the library folder.' + remedy);
+      throw e;
+    });
     const record = this.store.one('SELECT sha256 FROM artifacts WHERE pull_id=? AND kind=?', id, kind);
-    if (sha(bytes) !== record?.sha256)
-      throw Error(
-        'The saved ' +
-          kind.toUpperCase() +
-          ' differs from its verified copy. Re-render the pull before exporting.',
-      );
+    if (sha(bytes) !== record?.sha256) throw Error(what + ' differs from its verified copy.' + remedy);
     return bytes;
   }
   /** Printing in a scratch folder that is removed afterwards. */
@@ -745,7 +858,7 @@ export class Library {
       ]);
       return { path: file, ...result };
     }
-    const base = safeName(options.name).replace(/^[.-]+/, '') || 'Combined';
+    const base = folderName(options.name, 'Combined');
     let folder = path.join(dest, base);
     for (let n = 2; await exists(folder); n++) folder = path.join(dest, base + '_' + n);
     const tmp = await fs.mkdtemp(path.join(dest, '.codepull-combined-'));
@@ -847,10 +960,12 @@ export class Library {
           2,
         ),
       );
-      await fs.rename(tmp, folder);
+      // Antivirus or a sync client may still hold a file written a moment ago.
+      await renameRetrying(tmp, folder);
       return { path: folder, ...result };
     } catch (err) {
-      await fs.rm(tmp, { recursive: true, force: true });
+      // What cannot be removed just now is left; the reason the folder was not made is what matters.
+      await fs.rm(tmp, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 }).catch(() => {});
       throw err;
     }
   }
@@ -1349,7 +1464,8 @@ export class Library {
         items: entries,
       };
       await write('manifest.json', JSON.stringify(manifest, null, 2));
-      await fs.rename(tmp, folder);
+      // Antivirus or a sync client may still hold a file written a moment ago.
+      await renameRetrying(tmp, folder);
       published = true;
       this.store.run(
         'INSERT INTO bundles(id,plan_id,dir_path,created_at,summary_json) VALUES(?,?,?,?,?)',
@@ -1361,7 +1477,10 @@ export class Library {
       );
       return folder;
     } catch (err) {
-      await fs.rm(published ? folder : tmp, { recursive: true, force: true });
+      // What cannot be removed just now is left; the reason the bundle was not made is what matters.
+      await fs
+        .rm(published ? folder : tmp, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 })
+        .catch(() => {});
       throw err;
     }
   }

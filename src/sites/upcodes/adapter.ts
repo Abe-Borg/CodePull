@@ -19,6 +19,7 @@ import {
 import {
   BlockedError,
   NetworkError,
+  PICTURE_LIMIT,
   NoSelection,
   SectionNotFound,
   type BlockedSignal,
@@ -74,8 +75,13 @@ type Probe = ReturnType<typeof renderProbe>;
 /** The designation of a contents entry the site lists without a page, such as "Informative Annex B". */
 const UNHOSTED =
   /^(?:(?:Informative|Normative)\s+)?(?:Chapter|Appendix|Annex)\s+([A-Z]?\d+[A-Z]?|[A-Z]{1,2})(?=[\s.:—–-]|$)/i;
-/** The most time one page may take to scroll through. A whole chapter can be very long. */
+/**
+ * The time any page gets to be scrolled through, and the most a very long one gets. Between the
+ * two, a page gets the time its height needs (`scrollBudget`): a section near the end of a long
+ * chapter needs the whole page scrolled, like the chapter itself.
+ */
 const WHOLE_PAGE_MS = { chapter: 6 * 60_000, section: 3 * 60_000 } as const;
+const WHOLE_PAGE_MAX_MS = 25 * 60_000;
 /** The most time a section waits for its own pictures that the page is still loading. */
 const PICTURES_MS = 60_000;
 
@@ -91,6 +97,7 @@ async function loadWhole(ctx: PageCtx, scope: 'chapter' | 'section'): Promise<bo
   const whole = await ctx.driver.loadWholePage(ctx.accountId, {
     signal: ctx.signal,
     budgetMs: WHOLE_PAGE_MS[scope],
+    maxBudgetMs: WHOLE_PAGE_MAX_MS,
   });
   // The same page is scrolled through once. A second ask returns what the first found.
   if (!whole.again) {
@@ -102,6 +109,13 @@ async function loadWhole(ctx: PageCtx, scope: 'chapter' | 'section'): Promise<bo
       shrank: whole.shrank,
       steps: whole.steps,
       seconds: Math.round(whole.ms / 1000),
+      // What the time depended on: how tall the page is against the window, how many steps
+      // waited for more of the page, how long was allowed, and whether that ran out.
+      height: whole.height,
+      view: whole.view,
+      waited: whole.waited,
+      allowedSeconds: whole.budgetMs === undefined ? undefined : Math.round(whole.budgetMs / 1000),
+      ...(whole.outOfTime && { outOfTime: true }),
     });
     // Scrolling can bring up what any page load can: a sign-in form, a paywall, a check.
     await stopIfBlocked(ctx);
@@ -166,17 +180,31 @@ function headingAlone(data: DomCapture): boolean {
  * captured gap line gains its image; one that could not be captured stays a gap and says why.
  * Returns the pictures by sha256.
  */
-async function captureFigures(ctx: PageCtx, data: DomCapture): Promise<Record<string, Buffer>> {
+async function captureFigures(
+  ctx: PageCtx,
+  data: DomCapture,
+  limit: number = PICTURE_LIMIT.section,
+): Promise<Record<string, Buffer>> {
   const targets = data.lines.flatMap((line, index) =>
     line.kind === 'gap' && line.capture ? [{ key: String(index), ...line.capture }] : [],
   );
   if (!targets.length) return {};
-  const shots = await ctx.driver.captureElements(ctx.accountId, targets, ctx.signal);
+  const shots = await ctx.driver.captureElements(ctx.accountId, targets.slice(0, limit), ctx.signal);
   const images: Record<string, Buffer> = {};
-  for (const target of targets) {
+  for (const [position, target] of targets.entries()) {
     const line = data.lines[Number(target.key)]!;
     if (line.kind !== 'gap') continue;
     const shot = shots.get(target.key);
+    if (!shot && position >= limit) {
+      // Never tried: the reason is the limit, not anything about the picture or the window.
+      line.detail +=
+        ' It was not kept as an image: this pull holds ' +
+        targets.length +
+        ' pictures and CodePull keeps the first ' +
+        limit +
+        ' of one pull. Pull the part that holds it by itself.';
+      continue;
+    }
     if (!shot) {
       line.detail +=
         ' It could not be kept as an image: the account window did not draw it, it was blank, it did not fit in the window, or something else on the page was drawn over it.';
@@ -280,7 +308,19 @@ async function detectBlocked(ctx: PageCtx): Promise<BlockedSignal | null> {
   if (byStatus) return { reason: byStatus.reason, detail: byStatus.message };
   return shown ?? (await readStop(ctx));
 }
+/**
+ * The page tried, by itself and after it had loaded, to go to a purchase, sign-up or sign-in
+ * address, and was refused. What it shows now is whatever it left behind, not the code: that is
+ * the same stop as being sent there by a load. The page is not read again as it is.
+ */
+function stopIfRefused(ctx: PageCtx) {
+  const refused = ctx.driver.refused?.(ctx.accountId);
+  if (!refused) return;
+  ctx.driver.invalidate(ctx.accountId);
+  throw refused;
+}
 async function stopIfBlocked(ctx: PageCtx) {
+  stopIfRefused(ctx);
   const blocked = await detectBlocked(ctx);
   if (blocked) throw new BlockedError(blocked.reason, blocked.detail);
 }
@@ -651,7 +691,13 @@ export const upcodes: SiteAdapter = Object.freeze({
       data.signals = [...(data.signals ?? []), 'chapter_heading_only'];
     }
     await driver.renderedMarkers(accountId, data);
-    const images = await captureFigures(ctx, data);
+    const images = await captureFigures(
+      ctx,
+      data,
+      whole ? PICTURE_LIMIT.chapter : PICTURE_LIMIT.section,
+    );
+    // Sent to a purchase or sign-in page while it was being read: what was read is not kept.
+    stopIfRefused(ctx);
     // A new load or another page shown by a route stops the pull. Pictures still arriving, or a new
     // fragment, leave the page what it was.
     if (driver.pageKey(accountId) !== page)

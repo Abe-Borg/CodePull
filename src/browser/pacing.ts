@@ -147,3 +147,23 @@ export class Pacing {
     this.store.set(this.key(accountId), { loads: [] });
   }
 }
+
+/** The time one step of a scroll through a page is allowed for: the move, and a wait for more. */
+const SCROLL_STEP_ALLOWANCE_MS = 1500;
+/**
+ * How long a scroll through a page may take. Every page gets `baseMs`. A page that is many
+ * windows high gets the time its steps need, each step moving `stepShare` of a window, and never
+ * more than `maxMs`: a fixed limit could not be met by a long chapter however well it loaded, and
+ * every pull of it then ended unfinished.
+ */
+export function scrollBudget(
+  page: { height: number; view: number },
+  baseMs: number,
+  maxMs: number,
+  stepShare = 0.85,
+): number {
+  const step = Math.max(200, Math.floor(page.view * stepShare));
+  const steps = Math.ceil(Math.max(0, page.height - page.view) / step) + 4;
+  const needed = Number.isFinite(steps) ? steps * SCROLL_STEP_ALLOWANCE_MS + 30_000 : baseMs;
+  return Math.max(baseMs, Math.min(Math.max(maxMs, baseMs), needed));
+}

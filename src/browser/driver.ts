@@ -12,6 +12,8 @@ import {
   BlockedError,
   Halted,
   NetworkError,
+  PageTimeout,
+  PICTURE_LIMIT,
   type CaptureRequest,
   type CapturedImage,
   type SiteDriver,
@@ -19,7 +21,7 @@ import {
 } from '../sites/adapter';
 import { focusedField } from '../sites/upcodes/sign-in';
 import { PAGE_ANSWER, PAGE_PROGRAM, isolated, pageScript, unwrap } from './isolated';
-import type { Pacing } from './pacing';
+import { scrollBudget, type Pacing } from './pacing';
 import { partitionFor } from './policy';
 
 /** The part of a site module the browser needs: where an account may go, and where it starts. */
@@ -55,8 +57,8 @@ const toolbarHeight = 88;
 const PAGE_RELAY = path.join(__dirname, 'page-relay.js');
 const IDLE_MS = 10 * 60_000;
 const EVALUATE_MS = 20_000;
-/** At most this many pictures are captured from one page read. */
-const MAX_CAPTURES = 60;
+/** At most this many pictures are captured from one page read, whoever asks. */
+const MAX_CAPTURES = PICTURE_LIMIT.chapter;
 /** Scrolling through a page: the wait after each step, and the most steps one page may take. */
 const SCROLL_STEP_MS = 120;
 const MAX_SCROLL_STEPS = 4000;
@@ -108,6 +110,12 @@ interface AccountView {
   noRelay?: boolean;
   busy: number;
   navigationError?: BlockedError;
+  /**
+   * A navigation the page tried by itself, while app code had it, to a purchase, sign-up or
+   * sign-in address, and that was refused. No load was waiting to be told, so it is kept for
+   * whoever reads the page next. Cleared when a page loads.
+   */
+  refused?: BlockedError;
   /** Rejects the navigation in flight when the guard stops it. */
   abortNavigation?: (error: Error) => void;
   banner?: { url: string; text: string };
@@ -223,6 +231,10 @@ export class ElectronViewDriver {
   }
   private stop(a: AccountView, error: BlockedError) {
     a.navigationError = error;
+    // Sent to a purchase, sign-up or sign-in page while app code had the page: what is left of the
+    // page is not the code. A person browsing, or an address of any other kind, is not that.
+    if (!this.interactive(a) && (error.reason === 'paywall' || error.reason === 'session_expired'))
+      a.refused = error;
     a.abortNavigation?.(error);
     void this.setToolbar(a, error.message);
   }
@@ -381,6 +393,7 @@ export class ElectronViewDriver {
       this.pageGone(a);
       a.status = status;
       a.navigationError = undefined;
+      a.refused = undefined;
       a.banner = undefined;
       a.lastUsed = Date.now();
       a.loadedAt = Date.now();
@@ -610,6 +623,7 @@ export class ElectronViewDriver {
     const a = this.ensure(accountId, opts.label);
     const wc = a.view.webContents;
     a.navigationError = undefined;
+    a.refused = undefined;
     a.busy++;
     try {
       // The same document with another fragment would only scroll. A page load must fetch the page.
@@ -744,8 +758,9 @@ export class ElectronViewDriver {
     const a = this.views.get(accountId);
     if (a) a.loadedAt = 0;
   }
-  navigationError(accountId: string) {
-    return this.views.get(accountId)?.navigationError;
+  /** The refusal of a navigation the open page tried by itself after it had loaded, if any. */
+  refused(accountId: string): BlockedError | undefined {
+    return this.views.get(accountId)?.refused;
   }
   /** The adoption label the user identified on the page that is still open. */
   confirmedBanner(accountId: string): string | undefined {
@@ -771,7 +786,14 @@ export class ElectronViewDriver {
         asked?.answer ?? isolated<T>(a.view.webContents, main, args),
         new Promise<never>((_resolve, reject) => {
           timer = setTimeout(
-            () => reject(new NetworkError('The page did not answer. It may still be loading.')),
+            () =>
+              reject(
+                new PageTimeout(
+                  'The page did not answer CodePull within ' +
+                    Math.round(limit / 1000) +
+                    ' seconds. Its own scripts may be busy, or it never finished loading.',
+                ),
+              ),
             limit,
           );
         }),
@@ -792,16 +814,25 @@ export class ElectronViewDriver {
   ): Promise<T | undefined> {
     const deadline = Date.now() + opts.timeoutMs;
     let last: T | undefined;
+    let answered = false,
+      silent: PageTimeout | undefined;
     for (;;) {
       if (opts.signal?.aborted) throw new Error('Cancelled.');
       try {
         last = await this.evaluate<T>(accountId, main, args);
+        answered = true;
         if (until(last)) return last;
       } catch (error) {
         // The document can be replaced between polls. Keep waiting until the deadline.
         if (error instanceof BlockedError) throw error;
+        silent = error instanceof PageTimeout ? error : undefined;
       }
-      if (Date.now() >= deadline) return undefined;
+      // A page that never answered at all did not fail to show what was waited for: it is not
+      // answering. That is said as it is, never passed off as a page without the expected text.
+      if (Date.now() >= deadline) {
+        if (!answered && silent) throw silent;
+        return undefined;
+      }
       await new Promise((resolve) => setTimeout(resolve, opts.pollMs ?? 300));
     }
   }
@@ -835,7 +866,12 @@ export class ElectronViewDriver {
    */
   async loadWholePage(
     accountId: string,
-    opts: { signal?: AbortSignal; budgetMs: number; halted?: () => string | undefined },
+    opts: {
+      signal?: AbortSignal;
+      budgetMs: number;
+      maxBudgetMs?: number;
+      halted?: () => string | undefined;
+    },
   ): Promise<WholePage> {
     const a = this.require(accountId);
     const wc = a.view.webContents;
@@ -844,7 +880,13 @@ export class ElectronViewDriver {
     // Scrolling the same page again from the top would find the same thing.
     if (this.scrolledHere(a)) return { ...a.scrolled!.result, again: true };
     const started = Date.now();
-    const deadline = started + opts.budgetMs;
+    let budget = opts.budgetMs;
+    let deadline = started + budget;
+    /** A page that turns out to be long, or grows as it is read, is given the time its height needs. */
+    const allow = (report: ScrollReport) => {
+      budget = Math.max(budget, scrollBudget(report, opts.budgetMs, opts.maxBudgetMs ?? opts.budgetMs));
+      deadline = started + budget;
+    };
     const step = (action: 'top' | 'next' | 'restore' | 'probe', y = 0) =>
       this.evaluate<ScrollReport>(accountId, scrollStep, [action, y]);
     let shown = false,
@@ -888,11 +930,13 @@ export class ElectronViewDriver {
       check();
       const start = await step('probe');
       let last = await step('top');
+      allow(last);
       await quiet(500, 4000);
       let most = Math.max(start.letters, last.letters),
         steps = 0,
+        waited = 0,
         settled = 0;
-      const result = (complete: boolean, more = false, shrank = false): WholePage => {
+      const result = (complete: boolean, more = false, shrank = false, outOfTime = false): WholePage => {
         const found = {
           complete,
           grew: most > start.letters,
@@ -900,6 +944,11 @@ export class ElectronViewDriver {
           more,
           steps,
           ms: Date.now() - started,
+          height: last.height,
+          view: last.view,
+          waited,
+          budgetMs: budget,
+          ...(outOfTime && { outOfTime }),
         };
         a.scrolled = { loadedAt, url, result: found };
         return found;
@@ -913,7 +962,7 @@ export class ElectronViewDriver {
         check();
         if (Date.now() >= deadline || steps >= MAX_SCROLL_STEPS) {
           await restore();
-          return result(false);
+          return result(false, false, false, true);
         }
         let report = await step('next');
         steps++;
@@ -924,9 +973,11 @@ export class ElectronViewDriver {
           report.elements !== last.elements
         ) {
           // The page is loading more as it is read: let it finish before moving on.
+          waited++;
           await quiet(400, 6000);
           report = await step('probe');
         }
+        allow(report);
         most = Math.max(most, report.letters);
         // Text taken away while scrolling: the page holds only a window of itself at a time.
         if (report.lost || report.letters < most * SHRINK_RATIO) return result(false, false, true);
@@ -1190,5 +1241,6 @@ export function pacedDriver(
       stopIfHalted();
     },
     requestFailures: (id) => driver.requestFailures(id),
+    refused: (id) => driver.refused(id),
   };
 }

@@ -71,7 +71,7 @@ const kindBrief: Record<RunKind, string> = {
   xref_expand:
     'Cross-reference triage. For the pulls named in the context, judge which cross-references matter to the project facts and queue those. You cannot ask the user.',
   fallback_nav:
-    'Fallback navigation. The direct address for the target in the context did not hold the section. Find the right page with site_search and open_page, then extract and save it. You cannot ask the user. If a few steps do not find it, report that.',
+    'Fallback navigation. The software could not find the page that holds the target the request names. Find the right page with site_search and open_page, then extract and save exactly that target: a whole chapter or article stays a whole chapter or article. You cannot ask the user. If a few steps do not find it, report that.',
 };
 
 /**
@@ -97,7 +97,12 @@ export function firstUserMessage(
       : 'account_id: none chosen on the form',
     'word_document_requested: ' + (o.includeDocx ? 'yes' : 'no'),
     'force_refresh_requested: ' + (o.forceRefresh ? 'yes' : 'no'),
-    ...(o.sourceUrl ? ['source_page: supplied by the user and already applied by the software'] : []),
+    // The address stays with the software: Claude is told that there is one and what is done with it.
+    ...(o.sourceUrl
+      ? [
+          'source_page: supplied by the user. The software keeps the address; open_page and get_section try that page first for a ref of the same code that has no page of its own.',
+        ]
+      : []),
     '</run>',
     '<request>',
     spec.userText.trim(),

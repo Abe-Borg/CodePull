@@ -257,7 +257,11 @@ selected parts, with your reason recorded. The complete pull stays in the librar
 text changed, the new pull says so. **Make documents again** rebuilds the PDF and Word file from the
 saved copy without visiting the site. The same saved copy always makes the same file, so a document
 that comes out unchanged is kept as it was; one that changed replaces it, and the earlier file is kept
-as an earlier version.
+as an earlier version. It also repairs: a PDF or Word file that was changed or deleted in the library
+folder is put back as it was verified, after which exports work again.
+
+**Remove** takes a pull out of the library. If it was the current pull of its section and an earlier
+version is kept, that version is current again and the app tells you.
 
 ## Plan a project
 
@@ -303,7 +307,9 @@ others:
 | Most sections added in all | 15 | 40 |
 
 **Open questions.** What Claude could not settle from your notes. Add what you know and choose
-**Re-plan** for a new draft, or answer them for yourself and carry on.
+**Re-plan** for a new draft, or answer them for yourself and carry on. A new draft keeps the
+sections you added by hand and the cross-references you ticked, after Claude's own. Do not put a
+password or a key into a title, a fact or a reason: a plan that holds one is not saved.
 
 ### Approve and pull
 
@@ -435,6 +441,7 @@ A pull that stops shows a reason and the buttons that deal with it.
 | Page not recognised | **Capture by hand**. Consider saving a page outline and exporting diagnostics. The stop says when turning on **Let Claude look at the page** could help; then choose **Retry** |
 | Check failed | The page was read, but the PDF or Word document made from it did not read back the same, so nothing was saved. The pull names the document, the page, the block and the character that differ, never the text. **Retry** reads the same page and ends the same way: it helps only after an update. Export diagnostics from **Settings → Advanced** and send them with the message |
 | Network problem | **Retry** |
+| Failed: "The page did not answer CodePull" | The page loaded but was too busy to be read, or never finished loading. **Retry** loads it afresh; if it repeats, look at the page in the account window |
 
 If three pulls in a row on one account cannot be read, the account itself is stopped, so the queue
 does not keep loading pages from a site that has changed or is failing. Look at the site in the
@@ -451,6 +458,17 @@ A pull marked **Needs review** says why under it. Two reasons are about where a 
 
 A stopped pull is never retried by itself, and never moves to another account by itself.
 **Re-assign to…** lets you move it to another of your accounts. **Cancel** drops it.
+
+- **Asking again for a stopped pull** does not queue it a second time. The new request joins the
+  stopped one and tells you so. Choose **Retry** on it here.
+- **A page that gives far less than the pull you hold** (fewer than half its lines) is not saved
+  over it: the pull stops as **Page not recognised** and says how many lines each has. Open the
+  page; if it really is that short now, **Capture by hand** saves it.
+- **Retry on a failed pull** says so when the same pull is already in the queue as another job. Use
+  that one, or cancel it first.
+- Pulls are listed plan by plan, newest plan first, in each plan's own order. A pull two plans wait
+  on is one row, and says so. **Pause all** and **Resume** work at any moment, also while something
+  else is still running.
 
 A human check or a slow-down response stops every account, not only the one that met it. The banner
 at the top stays until you choose **Resume**.
@@ -563,9 +581,13 @@ cost shows on the pull and in the queue's **Claude cost** panel.
 - **Delete all content** deletes every pull and document, every plan, the pull queue, every request
   and the activity log. Your settings, API key, accounts, saved passwords and sign-ins stay, and so
   do the code lists the app has read and this month's Claude usage. Pulls in progress stop first.
-  Type DELETE to confirm. The app keeps running.
+  Type DELETE to confirm. The app keeps running. The copies of the database made before an update
+  (`app.db.bak-<n>`) go too: they hold your pulls as they were. If a document is open in another
+  program, everything else is deleted, you are told, and that document goes the next time the app
+  starts.
 - **Wipe all data** removes everything, including the key, saved passwords and every account's
-  sign-in, then restarts the app. Type WIPE to confirm.
+  sign-in, then restarts the app. Type WIPE to confirm. It restarts also when a document is open
+  elsewhere; that document goes at the next start.
 
 Neither touches files you exported to other folders.
 

@@ -18,6 +18,7 @@ import {
   compact,
   dateTime,
   isRunning,
+  isUserRun,
   jobStatus,
   money,
   plural,
@@ -89,8 +90,9 @@ export function RunPanel({
         <span role="status">
           <Badge value={status.label} tone={status.tone} />
         </span>
-        {/* A limit question offers Stop as one of its answers. */}
-        {live && question?.kind !== 'budget' && (
+        {/* A limit question offers Stop as one of its answers. A run the queue started for one of
+            its pulls is stopped with that pull, in the queue, never from here. */}
+        {live && isUserRun(run) && question?.kind !== 'budget' && (
           <button
             className="button"
             disabled={sending}

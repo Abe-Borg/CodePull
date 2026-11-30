@@ -240,7 +240,11 @@ test('the opening message carries what varies per run', () => {
   assert.match(text, /date: 2026-11-19\n/);
   assert.match(text, /account_id: acct-1 \(the account the user chose; use it and no other\)/);
   assert.match(text, /word_document_requested: yes\nforce_refresh_requested: yes/);
-  assert.match(text, /source_page: supplied by the user/);
+  // The line says what the software does with the page, and that is all it says of it.
+  assert.match(
+    text,
+    /source_page: supplied by the user\. The software keeps the address; open_page and get_section try that page first for a ref of the same code/,
+  );
   assert.ok(!text.includes('up.codes'));
   assert.match(text, /<request>\nFind § 903\.4\.1\n<\/request>/);
   assert.match(text, /<context>\n\{\n "target": \{\n  "section": "903\.4\.1"\n \}\n\}\n<\/context>$/);

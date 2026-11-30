@@ -187,7 +187,8 @@ notes. **Open download page** opens that release's page on GitHub in your browse
 
 The new version installs over the old one and opens the same data folder, so your library, accounts,
 saved passwords, plans and settings carry over. When the new version changes the database, its first
-start copies `app.db` to `app.db.bak-<number>` beside it before changing anything.
+start copies `app.db` to `app.db.bak-<number>` beside it before changing anything. That copy holds
+your pulls as they were, so **Delete all content** removes it too.
 
 Running from source? Update the checkout instead:
 
@@ -219,7 +220,10 @@ key is held only until you close the app.
 **New request** is the home screen. Choosing the CodePull name or icon at the top of the sidebar, or
 **Workspace** at the start of the path above each screen, brings you back to it from anywhere.
 
-Below the request form it lists **Recent requests** and **Recent pulls**.
+Below the request form it lists **Recent requests** and **Recent pulls**. They hold your own
+requests and plans. What Claude does for a queued pull (searching for its page, looking at a
+screenshot) shows on that pull and in the queue's cost panel, not here. A request that is still
+working, or waiting for your answer, stays listed however many newer ones there are.
 
 - Choose a list's title to fold it away or open it again. The app remembers which lists you folded.
 - **×** on a row takes that one entry off the list. **Clear list** takes them all off. This only
@@ -241,6 +245,17 @@ On **New request**, choose **Quick pull**. There are three ways to say what you 
 | A description | Type it: "fire pump power sources in the California Electrical Code 2022" | Yes |
 
 Then pick the **Source account**, choose **PDF** or **PDF and Word document**, and choose **Start**.
+
+- **Source page address** (under Options) works with a description too. The app keeps the address
+  and tries that page first for a section of the same code; Claude is told there is one, never the
+  address itself.
+- **A key, a token or a password typed into a request is not sent and not kept.** The request is
+  listed with `[redacted]` where it stood and says so. Take it out and send the request again. The
+  same goes for an answer to one of Claude's questions, which is refused and can be given again, and
+  for a plan's title, facts and reasons, which are not saved while they hold one.
+- **Asking again for a pull that is stopped in the queue** does not queue it twice. The request
+  joins the stopped pull and says so, with the reason it stopped: nothing runs until you choose
+  **Retry** on it in the queue.
 
 **A whole code.** Choose **Whole code**, pick the jurisdiction, code and edition, the account and the
 documents, and choose **Read the contents**. The app reads the code's contents (one paced page load,
@@ -293,7 +308,12 @@ Claude reads the notes and drafts a plan. Nothing is pulled yet. Open it from **
 - **Cross-references.** Set how many levels to follow, how many sections one section may add, and how
   many may be added in all. Zero levels turns it off.
 - **Open questions.** Anything Claude could not settle. Add detail and choose **Re-plan** if you want
-  another draft.
+  another draft. Sections you added by hand and cross-references you ticked stay in the new draft,
+  after Claude's, ticked or unticked as you left them. A plan holds at most 60 items in all; the
+  **Largest plan Claude may draft** setting counts Claude's own.
+
+A plan that is waiting for your answer keeps its facts and its draft if you close the app and answer
+the next day.
 
 Choose **Save draft** to keep it, or **Approve & run** to send its sections to the queue. The plan
 tells you first how many page loads that is and about how long it will take at your pacing. When the
@@ -319,6 +339,12 @@ file, byte for byte. Pulls from the library can be combined the same way without
 
 **Save ZIP** packs a bundle into one file after checking that nothing in it has changed.
 
+A bundle, and a combined folder, is written to a temporary folder and renamed when it is whole. On
+Windows antivirus or a sync client such as OneDrive may hold a just-written file for a moment, which
+refuses the rename; the app tries again for a few seconds instead of discarding the bundle. A folder
+or file is never given a name Windows keeps for a device: a combined folder you name `AUX` is
+written as `_AUX`.
+
 **Reissue documents** makes every document of the plan's last bundle again from the saved captures,
 with no page loads, and writes a new bundle beside it. Each document's content is compared with the
 copy that was delivered: only a document that changed is rebuilt, and the rest are the delivered files,
@@ -340,9 +366,15 @@ Approved pulls go to **Pull queue**. Each account works through its own pulls, o
 | Failed | A network or server fault that lasted through three tries, or an unexpected fault. Nothing else is retried |
 | Cancelled | You cancelled it |
 
+Pulls are listed plan by plan, the newest plan first, each in its own order, so a whole code reads
+chapter by chapter. A pull that several plans wait on is listed once and says how many plans wait on
+it; every count on the screen is of pulls, not of plan entries. An approved whole-code plan has a
+progress bar, and is called **Whole code** under Project plans.
+
 The **Pacing** panel shows each account's page loads this hour and today against its limits.
 **Pause all** stops everything at once, including a pull that is in the middle of running. It goes
-back to waiting and loses nothing. **Resume** carries on.
+back to waiting and loses nothing. **Resume** carries on. Both work at any moment, also while an
+export, a capture or another action is still running.
 
 ### When a pull needs attention
 
@@ -356,6 +388,7 @@ back to waiting and loses nothing. **Resume** carries on.
 | Page not recognised | The page did not look the way the reader expects, or it takes text away at the top as it is scrolled, so it never holds the whole chapter at once | With **Let Claude look at the page** on, Claude tries to find the section on a screenshot first. Otherwise **Capture by hand**, or export diagnostics (see below). The stop says when the screenshot fallback could have helped. A page that takes text away is never read in pieces: pull a smaller part, or capture it by hand |
 | Check failed | The page was read, but the PDF or Word document made from it did not read back the same, so nothing was saved. The pull says which document, which page of it, which block and which character differ: for example "the page has a letter where the PDF has a hyphen (U+002D)". It never repeats the text | **Retry** reads the same page and ends the same way, so it helps only after an update. Use **Settings → Advanced → Export diagnostics** and send it with the message; the log holds the same details. **Capture by hand** of a smaller part can get you the rest of the section meanwhile |
 | Network problem | No connection, or a server fault, after three tries | Check the connection, then **Retry** |
+| Failed: "The page did not answer CodePull" | The page loaded, but did not answer the app's reading code within its time limit: its own scripts were busy, or it never finished loading. This is not the connection, so it is not tried again by itself | **Retry** loads the page afresh. If it repeats, open the account window and look at the page |
 
 An account that is stopped stays stopped until you choose **Resume account**. Opening and closing its
 window, or checking its sign-in, does not clear a stop.
@@ -372,7 +405,18 @@ Two safeguards keep a queue from running into trouble over and over:
 
 **Capture by hand** is the recovery for a pull the app could not read: open the source page in the
 account window, leave the page that prints the section open (or highlight the section), and capture.
-It is offered on a stopped pull, and on a waiting pull while the queue is paused.
+It is offered on a stopped pull, and on a waiting pull while the queue is paused. Its documents
+follow the adopting-agency table setting, as a queued pull's do.
+
+**A page that gives far less than the saved pull.** When a section is pulled again and the page
+gives fewer than half the lines of the pull you already hold (of eight lines or more), the page most
+likely had not loaded its text. The saved pull is kept and the new one stops as **Page not
+recognised**, saying how many lines each has. If the page really is that short now, capture it by
+hand: you are looking at the page, so that saves it. Claude is not asked to look at such a page, and
+is told the same if it was Claude that tried to save it.
+
+**Retry on a failed pull that is already queued again** says so. The queue holds one open pull for
+the same section, account and options: use that one, or cancel it and retry this one.
 
 ## The library
 
@@ -397,6 +441,14 @@ From there you can **Export PDF**, **Export Word document**, **Pull again**, **M
 from the saved copy without visiting the site (a document that comes out the same is kept as it was;
 one that changed replaces it and the earlier file is kept), **Mark as reviewed**, save a partial pull that keeps
 only some parts (with your reason, which is recorded), or remove it.
+
+- **Make documents again also repairs.** A PDF or Word file that was changed or deleted in the
+  library folder, for example by opening it in Word and saving, no longer matches its verified copy,
+  and exports refuse it. Making the documents again puts the verified file back. The refusal names
+  the code, section and jurisdiction of the pull, so one damaged file among the chapters of a bundle
+  can be found.
+- **Removing the current pull of a section** makes the earlier version current again, if one is
+  kept: the library lists it and new requests reuse it. The app says so when it happens.
 
 **Export index** writes a spreadsheet of what you hold: code, edition, jurisdiction, section, date and
 account. It contains no code text. **Prune history** drops old versions beyond the number you keep.
@@ -468,6 +520,11 @@ picture; the pull is otherwise the same. Before it captures a picture, the app c
 else is drawn over it, such as a bar fixed to the window, a chat button or a tooltip; it moves the
 figure higher or lower in the window to clear it, and otherwise leaves a gap that says why.
 
+A pull of one section keeps its first 60 pictures; a pull of a whole chapter keeps up to 600, since a
+chapter may hold many equations. Each picture is brought into view and captured in turn, so the
+number bounds how long a pull holds the account window. A picture beyond the limit is a gap that
+says so, and says to pull the part that holds it by itself.
+
 **Characters that print nothing.** A page can carry characters a reader never sees: soft hyphens
 (places where a long word may break), zero-width spaces and joiners, a left-to-right mark, a word
 joiner, the invisible operators of equation markup. The app leaves them out of everything it keeps,
@@ -510,7 +567,14 @@ page's own scripts fetch the rest of the chapter, as they do for a person readin
   is still made, marked **Needs review** with that reason, and ends with a gap mark.
 - A page that takes text away at the top while more arrives at the bottom never holds the whole
   chapter at once. The pull stops with that reason instead of being read in pieces.
-- A very long chapter can take a minute or two to scroll through, at most six minutes.
+- The time a scroll may take follows the page's height: six minutes for any chapter page (three
+  for a section's), more for a page that needs more steps at a second and a half each, and never
+  more than 25 minutes. A chapter of about 2,000 lines took three and a half minutes on a live
+  account. If the time does run out, the pull is made and marked **Needs review**, and the log line
+  `page.scrolled` says so (`outOfTime`) with the page's height and the time allowed.
+- If the page, a moment after it has loaded, sends itself to a purchase, sign-up or sign-in page,
+  the app refuses that address, as always, and stops the pull as if the load itself had been sent
+  there: what is left of the page is not the code. The page is loaded afresh next time.
 
 **Pages still loading.** A chapter page can take long to finish loading: many pictures, a slow
 picture, or something on the page that never finishes. The app reads the page as soon as its text is
@@ -572,6 +636,12 @@ starts and the block where it ends, or ask to scroll. The app checks each choice
   pointing, or reaches that limit in one step.
 - While it looks, the account window is shown without taking the focus, because a hidden window draws
   nothing. It is hidden again afterwards.
+- It is not used for a whole chapter: a chapter's start and its end are further apart than one look
+  can reach, so Claude is not asked and nothing is charged. Capture the chapter by hand, or pull its
+  sections one at a time. For an article or a subsection, Claude is told that it is one and where
+  such a unit starts and ends.
+- A section saved this way records the reader's version and follows the adopting-agency table
+  setting, as a queued pull does.
 
 A section found this way is saved marked **Needs review**, with a note on the pull. Claude's cost
 shows on the pull and on the queue's [Claude cost](#what-the-queue-costs-in-claude) panel, and is
@@ -740,9 +810,14 @@ limits.
   and the activity log, without a restart. It keeps your settings, your API key, your accounts with
   their saved passwords and sign-ins, the code lists the app has read, and this month's Claude usage.
   Pulls in progress stop first. You type DELETE to confirm. Files you exported elsewhere are not
-  touched.
+  touched. It also removes the copies of the database made before an update (`app.db.bak-<n>`),
+  which hold your pulls as they were, and the deleted text left inside the database file. A document
+  that another program has open is reported after everything else has gone, and is removed the next
+  time the app starts.
 - **Wipe all data** deletes every pull, document and plan, the activity log, your saved API key, saved
   site passwords and the browser sessions of all accounts, then restarts. Files you exported elsewhere are not touched.
+  The database goes first and the app always restarts, also when a document is open in another
+  program; that document is removed at the next start.
 
 ### About
 

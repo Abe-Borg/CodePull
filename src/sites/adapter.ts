@@ -64,6 +64,13 @@ export interface WholePage {
   ms: number;
   /** This page was already scrolled through since it loaded: this is what that found. */
   again?: boolean;
+  /** For the log: the page's height and the window's, steps that waited for more, the time allowed. */
+  height?: number;
+  view?: number;
+  waited?: number;
+  budgetMs?: number;
+  /** The time allowed ran out before the end of the page was reached. */
+  outOfTime?: boolean;
 }
 export interface ViewerIdentity {
   jurisdiction: string;
@@ -144,6 +151,22 @@ export class NetworkError extends Error {
     this.name = 'NetworkError';
   }
 }
+/**
+ * The page did not answer a page program in time: its own scripts are busy, it hangs, or it never
+ * finished being read in. The connection is not at fault, so the queue does not try again by
+ * itself; the page is loaded afresh the next time.
+ */
+export class PageTimeout extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'PageTimeout';
+  }
+}
+/**
+ * How many pictures one pull keeps. Each is scrolled into view and captured in turn, so the number
+ * bounds the time a pull holds the account window. A whole chapter may hold many equations.
+ */
+export const PICTURE_LIMIT = { section: 60, chapter: 600 } as const;
 
 export interface JurisdictionInfo {
   slug: string;
@@ -277,7 +300,16 @@ export interface SiteDriver {
    * read holds all of it. Loads no page itself. Stopped by a pause or a site-wide stop like any
    * automated browsing, and at once by `signal`. Gives up after `budgetMs`.
    */
-  loadWholePage(accountId: string, opts: { signal?: AbortSignal; budgetMs: number }): Promise<WholePage>;
+  loadWholePage(
+    accountId: string,
+    opts: {
+      signal?: AbortSignal;
+      /** The time any page gets. */
+      budgetMs: number;
+      /** A long page gets more, by its height, up to this. */
+      maxBudgetMs?: number;
+    },
+  ): Promise<WholePage>;
   /** A short settle between two extractions from the same loaded page. */
   settle(accountId: string, signal?: AbortSignal): Promise<void>;
   /** What is showing is not a readable page. The next read of it must load it afresh. */
@@ -290,6 +322,12 @@ export interface SiteDriver {
   ): Promise<{ status: number; url: string }>;
   /** Wait as for a page load, before an action on the page that loads one, such as submitting. */
   pace(accountId: string, signal?: AbortSignal): Promise<void>;
+  /**
+   * A navigation the open page tried by itself, after it had loaded, to a purchase, sign-up or
+   * sign-in address, and that was refused. The page that is left is not the code any more: it is a
+   * stop, like the same page reached by a load. Cleared by the next page load.
+   */
+  refused?(accountId: string): BlockedError | undefined;
   /**
    * The requests this account's pages made that failed since this was last asked, by host, error
    * and kind of resource, and forgets them. For the log only: hosts, never paths.

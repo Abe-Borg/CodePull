@@ -129,6 +129,17 @@ The hard rules are tested by name. Search the tests for `rule_R` to see each one
      of it repeats code text.
 7. **Save.** A pull that passes is staged, then committed to the library in one transaction with its
    files, checksums, source address, date, account label and versions.
+   - **Far less text than the saved pull.** `Library.commit` refuses a capture with fewer than half
+     the lines of the active pull of the same exact key, when that pull has eight lines or more
+     (`ShorterCapture`, a `layout_changed` stop). A page that had not loaded its text reads as a
+     short section that passes every check, and would otherwise take the fuller pull's place in the
+     library and in reuse. Capture by hand saves it anyway (`byHand`): a person is looking at the
+     page. The queue does not ask Claude to look at such a page, and `save_pull` reports the stop.
+   - **Removing the current pull** (`Store.deletePull`) makes the revision it replaced active again
+     in the same transaction, so the library and reuse fall back to it.
+   - **Every save records the same things.** `Library.publish` takes the adapter version and the
+     adopting-agency table setting, so a capture by hand and one found on a screenshot are saved as
+     a queued pull is.
 
 The same steps serve the queue, Claude's `get_section` tool and the "capture by hand" recovery.
 
@@ -163,6 +174,21 @@ implements on top of the pull service, catalog, library and store.
 - Each run has limits on steps (model calls) and working time. Tokens are not capped: each call may
   use the model's whole output. At a limit the run stops and asks. See "Claude's context" below.
 - A request that names an exact section, or pastes a viewer address, never reaches Claude at all.
+- A page address the user gave with a plain-language request stays with the software
+  (`CallCtx.options.sourceUrl`): `open_page`, `get_section` and a queued pull try it first for a ref
+  of the same code that has no page of its own, after `parseViewerURL` has rebuilt it. Claude is
+  told that there is one, never what it is.
+- What the user types is checked for credentials before it is stored, not only before it is sent: a
+  request is recorded with `[redacted]` in place and ends without a call, an answer is refused, and
+  `savePlan` and `approve` refuse a plan whose title, facts or reasons hold one (rule 5).
+- A queued job for a whole chapter or an article stays one: the search names the unit and its scope
+  (`pageSearchRequest`), `get_section` keeps the ref's scope when the section named is the ref's
+  own, and the screenshot fallback is not started for a whole chapter (`cannotLook`).
+- A re-plan carries over the previous draft's `user` and `xref` items after Claude's
+  (`PlanPullsResult.carried_over`), up to the most a plan may hold.
+- The facts and plan of a plan run live in `settings` under `run_facts:<run id>` until the run
+  ends, so a run that waits across a restart keeps them. They are swept at start for runs that are
+  no longer waiting, and removed by Delete all content.
 - Each run records its tokens and an estimated cost after every reply (`addUsage`, priced from
   `assets/pricing.json`). A run made for a queued pull also records the pull (`agent_runs.job_id`), so
   the queue shows what Claude cost on each pull, each plan and the open work, while it works
@@ -227,12 +253,22 @@ The home screen lists recent requests and pulls. Taking one off sets `dismissed_
 (`Store.dismiss`); nothing else changes, and a request still running stays listed. Whether a list is
 folded is kept in the page's `localStorage`.
 
+The home screen's lists hold the user's own runs (`request`, `project_plan`); the queue's
+`fallback_nav` runs show on their pulls. `Workspace.state` sends the newest 12 runs and every run
+still working or waiting for an answer (`Store.shownRuns`). The queue screen orders rows by plan and
+by the item's place in it, shows a job shared by plans once, and counts jobs (`queueRows`,
+`openJobs` in `src/ui/format.ts`).
+
 `Workspace.clearContent` deletes the user's content without a restart: the scheduler is held in
 memory (`Scheduler.hold`), every pull in flight is aborted and awaited (`Scheduler.settle`), every
 Claude run is stopped and every section Claude read but did not save is discarded (agent services'
 `dispose`), then `Store.clearContent` empties the content tables in one transaction and
 `Library.clearFiles` removes the files. Accounts, their session records, saved passwords, browser
-profiles, settings, the API key and the catalog stay. Request rows keep only their token counts and
+profiles, settings, the API key and the catalog stay. The copies of the database made before an
+update (`app.db.bak-<n>`) are removed as well, and the file is rebuilt so the deleted text leaves
+it; a document folder another program holds is reported after the rest has gone and swept at the
+next start. `wipeAll` removes the database first and always reaches the restart
+(`wipeDataFolder`). Request rows keep only their token counts and
 cost, emptied of text, so the month's usage stays true; rows without request text are not listed.
 
 ## Whole codes and reissues
@@ -295,12 +331,19 @@ belongs to one account for its whole life. There is no code path that moves work
 only the user can do that, one job at a time, and it is logged.
 
 - State changes are compare-and-swap updates, so a crash or a double start cannot corrupt a job.
+- One open job exists per pull (section, account, text basis, refresh choice). A request for a pull
+  whose job is stopped joins that job and says so (`stoppedRequestNote`); retrying or capturing a
+  failed job while another open one holds the same key is refused in words
+  (`Store.requireNoOpenSibling`), before the database's unique index would refuse it.
 - Jobs that share a loaded chapter run back to back without another page load.
 - A stop (sign-in needed, paywall, challenge, rate limit) pauses the account. A challenge or a rate
   limit pauses every account on the site until the user resumes. A sign-in needed is first answered
   once with the saved password, if there is one.
 - Only network faults and server errors are retried, after 30 seconds and then 2 minutes. After three
-  failed page loads in a row an account's waiting pulls rest for ten minutes.
+  failed page loads in a row an account's waiting pulls rest for ten minutes. A page that loaded
+  but did not answer a page program in time is not one of them (`PageTimeout`): the pull fails
+  once with those words and the page is loaded afresh next time. Waiting for something on a page
+  that never answers at all ends the same way, never as "the page does not hold it".
 - Three pulls in a row that could not be read stop the account. Only Resume starts it again. A
   pull whose documents failed their check is not one of them: its page was read.
 - Every line a queued pull logs carries its job (`PullRequest.jobId`), and so does a capture by
@@ -337,6 +380,12 @@ sits beside pacing, under every automated page load, and runs again after the pa
 for the queue, for Claude's tools and for catalog reads alike, and between the steps of a scroll
 through a page, which loads no page itself but may make the page fetch the rest of its text. Work that meets a stop goes back to the
 queue; it is not a fault and not a block on the account.
+
+A page that, after it has loaded, tries to send itself to a purchase, sign-up or sign-in address is
+refused as any such address is, and the refusal is kept for whoever reads the page next
+(`ElectronViewDriver.refused`): the site module's stop check throws it, and so does the end of a
+read, so a pull never keeps what such a page left behind. Only while app code has the page; a
+person browsing in the window is told in the toolbar, as before.
 
 Opening an account's window hands that account to the user. Whatever app code was doing with its page
 ends at once, and nothing else uses the page until they choose Done.

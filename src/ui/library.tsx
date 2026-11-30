@@ -34,7 +34,16 @@ import {
 } from '../shared/combine';
 import { Badge, Confirm, dateTime, Empty, Modal, Notice, PageTitle } from './components';
 import { useWorkspace } from './context';
-import { isOpen, jobStatus, plural, readable, sameTarget, scopeLabel, sectionLabel } from './format';
+import {
+  isOpen,
+  jobStatus,
+  plural,
+  readable,
+  removedNotice,
+  sameTarget,
+  scopeLabel,
+  sectionLabel,
+} from './format';
 
 function isStale(p: Pull, days: number) {
   return days > 0 && (Date.now() - Date.parse(p.pulledAt)) / 86400000 > days;
@@ -498,11 +507,12 @@ export function Viewer({ pull, back }: { pull: PullDetail; back: () => void }) {
   ];
   const op = (action: 'review' | 'delete' | 'refresh' | 'reveal' | 'rerender') =>
     void run(action === 'rerender' ? 'Making the documents again…' : 'Updating library…', async () => {
-      await window.codepull.library(action, pull.id);
+      const outcome = await window.codepull.library(action, pull.id);
       if (action === 'delete') {
         setRemove(false);
         back();
-        notify('Pull removed from the library.');
+        // Removing the current pull of a section may make its earlier version current again.
+        notify(removedNotice(outcome));
       } else if (action === 'refresh') {
         navigate('Pull queue');
         notify('A fresh pull of this section is in the queue.');

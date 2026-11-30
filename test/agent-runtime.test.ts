@@ -774,13 +774,13 @@ test('a resumed run whose prompt changed drops its sealed reasoning once and con
 
 test('progress from services reaches the run log, bounded and free of secrets', async () => {
   const h = harness();
+  // What the service was called with. A check inside the service would only become a tool error.
+  let seen: { runId: string; kind: string; options: unknown } | undefined;
   h.services.on('getSection', async (_args, ctx) => {
     ctx.progress('Opening California Electrical Code 2022…');
     ctx.progress('Waiting 12 s before the next page load… Cookie: sid=abc123def456');
     for (let i = 0; i < 230; i++) ctx.progress('Step ' + i);
-    assert.equal(ctx.runId.length, 36);
-    assert.equal(ctx.kind, 'request');
-    assert.deepEqual(ctx.options, { accountId: 'a1', includeDocx: true, forceRefresh: false });
+    seen = { runId: ctx.runId, kind: ctx.kind, options: ctx.options };
     return section();
   });
   const client = scriptedClient([
@@ -798,12 +798,39 @@ test('progress from services reaches the run log, bounded and free of secrets', 
     }),
   ).done;
   assert.equal(run.status, 'complete');
+  assert.equal(seen?.runId.length, 36);
+  assert.equal(seen?.kind, 'request');
+  // The page the user gave travels with the call, so the services can apply it.
+  assert.deepEqual(seen?.options, {
+    accountId: 'a1',
+    includeDocx: true,
+    forceRefresh: false,
+    sourceUrl: 'https://up.codes/viewer/x',
+  });
   assert.equal(run.log.length, 200);
   assert.equal(run.log.at(-1)?.text, 'Finished.');
   assert.ok(!JSON.stringify(run.log).includes('abc123def456'));
-  assert.match(String(messagesOf(client.calls[0]!)[0]!.content), /word_document_requested: yes/);
-  // The address the user supplied is applied by software and never shown to Claude.
+  const opening = String(messagesOf(client.calls[0]!)[0]!.content);
+  assert.match(opening, /word_document_requested: yes/);
+  // Claude is told there is a page and what the software does with it, never the address.
+  assert.match(opening, /source_page: supplied by the user\. The software keeps the address/);
   assert.ok(!JSON.stringify(client.calls[0]!.body).includes('up.codes/viewer/x'));
+});
+
+test('a run without a supplied page carries none to the services', async () => {
+  const h = harness();
+  let options: unknown;
+  h.services.on('getSection', async (_args, ctx) => {
+    options = ctx.options;
+    return section();
+  });
+  const client = scriptedClient([
+    [{ name: 'get_section', input: { account_id: 'a1', ref: 'r_1' } }],
+    'Done.',
+  ]);
+  await createRuntime(h.deps(client)).start(request('CEC 2022 695.3')).done;
+  assert.ok(options && !('sourceUrl' in (options as object)));
+  assert.ok(!String(messagesOf(client.calls[0]!)[0]!.content).includes('source_page'));
 });
 
 test('unattended runs navigate or triage within their own tools and cannot stop to ask', async () => {

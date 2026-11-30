@@ -73,6 +73,25 @@ export function scrub(text: string, secrets: readonly string[] = []): string {
   return result.replace(urlWithQuery, '[site URL]');
 }
 
+/** Whether any string inside a JSON-like value, at any depth, carries a credential. */
+export function holdsSecret(value: unknown, secrets: readonly string[] = []): boolean {
+  if (typeof value === 'string') return containsSecret(value, secrets);
+  if (Array.isArray(value)) return value.some((item) => holdsSecret(item, secrets));
+  if (value && typeof value === 'object')
+    return Object.values(value).some((item) => holdsSecret(item, secrets));
+  return false;
+}
+/** `scrub` applied to every string inside a JSON-like value, at any depth. Names stay as they are. */
+export function scrubDeep<T>(value: T, secrets: readonly string[] = []): T {
+  if (typeof value === 'string') return scrub(value, secrets) as T;
+  if (Array.isArray(value)) return value.map((item) => scrubDeep(item, secrets)) as T;
+  if (value && typeof value === 'object')
+    return Object.fromEntries(
+      Object.entries(value).map(([key, item]) => [key, scrubDeep(item, secrets)]),
+    ) as T;
+  return value;
+}
+
 // C0 and C1 controls, zero-width characters, bidirectional overrides and isolates, and the BOM.
 const invisible =
   /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F\u200B-\u200F\u202A-\u202E\u2060-\u2069\uFEFF]/g;

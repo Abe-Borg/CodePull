@@ -2,7 +2,7 @@ import type { Pacing } from '../browser/pacing';
 import { expandReferences } from '../db/xrefs';
 import type { Store } from '../db/store';
 import { VerificationError, failedChecks } from '../document';
-import type { Library } from '../main/library';
+import { ShorterCapture, type Library } from '../main/library';
 import { DeferError, type PullService } from '../pull/pull-service';
 import type { BlockReason, Job, Settings } from '../shared/bridge';
 import { completedPullDetail } from '../shared/pull-status';
@@ -10,6 +10,7 @@ import {
   BlockedError,
   Halted,
   NetworkError,
+  PageTimeout,
   ReservedChapter,
   TakenByUser,
   type SiteAdapter,
@@ -394,6 +395,10 @@ export class Scheduler {
         if (
           (reason === 'not_found' || reason === 'layout_changed') &&
           this.deps.lookAtPage &&
+          // A whole chapter cannot be pointed at within one look, and a page that read as far less
+          // text than the saved pull would be refused again: neither is worth asking Claude for.
+          job.target.scope !== 'chapter' &&
+          !(error instanceof ShorterCapture) &&
           !store.jobCheckpoint(job.id).looked
         ) {
           // The reader could not place the section. Let Claude look at the page, once.
@@ -537,10 +542,19 @@ export class Scheduler {
             'failed',
             transient
               ? message + ' ' + action.network
-              : 'Unexpected problem. ' + message + ' Retry it, or export diagnostics if it repeats.',
+              : error instanceof PageTimeout
+                ? // Not the connection and not a fault in the app: the page itself did not answer.
+                  message +
+                  ' Retry loads the page afresh. If it repeats, open the account window and look at the page.'
+                : 'Unexpected problem. ' + message + ' Retry it, or export diagnostics if it repeats.',
             transient ? 'network' : null,
           );
-        this.deps.log('queue', 'job.error', { transient, message }, { accountId, jobId: job.id });
+        this.deps.log(
+          'queue',
+          'job.error',
+          { transient, kind: error instanceof Error ? error.name : 'unknown', stage, message },
+          { accountId, jobId: job.id },
+        );
         this.deps.changed();
         if (transient ? this.faulted(accountId) : this.troubled(accountId, account.label)) return;
       } finally {

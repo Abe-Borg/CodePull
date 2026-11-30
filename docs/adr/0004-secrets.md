@@ -50,3 +50,10 @@
   the host and the focused field, and that the store never handles a password. The automation test
   signs in on the synthetic site's form, then searches every file the app and its browser wrote for
   the password in plain text, and finds it nowhere.
+- Added 30 November 2026. What the user types is checked before it is stored, not only before it is
+  sent. A request that holds a credential was refused but kept, in the database and on the home
+  screen, with the credential in it. Now the request is recorded with `[redacted]` in its place and
+  ends without a call; an answer that holds one is refused and nothing of it is kept; a plan whose
+  title, facts or reasons hold one is not saved or approved (`holdsSecret`, `scrubDeep`). The
+  screens check types a password into a request and finds it neither on the page nor in the
+  database.
