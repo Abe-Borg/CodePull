@@ -32,7 +32,7 @@ The left side has six screens.
 | **New request** | Ask for a section, or describe a project |
 | **Project plans** | Review, edit and approve plans. Export bundles |
 | **Pull queue** | Watch pulls run. Deal with the ones that stopped |
-| **Library** | Find, read, export and manage what you have pulled |
+| **Library** | Find, read, export, combine and manage what you have pulled |
 | **Accounts** | Add your site accounts and sign in |
 | **Settings** | Claude, access to the site, pacing, the library, diagnostics, updates |
 
@@ -449,6 +449,30 @@ at the top stays until you choose **Resume**.
 - **Export index** saves a spreadsheet of what you hold. It has no code text in it.
 - **Prune history** removes earlier versions beyond the number set in Settings.
 - **Empty trash** deletes the files of pulls you removed.
+
+### Combine pulls into one PDF
+
+1. Tick the pulls you want. The box in the header ticks every row shown. Hold **Shift** and click a
+   box to tick every row between it and the one you ticked last. Ticks stay while you search or
+   filter, so you can gather pulls from several searches.
+2. Choose **Combine into one PDF…** in the bar at the bottom. It needs at least two.
+3. Check the order. **By code and section number** sorts by jurisdiction, code, chapter and section
+   number, reading numbers as numbers (903.3, then 903.3.1.1, then 913.2, then 1001.1). A chapter pull
+   comes before its own sections. **In the order you ticked them** keeps your order. To set your own,
+   drag a row or use its arrows; **Sort by code and section again** undoes that.
+4. Read the notices. A yellow notice means a ticked pull's text is already inside another ticked
+   pull (a section inside a chapter, a subsection inside its section) and would print twice; choose
+   **Leave it out**. Pulls that need review or are older than your staleness setting are pointed out
+   too, and combined as they are.
+5. Choose **One PDF** (with a `.pull.json` beside it) or **A folder** (the combined PDF, each section's
+   PDF and Word document, `INDEX.md` and `manifest.json`, like a plan's bundle). The name you type
+   names the file or folder only; it is never printed.
+6. Choose **Combine and save…** and pick where it goes.
+
+The PDF is a contents page, then each section's verified pages, unchanged, with a bookmark for each
+section. Every page is checked against the section's own PDF before the file is saved, and nothing is
+loaded from the site. The picture on the right of the dialog is the contents page as it will print,
+with the page each section starts on. **Show in folder** on the notice afterwards opens where it went.
 
 ## Accounts
 

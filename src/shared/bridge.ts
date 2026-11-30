@@ -1,4 +1,5 @@
 /** View-model contract between the trusted main process and the sandboxed renderer. No secrets cross it. */
+import type { CombinePreview, CombineRequest, CombineResult } from './combine';
 
 export type TextSharing = 'none' | 'outline' | 'excerpts';
 export type TextBasis = 'jurisdiction_adopted' | 'model_via_unamended_page';
@@ -477,6 +478,15 @@ export interface Bridge {
   ): Promise<void>;
   exportPull(id: string, format: 'pdf' | 'docx'): Promise<boolean>;
   exportIndex(): Promise<boolean>;
+  /** Each ticked pull as a combined PDF would hold it, and how long its contents page is. */
+  combinePreview(pullIds: string[]): Promise<CombinePreview>;
+  /**
+   * Ticked pulls in one PDF, in the order given, after a contents page: each section's verified
+   * pages unchanged, checked page for page. The user chooses where. Null when they cancel.
+   */
+  combine(request: CombineRequest): Promise<CombineResult | null>;
+  /** Show the combined PDF or folder made last in the file manager. */
+  revealCombined(): Promise<void>;
   bundle(planId: string): Promise<string | null>;
   /**
    * Render every document of the plan's last bundle again from its saved capture, with no page

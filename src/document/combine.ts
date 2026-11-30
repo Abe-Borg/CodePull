@@ -18,11 +18,31 @@ export interface Combined {
 }
 
 /**
+ * How the contents page names a section: its number, then its heading as printed. A subsection's
+ * heading prints only its own designation, "(B)", so it is named by its full number; a chapter,
+ * article or appendix heading names itself ("Chapter 9 …"). Everything else gets "§".
+ */
+export function contentsHeading(
+  printed: { marker: string; text: string } | undefined,
+  section: string,
+  scope: string,
+): string {
+  const marker = printed?.marker.trim() ?? '';
+  const number = !marker || (marker.startsWith('(') && section.endsWith(marker)) ? section : marker;
+  const label = /^(?:(?:Section|Article|Chapter|Appendix|Annex)\b|§)/i.test(number)
+    ? number
+    : number === section && (scope === 'chapter' || scope === 'article')
+      ? (scope === 'chapter' ? 'Chapter ' : 'Article ') + number
+      : '§ ' + number;
+  return (label + ' ' + (printed?.text.trim() ?? '')).trim();
+}
+
+/**
  * The contents page CodePull adds in front. It lists only what the documents already print:
  * section numbers, headings and code names, with the page each starts on. No reasons, dates or
  * sources (R4); those stay in INDEX.md and the .pull.json files.
  */
-export function contentsHtml(parts: CombinedPart[], starts: number[]): string {
+export function contentsHtml(parts: Pick<CombinedPart, 'heading' | 'code'>[], starts: number[]): string {
   const rows = parts
     .map(
       (part, i) =>
@@ -68,6 +88,19 @@ function addOutline(doc: PDFDocument, entries: { title: string; page: number }[]
 }
 
 /**
+ * How many pages the contents page takes for these sections in this order. Its rows are never
+ * split across pages, so the same sections in another order can take a different number.
+ */
+export async function contentsPageCount(
+  parts: Pick<CombinedPart, 'heading' | 'code'>[],
+  print: (html: string) => Promise<Buffer>,
+): Promise<number> {
+  if (!parts.length) return 0;
+  const starts = parts.map((_, i) => i + 2);
+  return (await PDFDocument.load(await print(contentsHtml(parts, starts)))).getPageCount();
+}
+
+/**
  * One PDF: the contents page, then every section's verified PDF page for page, unchanged.
  * `print` renders the contents page; it is called again if the page numbers change its length.
  */
@@ -94,7 +127,8 @@ export async function combinePdfs(
     if (startsAfter(contents.getPageCount()).join() !== starts.join())
       throw Error('The contents page did not settle on a length.');
   }
-  const out = await PDFDocument.create();
+  // No creation time: the same sections in the same order give the same bytes.
+  const out = await PDFDocument.create({ updateMetadata: false });
   out.setTitle('Contents and sections');
   out.setCreator('CodePull');
   out.setProducer('CodePull');

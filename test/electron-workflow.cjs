@@ -611,6 +611,111 @@ async function exercise() {
     assert.match(fs.readFileSync(path.join(reissued, 'INDEX.csv'), 'utf8'), /"Reissued"/);
     assert.ok(fs.existsSync(path.join(bundle, 'INDEX.md')), 'the delivered bundle stays');
 
+    // 6. Pulls ticked in the library, combined into one PDF in the order the user set: a contents
+    // page, then each section's verified pages unchanged, checked page for page. The name the user
+    // typed names the file only (rule_R4), and nothing is loaded from the site.
+    const pullOf = (section) => jobs.find((j) => j.target.section === section).pullId;
+    const pullIds = [pullOf('700.12'), pullOf('695.4'), pullOf('695.5')];
+    const ownPdf = (pullId) =>
+      fs.readFileSync(path.join(workDir, 'artifacts', store.artifact(pullId, 'pdf')));
+    const preview = await ws.combinePreview(pullIds);
+    assert.deepEqual(
+      preview.entries.map((e) => e.pullId),
+      pullIds,
+    );
+    assert.equal(preview.contentsPages, 1);
+    assert.match(preview.entries[1].heading, /^§ 695\.4 Continuity of Sample Power/);
+    for (const entry of preview.entries) {
+      assert.ok(entry.pages >= 1, 'pages of ' + entry.heading);
+      assert.match(entry.code, /Example Electrical Code 2022/);
+    }
+    await assert.rejects(ws.combine({ pullIds: [pullIds[0]], order: 'code', format: 'pdf', name: 'x' }));
+    await assert.rejects(
+      ws.combine({ pullIds: [pullIds[0], pullIds[0]], order: 'code', format: 'pdf', name: 'x' }),
+    );
+    const loadsBeforeCombine = site.state.requests.length;
+    const combinedFile = path.join(exportsDir, 'Fire pump sections.pdf');
+    const saveDialog = dialog.showSaveDialog;
+    const combineTo = async (request, chosen) => {
+      dialog.showSaveDialog = async () => ({ canceled: false, filePath: chosen });
+      dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [chosen] });
+      try {
+        return await ws.combine(request);
+      } finally {
+        dialog.showSaveDialog = saveDialog;
+        dialog.showOpenDialog = chooseFolder;
+      }
+    };
+    const request = { pullIds, order: 'custom', format: 'pdf', name: 'Fire pump sections' };
+    const result = await combineTo(request, combinedFile);
+    assert.equal(site.state.requests.length, loadsBeforeCombine, 'combining loads no page');
+    assert.deepEqual(result, { path: combinedFile, sections: 3, pages: result.pages });
+    const combinedBytes = fs.readFileSync(combinedFile);
+    const combinedPages = await pageTexts(combinedBytes);
+    assert.equal(combinedPages.length, result.pages);
+    assert.match(combinedPages[0], /^Contents/);
+    assert.ok(
+      combinedPages[0].indexOf('§ 700.12') < combinedPages[0].indexOf('§ 695.4'),
+      'the contents page follows the order given',
+    );
+    assert.ok(
+      !/Fire pump sections|Work subscription|https?:|\d{4}-\d{2}-\d{2}/.test(combinedPages[0]),
+      'a name, an account, a source or a date on the contents page',
+    );
+    const record = JSON.parse(
+      fs.readFileSync(path.join(exportsDir, 'Fire pump sections.pull.json'), 'utf8'),
+    );
+    assert.equal(record.kind, 'combined');
+    assert.equal(record.order, 'custom');
+    assert.equal(record.file, 'Fire pump sections.pdf');
+    assert.equal(record.sha256, createHash('sha256').update(combinedBytes).digest('hex'));
+    assert.deepEqual(
+      record.sections.map((section) => section.pull.key.section),
+      ['700.12', '695.4', '695.5'],
+    );
+    let page = record.contentsPages + 1;
+    for (const [i, pullId] of pullIds.entries()) {
+      const own = await pageTexts(ownPdf(pullId));
+      assert.equal(record.sections[i].startsOnPage, page);
+      assert.deepEqual(combinedPages.slice(page - 1, page - 1 + own.length), own, 'pages of ' + pullId);
+      assert.equal(record.sections[i].pull.sourceUrl.startsWith('https://'), true);
+      page += own.length;
+    }
+    assert.equal(page - 1, combinedPages.length);
+    // Saved again over the same file, with the user's leave: the same bytes.
+    await combineTo(request, combinedFile);
+    assert.ok(fs.readFileSync(combinedFile).equals(combinedBytes), 'the same pulls give the same PDF');
+    // A cancelled choice writes nothing.
+    dialog.showSaveDialog = async () => ({ canceled: true, filePath: '' });
+    try {
+      assert.equal(await ws.combine(request), null);
+    } finally {
+      dialog.showSaveDialog = saveDialog;
+    }
+    // A folder: the combined PDF, each section's PDF, record and Word document named in order,
+    // and an index. A second folder of the same name does not replace the first.
+    const folderRequest = { ...request, order: 'code', format: 'folder', name: '../Fire pumps' };
+    const folder = (await combineTo(folderRequest, exportsDir)).path;
+    assert.equal(path.dirname(folder), exportsDir, 'the name never becomes a path');
+    assert.equal(path.basename(folder), 'Fire-pumps');
+    assert.ok(fs.readFileSync(path.join(folder, 'COMBINED-with-contents.pdf')).equals(combinedBytes));
+    const listed = fs.readdirSync(path.join(folder, 'pdf'));
+    assert.deepEqual(
+      listed.filter((f) => f.endsWith('.pdf')).map((f) => f.slice(0, 3)),
+      ['01-', '02-', '03-'],
+    );
+    assert.equal(listed.filter((f) => f.endsWith('.pull.json')).length, 3);
+    assert.equal(fs.readdirSync(path.join(folder, 'docx')).length, 3);
+    const folderIndex = fs.readFileSync(path.join(folder, 'INDEX.md'), 'utf8');
+    assert.match(folderIndex, /^# \.\.\/Fire pumps/);
+    assert.match(folderIndex, /\| 1 \| § 700\.12 Standby Samples/);
+    const folderManifest = JSON.parse(fs.readFileSync(path.join(folder, 'manifest.json'), 'utf8'));
+    assert.equal(folderManifest.documents.length, 3);
+    assert.ok(folderManifest.files.some((f) => f.name === 'COMBINED-with-contents.pdf'));
+    const second = (await combineTo(folderRequest, exportsDir)).path;
+    assert.equal(path.basename(second), 'Fire-pumps_2');
+    assert.ok(!fs.readdirSync(exportsDir).some((f) => f.startsWith('.codepull-combined-')));
+
     // A tool argument can never become part of an address, and a search never reveals which
     // pulls contain a word unless the user allowed excerpts.
     const quietSite = site.state.requests.length;
@@ -929,7 +1034,7 @@ async function exercise() {
     console.log(
       'Passed the product workflow: model discovery and key lifecycle, a plain-language request through the tool loop, ' +
         'a clarifying question, project facts and a drafted plan, the approval gate, automated batch pulls, ' +
-        'cross-reference following, bundle contents and checksums, tool arguments that cannot name an address, ' +
+        'cross-reference following, bundle contents and checksums, library pulls combined into one PDF and a folder, tool arguments that cannot name an address, ' +
         'text sharing held at its level, facts kept across a question, a Claude search for a page the catalog ' +
         'could not place, credential refusal, and deleting all content while keeping settings and sign-ins.',
     );

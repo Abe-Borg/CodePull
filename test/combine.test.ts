@@ -1,7 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { PDFDict, PDFDocument, PDFHexString, PDFName, PDFNumber, StandardFonts } from 'pdf-lib';
-import { combinePdfs, contentsHtml, pageTexts, verifyCombined } from '../src/document/combine';
+import {
+  combinePdfs,
+  contentsHeading,
+  contentsHtml,
+  contentsPageCount,
+  pageTexts,
+  verifyCombined,
+} from '../src/document/combine';
 
 /** A small PDF whose pages carry the given lines, standing in for a verified section document. */
 async function pdfOf(pages: string[]): Promise<Buffer> {
@@ -101,4 +108,57 @@ test('the contents page grows to more pages and the starting pages follow it', a
   assert.deepEqual(combined.starts, [3, 4, 5]);
   await verifyCombined(combined, parts);
   assert.match(contentsHtml(parts, combined.starts), /<td class="p">3<\/td>/);
+});
+
+test('the same sections in the same order give the same combined bytes', async () => {
+  const parts = [
+    { pdf: await pdfOf(['First section']), heading: '§ 1.1 One', code: 'Code' },
+    { pdf: await pdfOf(['Second section']), heading: '§ 1.2 Two', code: 'Code' },
+  ];
+  // Printing the contents page twice gives the same bytes, as Chromium's does once its two
+  // times are removed (src/document/stable.ts).
+  const contents = await pdfOf(['Contents']);
+  const first = await combinePdfs(parts, async () => contents);
+  await new Promise((resolve) => setTimeout(resolve, 1100));
+  const second = await combinePdfs(parts, async () => contents);
+  assert.ok(first.bytes.equals(second.bytes), 'no time or random value in the combined PDF');
+  assert.ok(!/CreationDate|ModDate/.test(first.bytes.toString('latin1')));
+});
+
+test('the contents page length is counted from one printing of it', async () => {
+  const parts = [
+    { heading: '§ 1.1 One', code: 'Code' },
+    { heading: '§ 1.2 Two', code: 'Code' },
+  ];
+  const printed: string[] = [];
+  const count = await contentsPageCount(parts, async (html) => {
+    printed.push(html);
+    return pdfOf(['Contents 1', 'Contents 2']);
+  });
+  assert.equal(count, 2);
+  assert.equal(printed.length, 1);
+  assert.match(printed[0]!, /§ 1\.2 Two/);
+  assert.equal(await contentsPageCount([], async () => pdfOf(['x'])), 0);
+});
+
+test('the contents page names each section by its whole number', () => {
+  const heading = (marker: string, text: string) => ({ marker, text });
+  assert.equal(
+    contentsHeading(heading('695.4', 'Continuity of Power.'), '695.4', 'section'),
+    '§ 695.4 Continuity of Power.',
+  );
+  // A subsection's heading prints only "(B)".
+  assert.equal(
+    contentsHeading(heading('(B)', 'Connection Through Means.'), '695.4(B)', 'subsection'),
+    '§ 695.4(B) Connection Through Means.',
+  );
+  assert.equal(
+    contentsHeading(heading('Chapter 9', 'Fire Protection Systems'), '9', 'chapter'),
+    'Chapter 9 Fire Protection Systems',
+  );
+  assert.equal(contentsHeading(heading('Appendix A', 'Samples'), 'A', 'chapter'), 'Appendix A Samples');
+  assert.equal(contentsHeading(undefined, '9', 'chapter'), 'Chapter 9');
+  assert.equal(contentsHeading(undefined, '695', 'article'), 'Article 695');
+  assert.equal(contentsHeading(undefined, '695.4', 'custom'), '§ 695.4');
+  assert.equal(contentsHeading(heading('§ 1.1', 'One'), '1.1', 'section'), '§ 1.1 One');
 });

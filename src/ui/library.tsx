@@ -1,12 +1,17 @@
 import {
+  ArrowDown,
+  ArrowDownUp,
   ArrowLeft,
   ArrowRight,
+  ArrowUp,
   BookOpen,
   ClipboardCopy,
   Download,
   Eye,
   FileText,
+  Files,
   FolderOpen,
+  GripVertical,
   History,
   LibraryBig,
   ListChecks,
@@ -16,12 +21,20 @@ import {
   Search,
   ShieldCheck,
   Trash2,
+  X,
 } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState, type MouseEvent } from 'react';
 import type { Check, Pull, PullDetail, Target } from '../shared/bridge';
+import {
+  codeOrder,
+  containedIn,
+  type CombineOrder,
+  type CombinePreview,
+  type CombineResult,
+} from '../shared/combine';
 import { Badge, Confirm, dateTime, Empty, Modal, Notice, PageTitle } from './components';
 import { useWorkspace } from './context';
-import { isOpen, jobStatus, sameTarget, scopeLabel, sectionLabel } from './format';
+import { isOpen, jobStatus, plural, readable, sameTarget, scopeLabel, sectionLabel } from './format';
 
 function isStale(p: Pull, days: number) {
   return days > 0 && (Date.now() - Date.parse(p.pulledAt)) / 86400000 > days;
@@ -78,6 +91,21 @@ export function LibraryPage() {
   const [filter, setFilter] = useState('');
   const [jurisdiction, setJurisdiction] = useState('');
   const [confirm, setConfirm] = useState<'prune' | 'emptyTrash' | null>(null);
+  // Ticked pulls, in the order they were ticked. They stay ticked through searches and filters.
+  const [picked, setPicked] = useState<string[]>([]);
+  const lastTicked = useRef('');
+  const tickAll = useRef<HTMLInputElement>(null);
+  const [combining, setCombining] = useState(false);
+  const [combined, setCombined] = useState<CombineResult | null>(null);
+  const live = new Map(state.pulls.filter((p) => p.status !== 'deleted').map((p) => [p.id, p]));
+  // A pull removed from the library, or replaced by a newer pull, is no longer ticked.
+  useEffect(() => {
+    setPicked((before) => {
+      const after = before.filter((id) => live.has(id));
+      return after.length === before.length ? before : after;
+    });
+    // `live` is derived from the pulls.
+  }, [state.pulls]);
   useEffect(() => {
     if (!query.trim()) return;
     let active = true;
@@ -121,6 +149,26 @@ export function LibraryPage() {
                 ? p.isModelText
                 : p.isSample)),
   );
+  const ticked = picked.filter((id) => live.has(id));
+  const shownTicked = rows.filter((p) => ticked.includes(p.id)).length;
+  const hiddenTicked = ticked.length - shownTicked;
+  useEffect(() => {
+    if (tickAll.current) tickAll.current.indeterminate = shownTicked > 0 && shownTicked < rows.length;
+  });
+  /** Tick or untick one row, or with Shift every row shown between it and the row ticked last. */
+  const tick = (id: string, on: boolean, range: boolean) => {
+    const shown = rows.map((p) => p.id);
+    const from = shown.indexOf(lastTicked.current),
+      to = shown.indexOf(id);
+    const changed =
+      range && from >= 0 && to >= 0 ? shown.slice(Math.min(from, to), Math.max(from, to) + 1) : [id];
+    setPicked((before) =>
+      on
+        ? [...before, ...changed.filter((x) => !before.includes(x))]
+        : before.filter((x) => !changed.includes(x)),
+    );
+    lastTicked.current = id;
+  };
   return (
     <>
       <PageTitle
@@ -189,6 +237,32 @@ export function LibraryPage() {
           </select>
         </div>
         {queryError && query.trim() && <Notice tone="error">{queryError}</Notice>}
+        {combined && (
+          <div className="combined-banner">
+            <Notice>
+              <div className="banner-row">
+                <span>
+                  <strong>Saved {combined.path.split(/[\\/]/).pop()}.</strong>{' '}
+                  {plural(combined.sections, 'section')}, {plural(combined.pages, 'page')}, each page
+                  checked against its section’s own verified PDF.
+                </span>
+                <span className="actions">
+                  <button
+                    className="button"
+                    disabled={!!busy}
+                    onClick={() => void run('Opening folder…', () => window.codepull.revealCombined())}
+                  >
+                    <FolderOpen size={14} />
+                    Show in folder
+                  </button>
+                  <button className="icon-button" aria-label="Dismiss" onClick={() => setCombined(null)}>
+                    <X size={14} />
+                  </button>
+                </span>
+              </div>
+            </Notice>
+          </div>
+        )}
         {searching ? (
           <Empty icon={Search} title="Searching…" />
         ) : !rows.length ? (
@@ -215,6 +289,23 @@ export function LibraryPage() {
             <table>
               <thead>
                 <tr>
+                  <th scope="col" className="cell-check">
+                    <input
+                      ref={tickAll}
+                      type="checkbox"
+                      aria-label="Tick every pull shown"
+                      checked={!!rows.length && shownTicked === rows.length}
+                      onChange={(e) => {
+                        const on = e.target.checked;
+                        const shown = rows.map((p) => p.id);
+                        setPicked((before) =>
+                          on
+                            ? [...before, ...shown.filter((x) => !before.includes(x))]
+                            : before.filter((x) => !shown.includes(x)),
+                        );
+                      }}
+                    />
+                  </th>
                   <th scope="col">Section</th>
                   <th scope="col">Jurisdiction</th>
                   <th scope="col">Pulled</th>
@@ -224,7 +315,25 @@ export function LibraryPage() {
               </thead>
               <tbody>
                 {rows.map((p) => (
-                  <tr key={p.id}>
+                  <tr
+                    key={p.id}
+                    data-pull={p.id}
+                    className={ticked.includes(p.id) ? 'row-picked' : undefined}
+                  >
+                    <td className="cell-check">
+                      <input
+                        type="checkbox"
+                        aria-label={
+                          'Tick ' + (p.title || p.target.codeId) + ' ' + sectionLabel(p.target)
+                        }
+                        checked={ticked.includes(p.id)}
+                        // Handled on click, which says whether Shift was held.
+                        onChange={() => undefined}
+                        onClick={(e: MouseEvent<HTMLInputElement>) =>
+                          tick(p.id, e.currentTarget.checked, e.shiftKey)
+                        }
+                      />
+                    </td>
                     <td>
                       <button className="plain-title" onClick={() => void openPull(p.id)}>
                         {p.title || p.target.codeId}
@@ -259,6 +368,45 @@ export function LibraryPage() {
           </div>
         )}
       </div>
+      {ticked.length > 0 && (
+        <div className="save-bar library-bar" role="region" aria-label="Ticked pulls">
+          <div className="library-bar-count">
+            <strong>{plural(ticked.length, 'pull')} ticked</strong>
+            <span className="hint">
+              {hiddenTicked
+                ? hiddenTicked + ' not shown by the search or filters · '
+                : ticked.length < 2
+                  ? 'Tick at least two to combine them · '
+                  : ''}
+              Shift-click ticks a range
+            </span>
+          </div>
+          <div className="actions">
+            <button className="plain-link" onClick={() => setPicked([])}>
+              Clear
+            </button>
+            <button
+              className="button primary"
+              disabled={!!busy || ticked.length < 2}
+              onClick={() => setCombining(true)}
+            >
+              <Files size={14} />
+              Combine into one PDF…
+            </button>
+          </div>
+        </div>
+      )}
+      {combining && (
+        <CombineDialog
+          pulls={ticked.map((id) => live.get(id)!)}
+          untick={(ids) => setPicked((before) => before.filter((id) => !ids.includes(id)))}
+          close={() => setCombining(false)}
+          saved={(result) => {
+            setCombining(false);
+            setCombined(result);
+          }}
+        />
+      )}
       {confirm === 'prune' && (
         <Confirm
           title="Prune history?"
@@ -750,6 +898,433 @@ function PartialPullDialog({ pull, close }: { pull: PullDetail; close: () => voi
               disabled={!!busy || !omitted || !reason.trim()}
             >
               Save partial pull
+            </button>
+          </div>
+        </div>
+      </form>
+    </Modal>
+  );
+}
+
+const orderNames: Record<CombineOrder, string> = {
+  code: 'By code and section number',
+  ticked: 'In the order you ticked them',
+  custom: 'Your order',
+};
+/** Today as the file name gives it: 2026-11-30. */
+const today = () => {
+  const d = new Date();
+  return [d.getFullYear(), d.getMonth() + 1, d.getDate()]
+    .map((n) => String(n).padStart(2, '0'))
+    .join('-');
+};
+/**
+ * Ticked pulls in one PDF: the order they go in, what would print twice, and a picture of the
+ * contents page. The PDF itself is made and checked in the main process.
+ */
+function CombineDialog({
+  pulls,
+  untick,
+  close,
+  saved,
+}: {
+  /** In the order they were ticked. */
+  pulls: Pull[];
+  untick: (ids: string[]) => void;
+  close: () => void;
+  saved: (result: CombineResult) => void;
+}) {
+  const { state, busy, run, error } = useWorkspace();
+  const [preview, setPreview] = useState<(CombinePreview & { order: string }) | null>(null);
+  const [problem, setProblem] = useState('');
+  const [order, setOrder] = useState<CombineOrder>('code');
+  const [custom, setCustom] = useState<string[]>([]);
+  const [format, setFormat] = useState<'pdf' | 'folder'>('pdf');
+  const [name, setName] = useState('Combined sections ' + today());
+  const [dragging, setDragging] = useState('');
+  const [dropAt, setDropAt] = useState('');
+  const ids = pulls.map((p) => p.id);
+  const entries = new Map(preview?.entries.map((e) => [e.pullId, e]));
+  const parts = pulls.map((p) => ({ ...p, chapter: entries.get(p.id)?.chapter }));
+  const byId = new Map(parts.map((p) => [p.id, p]));
+  const ordered =
+    order === 'code'
+      ? [...parts].sort(codeOrder)
+      : order === 'ticked'
+        ? parts
+        : [...custom.filter((id) => byId.has(id)), ...ids.filter((id) => !custom.includes(id))].map(
+            (id) => byId.get(id)!,
+          );
+  const shown = ordered.map((p) => p.id).join(',');
+  // What the contents page will say, and how many pages it takes in the order shown. Its rows are
+  // never split across pages, so another order can fill them differently: count again on a change.
+  useEffect(() => {
+    const list = shown.split(',').filter(Boolean);
+    if (list.length < 2) return;
+    let active = true;
+    const timer = setTimeout(() => {
+      void window.codepull.combinePreview(list).then(
+        (result) => {
+          if (!active) return;
+          setPreview({ ...result, order: shown });
+          setProblem('');
+        },
+        (e: unknown) => active && setProblem(readable(e)),
+      );
+    }, 200);
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
+  }, [shown]);
+  const ready = !!preview && ordered.every((p) => entries.has(p.id));
+  const counted = preview?.order === shown;
+  const contentsPages = preview?.contentsPages ?? 1;
+  let next = contentsPages + 1;
+  const starts = ordered.map((p) => {
+    const start = next;
+    next += entries.get(p.id)?.pages ?? 0;
+    return start;
+  });
+  const sectionPages = next - contentsPages - 1;
+  const reorder = (moved: string[]) => {
+    setCustom(moved);
+    setOrder('custom');
+  };
+  const move = (id: string, by: number) => {
+    const list = ordered.map((p) => p.id);
+    const at = list.indexOf(id);
+    if (at + by < 0 || at + by >= list.length) return;
+    [list[at], list[at + by]] = [list[at + by]!, list[at]!];
+    reorder(list);
+  };
+  const drop = (onto: string, after: boolean) => {
+    if (!dragging || dragging === onto) return;
+    const list = ordered.map((p) => p.id).filter((id) => id !== dragging);
+    list.splice(list.indexOf(onto) + (after ? 1 : 0), 0, dragging);
+    reorder(list);
+  };
+  // Pulls whose text another ticked pull already holds, by the pull that holds them.
+  const inside = new Map<string, typeof ordered>();
+  for (const p of ordered) {
+    const outer = containedIn(p, ordered);
+    if (outer) inside.set(outer.id, [...(inside.get(outer.id) ?? []), p]);
+  }
+  const twice = [...inside.values()].flat();
+  const days = state.settings.stalenessDays;
+  const review = ordered.filter((p) => p.needsReview && !p.reviewedAt);
+  const old = ordered.filter((p) => isStale(p, days));
+  const jurisdictions = [...new Set(ordered.map((p) => p.target.jurisdiction))];
+  const named = (list: Pull[]) => list.map((p) => sectionLabel(p.target)).join(', ');
+  const heading = (p: Pull) => entries.get(p.id)?.heading || sectionLabel(p.target);
+  const save = () =>
+    void run('Combining and checking pages…', async () => {
+      const result = await window.codepull.combine({
+        pullIds: ordered.map((p) => p.id),
+        order,
+        format,
+        name: name.trim(),
+      });
+      if (result) saved(result);
+    });
+  let group = '';
+  return (
+    <Modal
+      className="dialog-combine"
+      title={'Combine ' + plural(ordered.length, 'pull') + ' into one PDF'}
+      close={close}
+    >
+      <form
+        className="stack"
+        onSubmit={(e) => {
+          e.preventDefault();
+          save();
+        }}
+      >
+        <p className="hint">
+          A contents page, then each section’s verified pages, unchanged. Every section keeps its own
+          header line and page numbers.
+        </p>
+        <div className="combine-body">
+          <div className="stack combine-main">
+            <div className="order-head">
+              <label className="inline-field">
+                Order
+                <select
+                  value={order}
+                  onChange={(e) => setOrder(e.target.value as CombineOrder)}
+                  disabled={!!busy}
+                >
+                  {(['code', 'ticked', 'custom'] as const).map((value) => (
+                    <option key={value} value={value} disabled={value === 'custom' && !custom.length}>
+                      {orderNames[value]}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              {order === 'custom' ? (
+                <button type="button" className="plain-link" onClick={() => setOrder('code')}>
+                  <ArrowDownUp size={12} />
+                  Sort by code and section again
+                </button>
+              ) : (
+                <span className="hint">Drag a row or use its arrows to set your own order.</span>
+              )}
+            </div>
+            {problem && <Notice tone="error">{problem}</Notice>}
+            {[...inside].map(([outerId, held]) => {
+              const outer = byId.get(outerId)!;
+              const one = held.length === 1;
+              return (
+                <Notice key={outerId} tone="warn">
+                  <strong>
+                    {held.map((p) => sectionLabel(p.target)).join(' and ')} {one ? 'is' : 'are'} already
+                    inside {sectionLabel(outer.target)}
+                  </strong>{' '}
+                  of the {outer.title || outer.target.codeId}, which is also in this PDF.{' '}
+                  {one ? 'Its' : 'Their'} text would print twice.
+                  <br />
+                  <button
+                    type="button"
+                    className="plain-link"
+                    onClick={() => untick(held.map((p) => p.id))}
+                  >
+                    <X size={12} />
+                    Leave {one ? 'it' : 'them'} out
+                  </button>
+                </Notice>
+              );
+            })}
+            {!!review.length && (
+              <Notice tone="warn">
+                {named(review)} {review.length === 1 ? 'still needs' : 'still need'} review.{' '}
+                {review.length === 1 ? 'It is' : 'They are'} combined as{' '}
+                {review.length === 1 ? 'it is' : 'they are'}, and the record beside the PDF says so.
+              </Notice>
+            )}
+            {!!old.length && (
+              <Notice tone="warn">
+                {named(old)} {old.length === 1 ? 'was' : 'were'} pulled more than {plural(days, 'day')}{' '}
+                ago.
+              </Notice>
+            )}
+            {jurisdictions.length > 1 && (
+              <Notice>
+                From {jurisdictions.length} jurisdictions ({jurisdictions.join(', ')}). Every section
+                prints its own header line, so each page names its code.
+              </Notice>
+            )}
+            {!ready ? (
+              <p className="hint">Reading the sections…</p>
+            ) : (
+              <ol className="combine-list" aria-label="Order in the PDF">
+                {ordered.map((p, i) => {
+                  const label = sectionLabel(p.target);
+                  const code = p.target.jurisdiction + ' · ' + (p.title || p.target.codeId);
+                  const head =
+                    order === 'code' && code !== group ? (
+                      <li className="combine-group" key={'group:' + p.id}>
+                        {code}
+                      </li>
+                    ) : null;
+                  group = code;
+                  return [
+                    head,
+                    <li
+                      key={p.id}
+                      data-pull={p.id}
+                      draggable={!busy}
+                      className={
+                        'combine-row' +
+                        (twice.includes(p) ? ' combine-twice' : '') +
+                        (dragging === p.id ? ' combine-dragging' : '') +
+                        (dropAt === p.id && dragging !== p.id ? ' combine-drop' : '')
+                      }
+                      onDragStart={(e) => {
+                        setDragging(p.id);
+                        e.dataTransfer.effectAllowed = 'move';
+                        e.dataTransfer.setData('text/plain', p.id);
+                      }}
+                      onDragOver={(e) => {
+                        if (!dragging) return;
+                        e.preventDefault();
+                        setDropAt(p.id);
+                      }}
+                      onDrop={(e) => {
+                        e.preventDefault();
+                        const box = e.currentTarget.getBoundingClientRect();
+                        drop(p.id, e.clientY > box.top + box.height / 2);
+                        setDragging('');
+                        setDropAt('');
+                      }}
+                      onDragEnd={() => {
+                        setDragging('');
+                        setDropAt('');
+                      }}
+                    >
+                      <span className="combine-grip" aria-hidden="true">
+                        <GripVertical size={15} />
+                      </span>
+                      <span className="combine-n">{i + 1}</span>
+                      <span className="combine-text">
+                        <strong>{heading(p)}</strong>
+                        <small>
+                          {order === 'code' ? '' : (p.title || p.target.codeId) + ' · '}
+                          {plural(entries.get(p.id)?.pages ?? 0, 'page')} · starts on page {starts[i]}
+                        </small>
+                      </span>
+                      <span className="combine-flags">
+                        {p.isSample && <Badge value="Sample" tone="plain" />}
+                        {p.target.scope === 'custom' && <Badge value="Partial" tone="plain" />}
+                        {isStale(p, days) && <Badge value="Stale" tone="warn" />}
+                        {p.needsReview && !p.reviewedAt && <Badge value="Needs review" tone="warn" />}
+                      </span>
+                      <span className="combine-moves">
+                        <button
+                          type="button"
+                          className="icon-button"
+                          aria-label={'Move ' + label + ' up'}
+                          disabled={!!busy || i === 0}
+                          onClick={() => move(p.id, -1)}
+                        >
+                          <ArrowUp size={15} />
+                        </button>
+                        <button
+                          type="button"
+                          className="icon-button"
+                          aria-label={'Move ' + label + ' down'}
+                          disabled={!!busy || i === ordered.length - 1}
+                          onClick={() => move(p.id, 1)}
+                        >
+                          <ArrowDown size={15} />
+                        </button>
+                        <button
+                          type="button"
+                          className="icon-button"
+                          aria-label={'Leave ' + label + ' out'}
+                          disabled={!!busy}
+                          onClick={() => untick([p.id])}
+                        >
+                          <X size={15} />
+                        </button>
+                      </span>
+                    </li>,
+                  ];
+                })}
+              </ol>
+            )}
+            <fieldset className="choice-group">
+              <legend>Save as</legend>
+              <div className="combine-formats">
+                {(
+                  [
+                    [
+                      'pdf',
+                      'One PDF',
+                      'With a .pull.json beside it that records every section’s source, pull date and checksums.',
+                    ],
+                    [
+                      'folder',
+                      'A folder',
+                      'The combined PDF, each section’s own PDF and Word document, and INDEX.md, laid out like a plan’s bundle.',
+                    ],
+                  ] as const
+                ).map(([value, title, detail]) => (
+                  <label key={value} className={'choice' + (format === value ? ' choice-on' : '')}>
+                    <input
+                      type="radio"
+                      name="combine-format"
+                      value={value}
+                      checked={format === value}
+                      onChange={() => setFormat(value)}
+                    />
+                    <span>
+                      <strong>{title}</strong>
+                      <small>{detail}</small>
+                    </span>
+                  </label>
+                ))}
+              </div>
+            </fieldset>
+            <label className="field">
+              {format === 'pdf' ? 'File name' : 'Folder name'}
+              <input required maxLength={100} value={name} onChange={(e) => setName(e.target.value)} />
+              <span className="hint">
+                Only names the {format === 'pdf' ? 'file' : 'folder'}. Nothing you type here is printed
+                in the PDF.
+              </span>
+            </label>
+          </div>
+          <aside className="combine-side" aria-label="Contents page">
+            <span className="combine-side-label">Contents page, as it will print</span>
+            <div className="combine-paper" aria-hidden="true">
+              <h4>Contents</h4>
+              <p>
+                Page numbers below count the pages of this file. Each section keeps its own page numbers.
+              </p>
+              {ready && (
+                <table>
+                  <tbody>
+                    {ordered.map((p, i) => (
+                      <tr key={p.id}>
+                        <td className="n">{i + 1}</td>
+                        <td>
+                          {heading(p)}
+                          <div className="code">{entries.get(p.id)?.code}</div>
+                        </td>
+                        <td className="p">{starts[i]}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
+            </div>
+            {ready && (
+              <dl className="combine-facts">
+                <div>
+                  <dt>Contents</dt>
+                  <dd>{plural(contentsPages, 'page')}</dd>
+                </div>
+                <div>
+                  <dt>Sections</dt>
+                  <dd>{plural(sectionPages, 'page')}</dd>
+                </div>
+                <div>
+                  <dt>Bookmarks</dt>
+                  <dd>{ordered.length + 1}</dd>
+                </div>
+              </dl>
+            )}
+            <p className="hint" role="status">
+              {ready && !counted
+                ? 'Counting the pages in this order…'
+                : 'After saving, every page is compared with the section’s own verified PDF.'}
+            </p>
+          </aside>
+        </div>
+        {error && <Notice tone="error">{error}</Notice>}
+        <div className="row-between combine-footer">
+          <span className="hint">
+            <strong>{plural(ordered.length, 'section')}</strong>
+            {ready && <> · {plural(contentsPages + sectionPages, 'page')} in all</>}
+            {!!twice.length && (
+              <>
+                {' '}
+                · <strong>{plural(twice.length, 'section')}</strong> would print twice
+              </>
+            )}
+          </span>
+          <div className="actions">
+            <button type="button" className="button" onClick={close}>
+              Cancel
+            </button>
+            <button
+              className="button primary"
+              type="submit"
+              disabled={!!busy || !ready || ordered.length < 2 || !name.trim()}
+            >
+              <Files size={14} />
+              Combine and save…
             </button>
           </div>
         </div>

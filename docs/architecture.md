@@ -218,6 +218,40 @@ no page load (`Library.reissue`). Only a document whose content differs from the
 rebuilt; earlier files are kept and recorded in `reissues`. A new bundle is written beside the delivered
 one with the old and new checksums.
 
+## Combining pulls from the library
+
+The library screen keeps the pulls the user ticked, in the order they were ticked, through searches
+and filters. **Combine into one PDF…** opens a dialog that orders them and warns about text that would
+print twice; the rules are pure functions in `src/shared/combine.ts`, shared by the screens and tests:
+
+- `codeOrder`: jurisdiction, code title, edition, text basis, chapter, a chapter pull ahead of its
+  sections, section number compared part by part as numbers (`compareNumbers`), a partial pull after
+  the whole one. The chapter is the one the pull's header line names (`CombineEntry.chapter`), so an
+  I-code § 903.2 sorts in Chapter 9; without one, the usual numbering is assumed (`chapterOf`).
+- `containedIn`: a pull whose text another ticked pull of the same code, edition and text basis holds
+  whole: a section in a ticked chapter, a subsection in its section, a partial pull beside the whole
+  section. A partial pull never holds another.
+
+`Workspace.combinePreview` returns each pull's contents entry (its number and printed heading, its
+header line, its verified PDF's page count, its chapter) and lays the contents page out in the order
+shown to count its pages (`contentsPageCount`), so the dialog shows the page each section starts on.
+Rows are never split across contents pages, so a long list in another order can take another page:
+the dialog asks again whenever the order changes.
+
+`Workspace.combine` takes the pull IDs in the order chosen, asks where to save, and calls
+`Library.combine`, which runs the bundle's own path (`combineChecked`): the verified bytes of each
+section's PDF, `combinePdfs`, then `verifyCombined` page for page. One PDF gets a `.pull.json` beside
+it with the combined checksum, the order and each section's full record. A folder is laid out like a
+bundle (`COMBINED-with-contents.pdf`, `pdf/`, `docx/`, `INDEX.md`, `manifest.json`), written to a
+temporary folder and renamed, never over an existing one. The name the user types names the file or
+folder only: it passes `safeName` and is never printed. One PDF and its `.pull.json` replace an earlier
+pair together or not at all (`replaceTogether`), so a new PDF never sits beside the record of the old
+one. Nothing is stored in the database; the last
+path is kept in memory for **Show in folder** (`revealCombined`). See
+[decision 10](adr/0010-combining-library-pulls.md).
+
+The combined PDF holds no creation time, so the same sections in the same order give the same bytes.
+
 ## The queue
 
 `src/queue/scheduler.ts` runs approved jobs (see [decision 6](adr/0006-access-modes.md)). A job
@@ -312,12 +346,12 @@ Each screen has its own, so the others keep working.
 |---|---|
 | `src/main` | Start-up, IPC allowlist, the Workspace, library and bundles, saved site passwords, logging, request resolver, the update check |
 | `src/ui` | Screens. No network access, no Node access |
-| `src/shared` | Types and validation shared by both sides, the whole-code helpers and estimate, and what Claude may cost in the queue |
+| `src/shared` | Types and validation shared by both sides, the whole-code helpers and estimate, what Claude may cost in the queue, and the order and overlap rules for combining pulls |
 | `src/db` | SQLite store, migrations, cross-reference expansion |
 | `src/browser` | Account windows, navigation policy, pacing |
 | `src/sites` | The site adapter contract, the registry, the catalog, and the UpCodes module |
 | `src/extract` | The page reader, the tree builder, and the screenshot fallback's marks |
-| `src/document` | Tree schema, HTML, PDF, Word, verification, cross-reference parsing, reproducible output, the combined bundle PDF |
+| `src/document` | Tree schema, HTML, PDF, Word, verification, cross-reference parsing, reproducible output, the combined PDF of a bundle or of library pulls |
 | `src/pull` | The pull procedure |
 | `src/queue` | The scheduler |
 | `src/agent` | Claude client, prompts, tools, budgets, safety checks, runtime, the screenshot navigator |
