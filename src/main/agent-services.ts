@@ -921,9 +921,18 @@ export function createAgentServices(deps: AgentServiceDeps) {
         carried++;
       }
       const accountId = ctx.options.accountId ?? store.accounts().find((a) => a.isDefault)?.id ?? '';
+      // A title the user typed on the review screen stays through a re-plan, like the sections
+      // they added. `projects.name` holds the title Claude last gave this plan, apart from the
+      // draft's own: a draft whose title differs from it was edited. An untouched title follows
+      // Claude's new one. With no record of what Claude gave, the title there is may be the
+      // user's, so it is kept.
+      const drafted = args.title.replace(/\s+/g, ' ').trim().slice(0, 120) || 'Project plan';
+      const given = reuse && store.one('SELECT name FROM projects WHERE id=?', reuse.id)?.name;
+      const titleKept =
+        !!reuse && !!reuse.title.trim() && (given === undefined || String(given) !== reuse.title);
       const plan: Plan = {
         id: reuse?.id ?? randomUUID(),
-        title: args.title.replace(/\s+/g, ' ').trim().slice(0, 120) || 'Project plan',
+        title: titleKept ? reuse.title : drafted,
         mode: 'project',
         request: deps.requestText(ctx.runId),
         status: 'draft',
@@ -939,17 +948,19 @@ export function createAgentServices(deps: AgentServiceDeps) {
       };
       store.tx(() => {
         store.writeDraft(plan, !reuse);
-        if (facts)
-          store.run(
-            `INSERT INTO projects(id,name,description_text,facts_json,created_at,updated_at) VALUES(?,?,?,?,?,?)
-             ON CONFLICT(id) DO UPDATE SET name=excluded.name,facts_json=excluded.facts_json,updated_at=excluded.updated_at`,
-            plan.id,
-            plan.title,
-            plan.request,
-            JSON.stringify(facts.structured),
-            now(),
-            now(),
-          );
+        // Always, with or without facts: the name is Claude's own title for the plan, which is
+        // what the next re-plan compares the draft's title with.
+        store.run(
+          `INSERT INTO projects(id,name,description_text,facts_json,created_at,updated_at) VALUES(?,?,?,?,?,?)
+           ON CONFLICT(id) DO UPDATE SET name=excluded.name,
+             facts_json=COALESCE(excluded.facts_json,projects.facts_json),updated_at=excluded.updated_at`,
+          plan.id,
+          drafted,
+          plan.request,
+          facts ? JSON.stringify(facts.structured) : null,
+          now(),
+          now(),
+        );
       });
       runPlans.set(ctx.runId, plan.id);
       remember(ctx.runId);
@@ -960,6 +971,7 @@ export function createAgentServices(deps: AgentServiceDeps) {
         accepted: accepted.length,
         carried_over: carried,
         ...(notCarried ? { not_carried_over: notCarried } : {}),
+        ...(titleKept ? { title_kept: true as const } : {}),
         items: accepted,
         rejected,
       };

@@ -55,7 +55,7 @@ const planItem = z.strictObject({
 export const planPulls = defineTool({
   name: 'plan_pulls',
   description:
-    'Submit the draft plan of pulls for the user to review. The software validates each target against the catalog, removes duplicates, marks items already in the library and enforces the item cap. Items it rejects come back with the reason: fix or drop them and call plan_pulls again with the full list, which replaces the draft. Sections the user added to the draft by hand are never dropped: the software keeps them after yours and reports how many in carried_over. Each item needs a ONE-LINE reason tied to a recorded fact. The plan is NOT executed until the user approves it.',
+    'Submit the draft plan of pulls for the user to review. The software validates each target against the catalog, removes duplicates, marks items already in the library and enforces the item cap. Items it rejects come back with the reason: fix or drop them and call plan_pulls again with the full list, which replaces the draft. Sections the user added to the draft by hand are never dropped: the software keeps them after yours and reports how many in carried_over. A title the user typed for the draft is kept too, in place of yours: title_kept says so, and you should not refer to your own title then. Each item needs a ONE-LINE reason tied to a recorded fact. The plan is NOT executed until the user approves it.',
   schema: z.strictObject({
     title: shortText(120),
     items: z.array(planItem).min(1).max(60),

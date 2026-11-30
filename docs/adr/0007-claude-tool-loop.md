@@ -71,7 +71,12 @@ pointing tools: see [decision 8](0008-screenshot-fallback.md).
   scope.
 - **A re-plan keeps the user's items.** `plan_pulls` deleted every item of the draft. Items the user
   added and cross-references they ticked are carried over after Claude's own, with their ticks, up
-  to the most a plan may hold; the result says how many.
+  to the most a plan may hold; the result says how many. A title the user typed is kept as well.
+  The software tells an edited title from an untouched one by the title Claude last gave the plan,
+  which `plan_pulls` records in `projects.name` on every draft: only a title that differs from it
+  is the user's. An untouched one takes Claude's new title, because the corrections may have
+  changed what the project is. Rejected: always keeping the old title, which would freeze Claude's
+  first guess, and asking Claude to keep it, which leaves a rule about the user's text to a model.
 - **Facts survive a restart.** A plan run's facts and plan lived in memory only, so a run answered
   after a restart drafted a plan with none. They are kept in `settings` under `run_facts:<run id>`
   until the run ends.

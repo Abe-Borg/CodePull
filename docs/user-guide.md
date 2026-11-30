@@ -308,7 +308,8 @@ others:
 
 **Open questions.** What Claude could not settle from your notes. Add what you know and choose
 **Re-plan** for a new draft, or answer them for yourself and carry on. A new draft keeps the
-sections you added by hand and the cross-references you ticked, after Claude's own. Do not put a
+sections you added by hand and the cross-references you ticked, after Claude's own, and a plan
+title you typed. A title you never changed is replaced by Claude's new one. Do not put a
 password or a key into a title, a fact or a reason: a plan that holds one is not saved.
 
 ### Approve and pull
