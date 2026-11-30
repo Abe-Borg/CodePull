@@ -1832,8 +1832,9 @@ async function exercise() {
       await t.click('Combine and save…');
       await t.waitFor('the saved PDF', () => t.has('Saved library-combined.pdf.'));
       t.expect(['3 sections', 'each page checked', '3 pulls ticked']);
-      if (!t.button('Show in folder')) throw Error('No way to find the saved PDF.');
+      // Every button stays disabled until the save has finished.
       await t.idle();
+      if (!t.button('Show in folder')) throw Error('No way to find the saved PDF.');
       t.plainCopy();
       await t.click('Clear');
       await t.click('Dismiss');
