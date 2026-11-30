@@ -18,8 +18,16 @@ import {
 } from '../document';
 import type { Plan, PlanItem, PullDetail, Target } from '../shared/bridge';
 import type { BundleIndex } from './zip-bundle';
+import { replaceTogether } from './replace';
 import { describeVerification } from '../document/review';
-import { combinePdfs, verifyCombined, type CombinedPart } from '../document/combine';
+import {
+  combinePdfs,
+  contentsHeading,
+  contentsPageCount,
+  verifyCombined,
+  type CombinedPart,
+} from '../document/combine';
+import type { CombineEntry, CombineOrder, CombinePreview, CombineResult } from '../shared/combine';
 import { localDateStamp, reviewLabel } from '../shared/pull-status';
 import { quotedIn } from '../shared/quotes';
 const sha = (b: Buffer) => createHash('sha256').update(b).digest('hex');
@@ -44,6 +52,11 @@ const csvCell = (s: unknown) => {
 };
 const csv = (rows: unknown[][]) =>
   '\uFEFF' + rows.map((r) => r.map(csvCell).join(',')).join('\r\n') + '\r\n';
+const exists = (file: string) =>
+  fs.stat(file).then(
+    () => true,
+    () => false,
+  );
 const md = (s: unknown) =>
   String(s ?? '')
     .replace(/[\r\n]+/g, ' ')
@@ -633,10 +646,12 @@ export class Library {
     const row = this.store.pullRow(id);
     const tree = validateTree(JSON.parse(String(row.tree_json)));
     const first = tree.blocks.find((b) => b.type === 'heading');
-    const marker = first?.type === 'heading' ? first.marker : String(row.target_canonical);
-    const text = first?.type === 'heading' ? first.text.trim() : '';
     return {
-      heading: ('§ ' + marker + ' ' + text).trim(),
+      heading: contentsHeading(
+        first?.type === 'heading' ? first : undefined,
+        String(row.target_canonical),
+        String(row.scope_kind),
+      ),
       code: String(row.header_line),
     };
   }
@@ -651,6 +666,190 @@ export class Library {
           ' differs from its verified copy. Re-render the pull before exporting.',
       );
     return bytes;
+  }
+  /** Printing in a scratch folder that is removed afterwards. */
+  private async printing<T>(work: (print: (html: string) => Promise<Buffer>) => Promise<T>) {
+    const scratch = await fs.mkdtemp(path.join(os.tmpdir(), 'codepull-contents-'));
+    try {
+      return await work((html) => printPage(html, scratch));
+    } finally {
+      await fs.rm(scratch, { recursive: true, force: true });
+    }
+  }
+  /**
+   * Every part's verified PDF in one file, after a contents page CodePull makes. The section pages
+   * are the verified ones, unchanged; the file is checked page for page against them.
+   */
+  private async combineChecked(parts: CombinedPart[]) {
+    const combined = await this.printing((print) => combinePdfs(parts, print));
+    await verifyCombined(combined, parts);
+    return combined;
+  }
+  /** A pull as a combined PDF holds it: its contents entry, its pages and its chapter. */
+  combineEntry(id: string): CombineEntry {
+    const { heading, code } = this.contentsEntry(id);
+    const chapter = /(?:^|·)\s*Chapter\s+([\w.-]+)/i.exec(code)?.[1];
+    return { pullId: id, heading, code, pages: this.pages(id), ...(chapter && { chapter }) };
+  }
+  /** What the combine dialog shows. The contents page is laid out once to count its pages. */
+  async combinePreview(ids: string[]): Promise<CombinePreview> {
+    const entries = ids.map((id) => this.combineEntry(id));
+    return {
+      entries,
+      contentsPages: await this.printing((print) => contentsPageCount(entries, print)),
+    };
+  }
+  /**
+   * Pulls from the library in one PDF, in the order given: a contents page, then each section's
+   * verified pages unchanged, checked page for page. For `pdf`, `dest` is the file to write and a
+   * .pull.json goes beside it; for `folder`, `dest` is where the folder is made. Reasons, dates and
+   * sources go beside the PDF, never into it (rule 4). The name names the folder; it is not printed.
+   */
+  async combine(
+    ids: string[],
+    options: { order: CombineOrder; format: 'pdf' | 'folder'; name: string },
+    dest: string,
+  ): Promise<CombineResult> {
+    const parts: (CombinedPart & { pullId: string })[] = [];
+    for (const id of ids)
+      parts.push({ pullId: id, pdf: await this.verifiedBytes(id, 'pdf'), ...this.contentsEntry(id) });
+    const combined = await this.combineChecked(parts);
+    const record = (file: string) => ({
+      kind: 'combined',
+      createdAt: now(),
+      appVersion: this.version,
+      file,
+      sha256: sha(combined.bytes),
+      pages: combined.pages,
+      contentsPages: combined.contentsPages,
+      order: options.order,
+      sections: parts.map((part, i) => ({
+        n: i + 1,
+        startsOnPage: combined.starts[i],
+        heading: part.heading,
+        pull: this.sidecar(part.pullId),
+      })),
+    });
+    const result = { sections: parts.length, pages: combined.pages };
+    if (options.format === 'pdf') {
+      const file = /\.pdf$/i.test(dest) ? dest : dest + '.pdf';
+      await replaceTogether([
+        [file, combined.bytes],
+        [
+          file.replace(/\.pdf$/i, '') + '.pull.json',
+          JSON.stringify(record(path.basename(file)), null, 2),
+        ],
+      ]);
+      return { path: file, ...result };
+    }
+    const base = safeName(options.name).replace(/^[.-]+/, '') || 'Combined';
+    let folder = path.join(dest, base);
+    for (let n = 2; await exists(folder); n++) folder = path.join(dest, base + '_' + n);
+    const tmp = await fs.mkdtemp(path.join(dest, '.codepull-combined-'));
+    try {
+      await fs.mkdir(path.join(tmp, 'pdf'));
+      await fs.mkdir(path.join(tmp, 'docx'));
+      const files: { name: string; bytes: number; sha256: string }[] = [];
+      const write = async (name: string, data: string | Buffer) => {
+        const bytes = typeof data === 'string' ? Buffer.from(data, 'utf8') : data;
+        await fs.writeFile(path.join(tmp, name), bytes, { flag: 'wx' });
+        files.push({ name, bytes: bytes.length, sha256: sha(bytes) });
+      };
+      // Named in the PDF's order, so the folder lists them that way.
+      const width = Math.max(2, String(parts.length).length);
+      const names = parts.map(
+        (part, i) =>
+          String(i + 1).padStart(width, '0') +
+          '-' +
+          this.filename(part.pullId) +
+          '_' +
+          part.pullId.slice(0, 6),
+      );
+      for (const [i, part] of parts.entries()) {
+        await write('pdf/' + names[i] + '.pdf', part.pdf);
+        await write(
+          'pdf/' + names[i] + '.pull.json',
+          JSON.stringify(this.sidecar(part.pullId), null, 2),
+        );
+        await write('docx/' + names[i] + '.docx', await this.verifiedBytes(part.pullId, 'docx'));
+      }
+      await write(COMBINED, combined.bytes);
+      const rows = [
+        [
+          '#',
+          'Section',
+          'Code',
+          'Edition',
+          'Jurisdiction',
+          'Starts on page',
+          'Pages',
+          'Pull date (UTC)',
+          'Account',
+          'Source',
+          'Flags',
+          'PDF',
+          'PDF sha256',
+        ],
+        ...parts.map((part, i) => {
+          const p = this.store.summary(this.store.pullRow(part.pullId));
+          return [
+            String(i + 1),
+            part.heading,
+            p.target.codeId,
+            p.target.edition,
+            p.target.jurisdiction,
+            String(combined.starts[i]),
+            String(this.pages(part.pullId)),
+            p.pulledAt,
+            p.accountLabel,
+            p.sourceUrl,
+            [
+              p.needsReview || p.gapCount ? reviewLabel(p) : '',
+              p.target.scope === 'custom' ? 'Partial' : '',
+              p.isModelText ? 'Model text (page adopts without amendments)' : '',
+              p.changed ? 'Text changed since the previous pull' : '',
+            ]
+              .filter(Boolean)
+              .join('; '),
+            'pdf/' + names[i] + '.pdf',
+            this.checksum(part.pullId, 'pdf'),
+          ];
+        }),
+      ];
+      const table = rows.map((r) => '| ' + r.map(md).join(' | ') + ' |');
+      table.splice(1, 0, '|' + rows[0]!.map(() => '---').join('|') + '|');
+      await write(
+        'INDEX.md',
+        '# ' +
+          md(options.name) +
+          '\n\nSections combined from the CodePull library. The documents hold code text only. Dates and sources are recorded here and in each .pull.json.\n\n' +
+          table.join('\n') +
+          '\n\n' +
+          COMBINED +
+          ' holds every PDF above in this order, page for page, after a contents page CodePull made. Each section keeps its own page numbers. docx/ holds the Word document of each section.\n',
+      );
+      await write(
+        'manifest.json',
+        JSON.stringify(
+          {
+            ...record(COMBINED),
+            documents: parts.map((part, i) => ({
+              pullId: part.pullId,
+              pdf: 'pdf/' + names[i] + '.pdf',
+              docx: 'docx/' + names[i] + '.docx',
+            })),
+            files,
+          },
+          null,
+          2,
+        ),
+      );
+      await fs.rename(tmp, folder);
+      return { path: folder, ...result };
+    } catch (err) {
+      await fs.rm(tmp, { recursive: true, force: true });
+      throw err;
+    }
   }
   async exportPull(id: string, format: 'pdf' | 'docx', dir: string) {
     const original = await this.verifiedBytes(id, format),
@@ -913,13 +1112,7 @@ export class Library {
       // pages are the verified ones, unchanged; the file is checked page for page against them.
       let combined: Awaited<ReturnType<typeof combinePdfs>> | undefined;
       if (parts.length) {
-        const scratch = await fs.mkdtemp(path.join(os.tmpdir(), 'codepull-contents-'));
-        try {
-          combined = await combinePdfs(parts, (html) => printPage(html, scratch));
-        } finally {
-          await fs.rm(scratch, { recursive: true, force: true });
-        }
-        await verifyCombined(combined, parts);
+        combined = await this.combineChecked(parts);
         await write(COMBINED, combined.bytes);
       }
       const table = rows.map((r) => '| ' + r.map(md).join(' | ') + ' |');

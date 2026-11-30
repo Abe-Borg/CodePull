@@ -145,8 +145,10 @@ original plan and any signed-in notes stay out of the repository (see `.gitignor
 - **Formatting is checked in the finished files.** `test/fidelity.electron.cjs` reads the PDF with
   pdf.js (font names need `fontExtraProperties`) and the Word XML. Add a fixture section with invented
   words to `test/fixtures/site.cjs` for each new case.
-- **The combined bundle PDF** copies verified pages unchanged and is checked page for page
-  (`src/document/combine.ts`). Never restamp or re-render those pages.
+- **The combined PDF** of a bundle, or of pulls ticked in the library, copies verified pages unchanged
+  and is checked page for page (`src/document/combine.ts`, `Library.combineChecked`). Never restamp or
+  re-render those pages. The library's order and "printed twice" rules are in `src/shared/combine.ts`;
+  the name the user types names the file only and is never printed.
 - **The update check runs only when the user chooses Check for updates** (`Workspace.checkForUpdates`,
   `src/main/updates.ts`, [decision 9](docs/adr/0009-update-check.md)). Never add a check at start-up
   or on a timer, and never download or install. The page `openDownloadPage` opens is built from the
