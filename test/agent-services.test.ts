@@ -219,6 +219,55 @@ test('a re-plan keeps what the user added to the draft, after Claude’s own ite
   await agent.dispose();
 });
 
+test('a re-plan keeps a title the user typed, and follows Claude’s when the title was left alone', async (t) => {
+  const w = world(t);
+  const agent = w.start();
+  const replan = (title: string, planId?: string) => {
+    const run = w.run('running');
+    if (planId) agent.seedPlan(run, planId);
+    return agent.services.planPulls({ title, items: [claudeItem('695.3')] }, w.ctx(run));
+  };
+  const first = replan('Office');
+  const id = first.plan_id;
+  assert.equal(w.store.plan(id).title, 'Office');
+  assert.equal(first.title_kept, undefined);
+
+  // A title nobody touched follows Claude's new one: the corrections may have changed the project.
+  const second = replan('Office, revised', id);
+  assert.equal(second.plan_id, id);
+  assert.equal(w.store.plan(id).title, 'Office, revised');
+  assert.equal(second.title_kept, undefined);
+
+  // On the review screen the user types a title of their own, then Save draft.
+  const retitle = (title: string) =>
+    w.store.tx(() => w.store.writeDraft(planSchema.parse({ ...w.store.plan(id), title }) as Plan));
+  retitle('DC-14 fire protection');
+  const third = replan('Office, third draft', id);
+  assert.equal(w.store.plan(id).title, 'DC-14 fire protection', 'the user’s title is kept');
+  assert.equal(third.title_kept, true, 'and Claude is told');
+  // It stays theirs through every later re-plan, not only the first.
+  const fourth = replan('Office, fourth draft', id);
+  assert.equal(w.store.plan(id).title, 'DC-14 fire protection');
+  assert.equal(fourth.title_kept, true);
+
+  // Set back to the title Claude last gave, it is nobody's edit any more.
+  retitle('Office, fourth draft');
+  const fifth = replan('Office, fifth draft', id);
+  assert.equal(w.store.plan(id).title, 'Office, fifth draft');
+  assert.equal(fifth.title_kept, undefined);
+
+  // A draft from before the app recorded what Claude called it: the title there may be the
+  // user's, so it is kept.
+  w.store.run('DELETE FROM projects WHERE id=?', id);
+  const sixth = replan('Office, sixth draft', id);
+  assert.equal(w.store.plan(id).title, 'Office, fifth draft');
+  assert.equal(sixth.title_kept, true);
+  // From then on what Claude gave is on record again.
+  assert.equal(
+    String(w.store.one('SELECT name FROM projects WHERE id=?', id)!.name),
+    'Office, sixth draft',
+  );
+});
 test('the user’s own items are not counted against what Claude may draft, only against the most a plan may hold', async (t) => {
   const w = world(t);
   w.store.set('preferences', { ...w.store.settings(), budgets: { maxPlanItems: 2 } });

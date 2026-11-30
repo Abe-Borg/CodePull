@@ -309,7 +309,8 @@ Claude reads the notes and drafts a plan. Nothing is pulled yet. Open it from **
   many may be added in all. Zero levels turns it off.
 - **Open questions.** Anything Claude could not settle. Add detail and choose **Re-plan** if you want
   another draft. Sections you added by hand and cross-references you ticked stay in the new draft,
-  after Claude's, ticked or unticked as you left them. A plan holds at most 60 items in all; the
+  after Claude's, ticked or unticked as you left them. So does a **Plan title** you typed: a title
+  you left as Claude wrote it follows Claude's new one, and a title you changed stays yours. A plan holds at most 60 items in all; the
   **Largest plan Claude may draft** setting counts Claude's own.
 
 A plan that is waiting for your answer keeps its facts and its draft if you close the app and answer

@@ -252,6 +252,8 @@ export interface PlanPullsResult {
   carried_over: number;
   /** The user's own items that did not fit within the software's limit for one plan. Absent when all fit. */
   not_carried_over?: number;
+  /** The user gave this draft a title of their own, which was kept in place of the one submitted. */
+  title_kept?: true;
   items: {
     index: number;
     jurisdiction: string;

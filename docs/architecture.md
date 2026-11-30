@@ -185,7 +185,10 @@ implements on top of the pull service, catalog, library and store.
   (`pageSearchRequest`), `get_section` keeps the ref's scope when the section named is the ref's
   own, and the screenshot fallback is not started for a whole chapter (`cannotLook`).
 - A re-plan carries over the previous draft's `user` and `xref` items after Claude's
-  (`PlanPullsResult.carried_over`), up to the most a plan may hold.
+  (`PlanPullsResult.carried_over`), up to the most a plan may hold. It also keeps a title the
+  user typed (`title_kept`): `projects.name` holds the title Claude last gave the plan, so a draft
+  whose title differs from it was edited. An untouched title follows Claude's new one; with no
+  record of what Claude gave, the title there is kept.
 - The facts and plan of a plan run live in `settings` under `run_facts:<run id>` until the run
   ends, so a run that waits across a restart keeps them. They are swept at start for runs that are
   no longer waiting, and removed by Delete all content.
