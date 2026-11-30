@@ -930,7 +930,7 @@ export function RequestPage() {
             <div className="panel-body stack-small">
               <h2 className="small-heading">How pulls run</h2>
               <p className="hint">
-                CodePull opens each page in your own UpCodes session, about one page every{' '}
+                CodePull opens each page in your own Codes/Standards session, about one page every{' '}
                 {Math.round(pace.minDelaySec + pace.jitterSec / 2)} seconds, and stops as soon as the
                 site asks for anything. You can leave it running.
               </p>
