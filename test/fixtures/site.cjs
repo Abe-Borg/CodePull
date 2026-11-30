@@ -41,6 +41,12 @@ const mech11 = mechanical + '/chapter/11/covered-samples';
 // A chapter page whose last picture takes twenty seconds to arrive once it is asked for.
 const mech12 = mechanical + '/chapter/12/slow-picture-samples';
 const slowFigure = '/images/sample-slow-figure.svg';
+// A chapter page whose load takes long: an ordinary picture in it, not a lazy one, takes about 25
+// seconds to arrive, so Chromium counts the page as loading until it has. The page's own script
+// keeps a value of its own, which app code must never see.
+const mech13 = mechanical + '/chapter/13/still-loading-samples';
+const loadingFigure = '/images/sample-loading-figure.svg';
+const LOADING_FIGURE_MS = 25_000;
 
 const page = (title, body, head = '') =>
   `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>${title}</title>${head}</head><body>${body}</body></html>`;
@@ -455,6 +461,15 @@ const mechanicalTwelve = mechanicalPage(
     )}${longSection('1201.8', 'Slow Sample 8', `<img loading="lazy" src="${slowFigure}" alt="">`)}`,
 );
 const mechanicalEleven = overlayPage(11, 'Covered Samples', 300, bar(0, 40) + bar(60, 40));
+// The picture's address changes each time the page is served, so it never comes from a cache.
+const mechanicalThirteen = mechanicalPage(
+  'Chapter 13 Still Loading Samples',
+  `<h1>Chapter 13 Still Loading Samples</h1>${longSection('1301.1', 'Loading Sample 1')}
+   ${longSection('1301.2', 'Loading Sample 2')}
+   ${longSection('1301.3', 'Loading Sample 3', `<figure><img src="${loadingFigure}?n=__SERVED__" alt=""><figcaption>Figure 1301.3 Sample Loading Figure</figcaption></figure>`)}
+   ${longSection('1301.4', 'Loading Sample 4')}
+   <script>window.sampleOwnValue = 'the page keeps this';</script>`,
+);
 const lazyFigureSvg =
   '<svg xmlns="http://www.w3.org/2000/svg" width="260" height="120" viewBox="0 0 260 120">' +
   '<rect x="10" y="20" width="240" height="80" fill="#e4eddf" stroke="#2d4a30" stroke-width="3"/>' +
@@ -474,6 +489,9 @@ const signInForm = (note = '') =>
      </form></main>`,
   );
 const signIn = signInForm();
+// The same form with a picture that is slow to arrive, so the page is still loading once it shows.
+const signInFigure = '/images/sample-sign-in-figure.svg';
+const slowSignIn = (n) => signInForm(`<img src="${signInFigure}?n=${n}" alt="">`);
 const wrongPassword = signInForm('<p role="alert">That email and password do not match.</p>');
 const signedOutHome = page(
   'UpCodes',
@@ -504,6 +522,12 @@ function createSite() {
     challenged403: false,
     // The next N code pages answer with a server fault.
     serverErrors: 0,
+    // When the slow picture of chapter 13 was asked for and answered: [event, time, serving].
+    loadingFigure: [],
+    // Code pages answer this many milliseconds late, as a slow server does.
+    pageDelayMs: 0,
+    // When set, the sign-in form holds a picture that takes this many milliseconds to arrive.
+    signInPictureMs: 0,
     offline: 0,
     // The one sign-in this site accepts, and what happened to each attempt.
     account: { email: 'pat@example.test', password: 'fixture password 7' },
@@ -538,6 +562,7 @@ function createSite() {
     [mech10]: mechanicalTen,
     [mech11]: mechanicalEleven,
     [mech12]: mechanicalTwelve,
+    [mech13]: mechanicalThirteen,
     [mechA]: mechanicalAppendix,
     '/login': signIn,
   };
@@ -572,6 +597,24 @@ function createSite() {
           20_000,
         ),
       );
+    if (url.pathname === loadingFigure) {
+      // Each serving of the page asks with its own number.
+      const n = url.searchParams.get('n');
+      state.loadingFigure.push(['asked', Date.now(), n]);
+      return new Promise((resolve) =>
+        setTimeout(() => {
+          state.loadingFigure.push(['answered', Date.now(), n]);
+          resolve(new Response(lazyFigureSvg, { headers: { 'Content-Type': 'image/svg+xml' } }));
+        }, LOADING_FIGURE_MS),
+      );
+    }
+    if (url.pathname === signInFigure)
+      return new Promise((resolve) =>
+        setTimeout(
+          () => resolve(new Response(lazyFigureSvg, { headers: { 'Content-Type': 'image/svg+xml' } })),
+          state.signInPictureMs,
+        ),
+      );
     if (url.pathname.startsWith('/viewer/')) {
       if (state.serverErrors > 0) {
         state.serverErrors--;
@@ -581,13 +624,17 @@ function createSite() {
         );
       }
       if (state.challenged403) return html(challenge, 403);
-      if (state.expired) return html(signIn);
+      if (state.expired) return html(state.signInPictureMs ? slowSignIn(++served) : signIn);
       if (state.paywalled) return html(paywall);
       if (state.challenged) return html(challenge);
     }
     const body = routes[url.pathname.replace(/\/$/, '') || '/'];
     if (!body) return html(page('Not found', '<h1>Page not found</h1>'), 404);
-    return html(body.includes('__SERVED__') ? body.replaceAll('__SERVED__', String(++served)) : body);
+    const answer = html(
+      body.includes('__SERVED__') ? body.replaceAll('__SERVED__', String(++served)) : body,
+    );
+    if (!state.pageDelayMs || !url.pathname.startsWith('/viewer/')) return answer;
+    return new Promise((resolve) => setTimeout(() => resolve(answer), state.pageDelayMs));
   }
   return { state, handle };
 }
@@ -614,6 +661,7 @@ module.exports = {
   mech10,
   mech11,
   mech12,
+  mech13,
   mechA,
   createSite,
 };

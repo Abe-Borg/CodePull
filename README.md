@@ -71,6 +71,9 @@ It runs on Windows, macOS and Linux. Windows is the main target.
   documents. Nothing in a picture is retyped, read or recognised. A picture is never kept with
   something else drawn over it, such as a bar fixed to the window, a chat button or a tooltip, and a
   picture that loads only when it comes into view is waited for, never left out as an icon.
+- **Reads a page while its pictures are still arriving.** A chapter page with many or slow pictures
+  is read as soon as its text is there. A section waits only for its own pictures, at most a minute;
+  the rest of the page never holds it up.
 - **Reads the whole page.** A long chapter page may load its text only as it is scrolled. Before it
   reads a whole chapter, and before it reads a section that is not yet on the part of the page
   loaded so far, the app scrolls through the page once, in your session, and reads it only when
@@ -434,6 +437,24 @@ page's own scripts fetch the rest of the chapter, as they do for a person readin
   chapter at once. The pull stops with that reason instead of being read in pieces.
 - A very long chapter can take a minute or two to scroll through, at most six minutes.
 
+**Pages still loading.** A chapter page can take long to finish loading: many pictures, a slow
+picture, or something on the page that never finishes. The app reads the page as soon as its text is
+there, without waiting for the rest. Electron's usual way into the page waits for the whole load, so
+the account window has a small helper of the app's own (a preload) that runs the app's reading code
+in the same walled-off part of the page at once; it gives the page nothing. While another page is on
+its way in, the app waits for it, as before.
+
+- A section that holds a picture the page is still bringing in waits for that picture, and only that
+  one, at most a minute, then is read again. A section without one does not wait.
+- The page must still be the same page when the pull has read it and kept its pictures: the same
+  load at the same address. A new load, or another chapter shown by the site's own links inside the
+  page, stops the pull with "The page changed during capture". The site moving the address to
+  another section of the same page (`#…`) does not.
+- The next section from the same chapter reuses the open page even while its pictures are still
+  arriving, so it costs no extra page load.
+- Signing in with a saved password still waits for the sign-in page to finish loading before it
+  types, at most 20 seconds, as before.
+
 ### Saved passwords
 
 On **Accounts**, **Save password…** asks for the email or user name and the password you use on
@@ -724,7 +745,9 @@ npm run test:all     # all of the above
 npm run format:check # formatting, as CI runs it
 ```
 
-On Linux without a display, run the app checks as `xvfb-run -a npm run test:app`.
+On Linux without a display, run the app checks as `xvfb-run -a npm run test:app`. To run only some
+of the fidelity checks, name words from their names: `CODEPULL_CHECKS="still loading" npm run
+test:fidelity`.
 
 The app checks never touch the network. They run against a synthetic code site built into the tests,
 with invented text, and against a recorded Claude.
@@ -734,12 +757,12 @@ with invented text, and against a recorded Claude.
 | `npm run smoke` | The app starts, the screens mount, the database and key storage work |
 | `npm run test:golden` | Documents made from the sample match the reference layout |
 | `npm run test:browser` | The page reader: headings, lists, tables, amendments, gaps, selection, session and stop detection, navigation rules, two accounts kept apart, and a code's contents in order, with entries that have no page |
-| `npm run test:automation` | Pulls through the queue: finding pages, pacing, chapter reuse, every stop, signing in again with a saved password (and stopping on a refused password, a verification code or a repeat sign-out), capture by hand, a whole code chapter by chapter with its chapter index (an annex the contents list with no page included), crash recovery |
+| `npm run test:automation` | Pulls through the queue: finding pages, pacing, chapter reuse, every stop, signing in again with a saved password (also on a sign-in page still loading a slow picture, and stopping on a refused password, a verification code or a repeat sign-out), capture by hand, a whole code chapter by chapter with its chapter index (an annex the contents list with no page included), crash recovery |
 | `npm run test:batch` | Twenty sections on one account, paused and closed twice mid-run, and a combined PDF of all twenty |
 | `npm run test:visual` | The screenshot fallback with a recorded Claude: numbered marks, refused links, a linked chapter, a wrong start refused by the reader, the pull saved for review |
 | `npm run test:workflow` | The whole product with a recorded Claude: request, question, project plan, approval, cross-references, bundle and its combined PDF, a reissue pass that loads no page, and deleting all content while the key, settings, accounts and sign-ins stay |
 | `npm run test:review` | The screens, including saving and forgetting a password, the screenshot-fallback switch, a whole code drafted with its estimate, the home lists folded and cleared, the brand and breadcrumb leading home, and checking for updates against a recorded GitHub (a check that cannot connect, the latest version, a newer release and its download page) |
-| `npm run test:fidelity` | What the page prints is what the documents print: the formatting checklist, keep-with-next pagination (equations kept with their "For SI:" and "where" lines), figures and equations as pictures (never with a fixed bar drawn over them), whole chapters and appendices, pages that load as they are scrolled (and one that takes text away, refused), reproducible documents and a reissue pass, review pictures, site chrome inside a section, table cell alignment, and wide, long and spanned tables. Each document is read back: the PDF with pdf.js (fonts, sizes, positions), the Word file as XML |
+| `npm run test:fidelity` | What the page prints is what the documents print: the formatting checklist, keep-with-next pagination (equations kept with their "For SI:" and "where" lines), figures and equations as pictures (never with a fixed bar drawn over them), whole chapters and appendices, pages that load as they are scrolled (and one that takes text away, refused), a page read while a slow picture is still arriving (a section waiting only for its own picture, and a new load during capture stopping the pull), reproducible documents and a reissue pass, review pictures, site chrome inside a section, table cell alignment, and wide, long and spanned tables. Each document is read back: the PDF with pdf.js (fonts, sizes, positions), the Word file as XML |
 
 Every rule in [What it never does](#what-it-never-does) has a test named for it. Search `test/` for
 `rule_R`.

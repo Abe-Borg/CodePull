@@ -244,6 +244,23 @@ If a pull stops with "took text away from this page while CodePull scrolled down
 a window of each chapter at a time. Export diagnostics and note the chapter: CodePull will not read
 such a page in pieces.
 
+## 18. Pages still loading
+
+Added 30 November 2026. A chapter page is now read while its pictures are still arriving, and a
+section waits only for its own pictures. Proven on an invented page whose one picture takes 25
+seconds; these checks confirm it on the site.
+
+| Check | Expected |
+|---|---|
+| Pull a section with no figure from a chapter with many figures (an NFPA 13 chapter with many diagrams), after the app restarts | The pull finishes without waiting for the page's pictures. Note how long it took |
+| Pull a section with a figure from the same kind of page, right after it opens | The figure is kept as a picture, not a gap. If the page was still bringing it in, the activity log (**Export diagnostics**) has a `page.pictures` line with `arrived: true` |
+| Pull a second section of the same chapter at once | No new page load: the open page is reused while its pictures arrive |
+| A slow connection, or a chapter whose pictures take long: pull a section with a figure | Either the figure, or a gap that says the picture had not finished loading. Never a stop saying the page finished loading without any numbered section headings |
+| Let a pull meet a sign-out with a saved password while the network is slow | The app types the password only once the sign-in page has finished loading, as before. A page that takes much longer than 20 seconds stops the account; note it if that happens |
+
+If a pull stops with "The page changed during capture", note whether the site loaded the page again or
+showed another chapter by itself while the pull was reading it.
+
 ## When something is wrong
 
 **Settings → Advanced → Export diagnostics** saves a zip with the app's version, settings, queue

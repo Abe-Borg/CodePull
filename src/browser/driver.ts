@@ -1,3 +1,4 @@
+import path from 'node:path';
 import { BrowserWindow, WebContentsView, session, type Event, type WebContents } from 'electron';
 import { readRenderedMarkers } from '../extract/rendered-markers';
 import {
@@ -17,7 +18,7 @@ import {
   type WholePage,
 } from '../sites/adapter';
 import { focusedField } from '../sites/upcodes/sign-in';
-import { isolated } from './isolated';
+import { PAGE_ANSWER, PAGE_PROGRAM, isolated, pageScript, unwrap } from './isolated';
 import type { Pacing } from './pacing';
 import { partitionFor } from './policy';
 
@@ -50,6 +51,8 @@ const secure = {
   devTools: false,
 };
 const toolbarHeight = 88;
+/** The account view's preload: it runs page programs while a page is still loading its pictures. */
+const PAGE_RELAY = path.join(__dirname, 'page-relay.js');
 const IDLE_MS = 10 * 60_000;
 const EVALUATE_MS = 20_000;
 /** At most this many pictures are captured from one page read. */
@@ -89,6 +92,20 @@ interface AccountView {
   lastUsed: number;
   /** When the main document last loaded. */
   loadedAt: number;
+  /**
+   * The page showing has been read in whole (its DOM is ready). Its pictures and other parts may
+   * still be arriving. Cleared when another document takes its place or the load fails.
+   */
+  parsed: boolean;
+  /**
+   * Another document is on its way in place of the one showing: a navigation has started and has
+   * not yet replaced it, failed or been cancelled.
+   */
+  leaving: boolean;
+  /** Page programs sent through the preload, waiting for their answers, by number. */
+  asked: Map<number, (answer: unknown) => void>;
+  /** The preload failed in this view: page programs go the usual way, which waits for the load. */
+  noRelay?: boolean;
   busy: number;
   navigationError?: BlockedError;
   /** Rejects the navigation in flight when the guard stops it. */
@@ -112,6 +129,7 @@ function publicAddress(value: string) {
   }
 }
 const withoutHash = (value: string) => value.split('#')[0];
+let question = 0;
 
 export interface DriverEvents {
   /** The user chose Done or closed the account window. */
@@ -208,7 +226,14 @@ export class ElectronViewDriver {
     host.setMenu(null);
     host.on('page-title-updated', (event) => event.preventDefault());
     const view = new WebContentsView({
-      webPreferences: { ...secure, partition, backgroundThrottling: false, navigateOnDragDrop: false },
+      webPreferences: {
+        ...secure,
+        partition,
+        backgroundThrottling: false,
+        navigateOnDragDrop: false,
+        // Runs in its own world in the top document only; it gives the page nothing.
+        preload: PAGE_RELAY,
+      },
     });
     const wc = view.webContents;
     const a: AccountView = {
@@ -219,6 +244,9 @@ export class ElectronViewDriver {
       status: 0,
       lastUsed: Date.now(),
       loadedAt: 0,
+      parsed: false,
+      leaving: false,
+      asked: new Map(),
       busy: 0,
     };
     this.views.set(accountId, a);
@@ -286,7 +314,26 @@ export class ElectronViewDriver {
       child.webContents.on('will-attach-webview', (e) => e.preventDefault());
     });
     wc.on('will-attach-webview', (e) => e.preventDefault());
+    wc.on('did-start-navigation', (details) => {
+      if (details.isMainFrame && !details.isSameDocument) a.leaving = true;
+    });
+    // A navigation that ended without replacing the page: cancelled, refused or failed early.
+    wc.on('did-fail-provisional-load', (_e, _code, _description, _url, isMain) => {
+      if (isMain) a.leaving = false;
+    });
+    wc.on('dom-ready', () => (a.parsed = true));
+    // Nothing is loading, so nothing is on its way.
+    wc.on('did-stop-loading', () => (a.leaving = false));
+    wc.on('preload-error', () => (a.noRelay = true));
+    wc.on('render-process-gone', () => this.pageGone(a));
+    wc.on('destroyed', () => this.pageGone(a));
+    wc.ipc.on(PAGE_ANSWER, (event, id: unknown, answer: unknown) => {
+      // Only the top document's preload answers, and only what it was asked.
+      if (typeof id !== 'number' || wc.isDestroyed() || event.senderFrame !== wc.mainFrame) return;
+      a.asked.get(id)?.(answer);
+    });
     wc.on('did-navigate', (_e, _url, status) => {
+      this.pageGone(a);
       a.status = status;
       a.navigationError = undefined;
       a.banner = undefined;
@@ -310,6 +357,7 @@ export class ElectronViewDriver {
     wc.on('did-fail-load', (_e, code, _description, _url, isMain) => {
       if (!isMain || code === -3) return;
       // Whatever was open is gone: the view now shows a browser error page.
+      this.pageGone(a);
       a.status = 0;
       a.loadedAt = 0;
       const failure = new NetworkError(
@@ -356,6 +404,49 @@ export class ElectronViewDriver {
       .loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(toolbar(site.displayName)))
       .catch(() => {});
     return a;
+  }
+  /** The document showing was replaced or lost. What was asked of it will not be answered. */
+  private pageGone(a: AccountView) {
+    a.parsed = false;
+    a.leaving = false;
+    const gone = { error: 'The page changed before it answered.' };
+    for (const settle of [...a.asked.values()]) settle(gone);
+    a.asked.clear();
+  }
+  /**
+   * A page that is read in and is not being replaced, whose load has not finished: a picture or
+   * another part of it is still arriving. Electron would hold a page program until it all had.
+   */
+  private stillArriving(a: AccountView): boolean {
+    const wc = a.view.webContents;
+    return this.ready(a) && !a.noRelay && a.status > 0 && !wc.isDestroyed() && wc.isLoadingMainFrame();
+  }
+  /** The page showing is read in, and no other document is on its way to replace it. */
+  private ready(a: AccountView): boolean {
+    return a.parsed && !a.leaving;
+  }
+  /**
+   * Run a page program at once through the view's preload, in the same isolated world as
+   * `isolated()`. `forget` drops a question that is no longer waited for.
+   */
+  private ask<T>(a: AccountView, main: Function, args: unknown[]) {
+    const id = ++question;
+    const answer = new Promise<T>((resolve, reject) => {
+      a.asked.set(id, (value) => {
+        a.asked.delete(id);
+        try {
+          resolve(unwrap<T>(value));
+        } catch (error) {
+          reject(error);
+        }
+      });
+      try {
+        a.view.webContents.mainFrame.send(PAGE_PROGRAM, id, pageScript(main, args));
+      } catch {
+        a.asked.get(id)?.(undefined);
+      }
+    });
+    return { answer, forget: () => a.asked.delete(id) };
   }
   private identifyBanner(a: AccountView) {
     const wc = a.view.webContents,
@@ -583,9 +674,25 @@ export class ElectronViewDriver {
     const a = this.views.get(accountId);
     return a && a.loadedAt && this.currentUrl(accountId) ? Date.now() - a.loadedAt : Infinity;
   }
+  /** True until the page and everything it asked for while loading, such as its pictures, have arrived. */
   isLoading(accountId: string): boolean {
     const a = this.views.get(accountId);
     return !!a && !a.view.webContents.isDestroyed() && a.view.webContents.isLoadingMainFrame();
+  }
+  /**
+   * Which page is open: its load and its address without the fragment. Equal keys are the same
+   * page, whatever its pictures are doing. A new load, or another page shown by a route inside it,
+   * gives another key. Empty when no page is open.
+   */
+  pageKey(accountId: string): string {
+    const a = this.views.get(accountId);
+    if (!a || a.view.webContents.isDestroyed()) return '';
+    return a.loadedAt + ' ' + withoutHash(a.view.webContents.getURL());
+  }
+  /** The open page is read in and no other page is on its way. Its pictures may still be arriving. */
+  pageReady(accountId: string): boolean {
+    const a = this.views.get(accountId);
+    return !!a && !a.view.webContents.isDestroyed() && this.ready(a);
   }
   /** Whatever is showing must not be read again as a loaded chapter. */
   invalidate(accountId: string) {
@@ -604,16 +711,19 @@ export class ElectronViewDriver {
     accountId: string,
     main: Function,
     args: unknown[] = [],
-    opts: { timeoutMs?: number } = {},
+    opts: { timeoutMs?: number; afterLoad?: boolean } = {},
   ): Promise<T> {
     const a = this.require(accountId);
     const limit = Math.min(Math.max(opts.timeoutMs ?? EVALUATE_MS, 1000), 120_000);
     a.busy++;
     let timer: NodeJS.Timeout | undefined;
+    // A page still loading its pictures is read at once, through the preload, unless the caller
+    // needs the whole page. Anything else goes the usual way, which waits for the page's load.
+    const asked = !opts.afterLoad && this.stillArriving(a) ? this.ask<T>(a, main, args) : undefined;
     try {
       // A page that never answers must not hold the account, and its queue, for ever.
       return await Promise.race([
-        isolated<T>(a.view.webContents, main, args),
+        asked?.answer ?? isolated<T>(a.view.webContents, main, args),
         new Promise<never>((_resolve, reject) => {
           timer = setTimeout(
             () => reject(new NetworkError('The page did not answer. It may still be loading.')),
@@ -623,6 +733,7 @@ export class ElectronViewDriver {
       ]);
     } finally {
       clearTimeout(timer);
+      asked?.forget();
       a.busy--;
       a.lastUsed = Date.now();
     }
@@ -652,10 +763,13 @@ export class ElectronViewDriver {
   async renderedMarkers(accountId: string, capture: DomCapture): Promise<void> {
     await readRenderedMarkers(this.require(accountId).view.webContents, capture);
   }
-  /** True when the open document was scrolled to its end, with nothing more loading, since it loaded. */
+  /**
+   * True when the open document was scrolled to its end, with nothing more loading, since it loaded,
+   * and no other page is on its way. Pictures still arriving do not change what text it holds.
+   */
   pageComplete(accountId: string): boolean {
     const a = this.views.get(accountId);
-    return !!a && this.scrolledHere(a) && a.scrolled!.result.complete && !this.isLoading(accountId);
+    return !!a && this.scrolledHere(a) && a.scrolled!.result.complete && this.ready(a);
   }
   /** The last scroll through was of the page that is open now: the same load and the same address. */
   private scrolledHere(a: AccountView): boolean {
@@ -992,6 +1106,8 @@ export function pacedDriver(
     status: (id) => driver.status(id),
     pageAge: (id) => driver.pageAge(id),
     isLoading: (id) => driver.isLoading(id),
+    pageKey: (id) => driver.pageKey(id),
+    pageReady: (id) => driver.pageReady(id),
     evaluate: (id, main, args, opts) => driver.evaluate(id, main, args, opts),
     waitFor: (id, main, args, until, opts) => driver.waitFor(id, main, args, until, opts),
     renderedMarkers: (id, capture) => driver.renderedMarkers(id, capture),

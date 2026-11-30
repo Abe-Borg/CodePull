@@ -192,7 +192,8 @@ them. If a picture could not be captured, a gap mark stands in its place and the
 picture is never kept with something else drawn over it, such as a bar fixed to the top of the
 window, a chat button or a tooltip: the app moves the figure clear of it in the window, and if it
 cannot, the figure stays a gap. A picture that loads only when it comes into view is waited for; it
-is never taken for a small icon and left out.
+is never taken for a small icon and left out. So is a picture the page is still bringing in when the
+section is read, for up to a minute.
 
 Tables keep the alignment the page gives each cell: a column the page centres, or sets to the right,
 is centred or set to the right in the PDF and in Word. An equation stays on the same page as its
@@ -380,6 +381,11 @@ itself and is not counted against the page-load limits; the page's own scripts f
 chapter, as they do for a person reading down it. A page is scrolled through once per load, so other
 sections of it are read at once. **Pause all**, a site-wide stop, or opening the account window
 yourself ends the scrolling at once. A very long chapter can take a minute or two.
+
+A chapter page with many or slow pictures is read as soon as its text is there, without waiting for
+the rest of the page. A section waits only for its own pictures that are still arriving, at most a
+minute. If the page is loaded again, or the site shows another chapter in it, while a pull is reading
+it, the pull stops with "The page changed during capture" and can simply be run again.
 
 **Pacing** shows, for each account, the page loads this hour and today against the limits. When an
 account reaches a limit, its pulls wait until the limit allows another page. A section on a chapter

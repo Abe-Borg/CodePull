@@ -21,7 +21,8 @@ npm start            # build and launch
 
 On Linux without a display, prefix Electron commands with `xvfb-run -a`. As root, the runner adds
 `--no-sandbox` itself. Single checks: `npm run test:browser`, `test:automation`, `test:workflow`,
-`test:review`, `test:golden`, `test:fidelity`, `smoke`.
+`test:review`, `test:golden`, `test:fidelity`, `smoke`. `CODEPULL_CHECKS="words"` runs only the
+fidelity checks whose names hold those words.
 
 ## Rules the product exists to keep
 
@@ -76,6 +77,14 @@ original plan and any signed-in notes stay out of the repository (see `.gitignor
 - **Page programs are serialized.** Functions in `src/extract/page.ts` and
   `src/sites/upcodes/session.ts` run inside the site page via `fn.toString()`. They cannot close over
   anything or import anything. Shared helpers come from `domKit()`, passed as the first argument.
+- **A page is read while it is still loading.** Electron's `executeJavaScriptInIsolatedWorld` waits
+  for the whole load, so while a page that is read in is still loading, `ElectronViewDriver.evaluate`
+  sends the program through the account view's preload (`src/browser/page-relay.ts`) into the same
+  world. A sandboxed preload cannot import: its world and channel names are repeated there, and
+  `test/security.test.ts` checks they match `src/browser/isolated.ts`. Never run a page program in
+  the page's own world (`mainFrame.executeJavaScript`). To ask whether the page changed, compare
+  `pageKey` (load and address without the fragment), never `isLoading`: a page whose pictures are
+  still arriving is still the same page. `pageReady` says a page is read in with no other on its way.
 - **Bump `ADAPTER_VERSION`** (`src/sites/upcodes/urls.ts`) when what the reader returns could change.
 - **A new bridge operation touches four places:** `src/shared/bridge.ts`, `src/main/preload.ts`, the
   `actions` list in `src/main/index.ts`, and `Workspace`. `test/security.test.ts` checks they agree.
@@ -106,7 +115,8 @@ original plan and any signed-in notes stay out of the repository (see `.gitignor
   the input budget checked against each request before it is sent, or the queue's "at most" figure
   stops being true. Requests and plans have no token limit; only the queue's own calls do.
 - **Saved site passwords:** page programs in `src/sites/upcodes/sign-in.ts` take field names only;
-  `test/security.test.ts` checks it. Sign-in uses `ctx.driver.openSignIn` and `ctx.driver.pace` so
+  `test/security.test.ts` checks it. Focus a field with `evaluate(…, { afterLoad: true })`: `typeInto`
+  refuses a page that is still loading. Sign-in uses `ctx.driver.openSignIn` and `ctx.driver.pace` so
   it is paced and halted like any load. Never retry a failed sign-in by itself.
 - **A hidden window runs nothing.** No scroll event, frame or `IntersectionObserver` callback fires
   in a hidden account window, so a page that loads as it is read loads nothing there, and a lazy

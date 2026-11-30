@@ -49,8 +49,16 @@ The hard rules are tested by name. Search the tests for `rule_R` to see each one
    chapter-numbering convention, in that order. If nothing is known about the code, one page load reads
    its contents. At most three chapter pages are opened for one section.
 2. **Open it.** The adapter opens the chapter through the paced driver. A chapter that is already
-   loaded and less than ten minutes old is reused without a page load. Sign-in forms, paywalls,
-   verification challenges and rate-limit responses are recognized here and stop the account.
+   loaded and less than ten minutes old is reused without a page load, even while its pictures are
+   still arriving. Sign-in forms, paywalls, verification challenges and rate-limit responses are
+   recognized here and stop the account.
+   - **A page still loading.** A page is read as soon as its document is ready, while its pictures
+     may still be arriving. Electron's own call into the isolated world waits for the whole load, so
+     while a page that is read in is still loading, page programs go through the account view's
+     preload (`src/browser/page-relay.ts`) into the same world, at once. While another page is on its
+     way in, they wait as before. A section that holds a picture the page is still fetching waits
+     for that picture only, at most a minute, and is read again
+     ([decision 2](adr/0002-reading-the-page.md#pages-still-loading)).
    - **The whole page.** A chapter page may load its sections only as it is scrolled, and a hidden
      window runs no scroll, frame or intersection callbacks, so it would load nothing more. For a
      whole chapter, the adapter scrolls through the page once before reading it
@@ -79,6 +87,9 @@ The hard rules are tested by name. Search the tests for `rule_R` to see each one
      the top and the bottom of the window, then tried once more after a moment. A captured picture
      becomes an image block; one that cannot be captured stays a gap. The account window is shown
      without focus for this, because a hidden window draws nothing.
+   - **The same page throughout.** After the pictures, the page must still be the one read: the same
+     load at the same address, whatever the fragment (`pageKey`). A new load, or another page shown
+     by a route inside it, stops the pull (`layout_changed`). Pictures still arriving do not.
 4. **Check the reading.** The reader also returns what Chromium itself would select over the same
    range. `src/extract/build-tree.ts` compares the two letter for letter and refuses the capture when
    they differ.
@@ -314,7 +325,7 @@ Each screen has its own, so the others keep working.
 | `src/ui` | Screens. No network access, no Node access |
 | `src/shared` | Types and validation shared by both sides, the whole-code helpers and estimate, and what Claude may cost in the queue |
 | `src/db` | SQLite store, migrations, cross-reference expansion |
-| `src/browser` | Account windows, navigation policy, pacing |
+| `src/browser` | Account windows, navigation policy, pacing, the account view's preload that runs page programs while a page is still loading |
 | `src/sites` | The site adapter contract, the registry, the catalog, and the UpCodes module |
 | `src/extract` | The page reader, the tree builder, and the screenshot fallback's marks |
 | `src/document` | Tree schema, HTML, PDF, Word, verification, cross-reference parsing, reproducible output, the combined bundle PDF |
