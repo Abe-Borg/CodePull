@@ -183,6 +183,11 @@ export interface Pull extends PullReview {
   /** Taken off the home screen's recent list by the user. It stays in the library. */
   dismissed: boolean;
 }
+/** What a library action did, when there is something to tell the user. */
+export interface LibraryOutcome {
+  /** Removing the current pull made this earlier revision of the same section current again. */
+  restoredPullId?: string;
+}
 export interface Check {
   id: string;
   label: string;
@@ -472,10 +477,14 @@ export interface Bridge {
   derivePartial(pullId: string, retainedIds: string[], reason: string): Promise<string>;
   importSample(): Promise<string>;
   pull(id: string): Promise<PullDetail>;
+  /**
+   * `delete` removes a pull from the library. When it was the current revision of its section and
+   * an earlier revision is kept, that one becomes current again and the answer names it.
+   */
   library(
     action: 'review' | 'delete' | 'refresh' | 'reveal' | 'rerender' | 'prune' | 'emptyTrash',
     id: string,
-  ): Promise<void>;
+  ): Promise<LibraryOutcome | void>;
   exportPull(id: string, format: 'pdf' | 'docx'): Promise<boolean>;
   exportIndex(): Promise<boolean>;
   /** Each ticked pull as a combined PDF would hold it, and how long its contents page is. */

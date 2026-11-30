@@ -35,6 +35,7 @@ import type {
   CatalogCode,
   CatalogJurisdiction,
   Job,
+  LibraryOutcome,
   Model,
   Plan,
   PlanItem,
@@ -69,7 +70,8 @@ import { Library, type ReissueOutcome } from './library';
 import type { CombinePreview, CombineResult } from '../shared/combine';
 import { SitePasswords } from './site-passwords';
 import { clientFor } from '../agent/client';
-import { lookForSection, VISUAL_LIMITS } from '../agent/visual';
+import { cannotLook, lookForSection, VISUAL_LIMITS } from '../agent/visual';
+import { holdsSecret } from '../agent/safety';
 import {
   clearMarks,
   drawMarks,
@@ -80,8 +82,12 @@ import {
 } from '../extract/marks';
 import { chapterUrl, codeRootUrl } from '../sites/upcodes/urls';
 import { chapterDesignation, reservedLabel } from '../shared/harvest';
+import { notDevice } from '../shared/file-names';
+import { stoppedRequestNote } from '../shared/pull-status';
+import { pageSearchRequest } from '../shared/units';
 import { createLog, scrubText, type AppLog } from './log';
 import { parseExact } from './resolver';
+import { wipeDataFolder } from './replace';
 import { zipBundle, type BundleIndex } from './zip-bundle';
 import { checkLatestRelease, releasePage, type ReleaseFetch } from './updates';
 
@@ -311,12 +317,8 @@ export class Workspace implements Omit<Bridge, 'subscribe'> {
     const t = job.target;
     const { runId, done } = this.runtime.start({
       kind: 'fallback_nav',
-      userText:
-        `Find and pull one section. The software could not place § ${t.section} of the code ` +
-        `"${t.codeId}" (edition ${t.edition}, jurisdiction "${t.jurisdiction}") from its own catalog. ` +
-        `Search that code's contents with site_search, confirm the chapter with open_page, then call ` +
-        `get_section naming section ${t.section} and save_pull. Text basis: ${t.textBasis}. ` +
-        `If the section is not on the site, say so and stop.`,
+      // Names the unit and its scope: a whole chapter is not a section with the chapter's number.
+      userText: pageSearchRequest(t),
       options: { accountId: job.accountId, includeDocx: false, forceRefresh: true },
       model: settings.model,
       jobId: job.id,
@@ -362,6 +364,9 @@ export class Workspace implements Omit<Bridge, 'subscribe'> {
     const accountId = job.accountId;
     const account = this.store.account(accountId);
     const t = captureTarget(job.target);
+    // Before a run is recorded or a page loaded: a unit that cannot be looked for is not looked for.
+    const never = cannotLook(t);
+    if (never) throw new BlockedError('layout_changed', never);
     const open = this.adapter.parseViewerURL(this.driver.currentUrl(accountId));
     const start =
       open && open.jurisdiction === t.jurisdiction && open.codeId === t.codeId
@@ -463,12 +468,20 @@ export class Workspace implements Omit<Bridge, 'subscribe'> {
       const effective: Target = capture.narrowedSection
         ? { ...job.target, section: capture.narrowedSection }
         : job.target;
+      // Saved as a pull from the queue is: the adapter that read the page is recorded, and the
+      // documents follow the user's setting for the adopting-agency table. Claude chose where the
+      // text starts and ends, so a capture far shorter than the saved pull is refused, as the
+      // queue's own is.
       const pullId = await this.libraryService.publish(
         capture,
         effective,
         accountId,
         account.label,
         false,
+        {
+          adapterVersion: this.adapter.version,
+          includeAdoptionTable: settings.includeAdoptionTable,
+        },
       );
       run.result.pullIds = [pullId];
       run.log.push({
@@ -677,7 +690,9 @@ export class Workspace implements Omit<Bridge, 'subscribe'> {
       sampleAvailable: true,
       runs: (() => {
         const dismissed = this.store.dismissedRuns();
-        return this.store.runs.list(12).map((r) => this.runView(r, dismissed));
+        // The newest 12, and every run still working or waiting for an answer, whatever its age:
+        // the queue's own runs must never push a question out of sight.
+        return this.store.shownRuns(12).map((r) => this.runView(r, dismissed));
       })(),
       automation: {
         sitePaused: this.scheduler.sitePaused,
@@ -972,6 +987,10 @@ export class Workspace implements Omit<Bridge, 'subscribe'> {
       const cached = jobs.filter((j) => j.fromCache);
       const at = now();
       const t = exact.target;
+      // The queue holds one open job for a pull. When that job had stopped, this request joined
+      // it and nothing runs until the user retries it: say that, not "Queued".
+      const stopped = cached.length ? undefined : jobs.find((j) => j.status === 'blocked');
+      const stoppedNote = stopped && stoppedRequestNote(t, stopped);
       const run: RunRecord = {
         id: randomUUID(),
         kind: 'request',
@@ -985,16 +1004,22 @@ export class Workspace implements Omit<Bridge, 'subscribe'> {
             text:
               'Resolved without Claude: ' + t.codeId + ' § ' + t.section + ' (' + t.jurisdiction + ').',
           },
-          {
-            at,
-            text: cached.length
-              ? 'Already in the library. No page was loaded.'
-              : 'Queued. The pull runs at a human pace.',
-          },
+          ...(stoppedNote
+            ? stoppedNote.lines.map((text) => ({ at, text }))
+            : [
+                {
+                  at,
+                  text: cached.length
+                    ? 'Already in the library. No page was loaded.'
+                    : 'Queued. The pull runs at a human pace.',
+                },
+              ]),
         ],
-        summary: cached.length
-          ? '§ ' + t.section + ' is already in your library.'
-          : '§ ' + t.section + ' is in the pull queue.',
+        summary: stoppedNote
+          ? stoppedNote.summary
+          : cached.length
+            ? '§ ' + t.section + ' is already in your library.'
+            : '§ ' + t.section + ' is in the pull queue.',
         result: {
           planId: plan.id,
           pullIds: jobs.flatMap((j) => (j.pullId ? [j.pullId] : [])),
@@ -1069,8 +1094,27 @@ export class Workspace implements Omit<Bridge, 'subscribe'> {
     if (!this.runtime.active().length) return;
     return this.runtime.stopAll();
   }
+  /**
+   * A plan's title, facts, questions and reasons are typed by the user and may be sent to Claude
+   * by a re-plan. A credential among them is refused before it is stored (rule 5), not only when
+   * a run would send it.
+   */
+  private refuseCredentials(plan: Plan) {
+    const typed = {
+      title: plan.title,
+      request: plan.request,
+      facts: plan.facts,
+      questions: plan.questions,
+      items: plan.items.map((i) => [i.reason, i.section, i.sourceUrl]),
+    };
+    if (holdsSecret(typed, this.sitePasswords.values()))
+      throw Error(
+        'This plan holds a credential: a key, a token, a password or a saved sign-in. CodePull did not save it. Remove the credential and save again.',
+      );
+  }
   async savePlan(plan: Plan) {
     const p = planSchema.parse(plan);
+    this.refuseCredentials(p);
     this.store.tx(() => this.store.writeDraft(p));
     this.changed();
     return this.store.plan(p.id);
@@ -1079,7 +1123,9 @@ export class Workspace implements Omit<Bridge, 'subscribe'> {
     return knownReferences(this.store, z.array(item).parse(items));
   }
   async approve(plan: Plan) {
-    this.store.approve(planSchema.parse(plan));
+    const p = planSchema.parse(plan);
+    this.refuseCredentials(p);
+    this.store.approve(p);
     this.log('queue', 'plan.approved', { items: plan.items.filter((i) => i.included).length });
     this.scheduler.wake();
     this.changed();
@@ -1388,20 +1434,19 @@ export class Workspace implements Omit<Bridge, 'subscribe'> {
       const effective: Target = capture.narrowedSection
         ? { ...j.target, section: capture.narrowedSection }
         : j.target;
-      const saved = await this.libraryService.publish(
-        capture,
-        effective,
-        a.id,
-        a.label,
-        false,
-        (pullId) => {
+      const saved = await this.libraryService.publish(capture, effective, a.id, a.label, false, {
+        adapterVersion: this.adapter.version,
+        includeAdoptionTable: this.store.settings().includeAdoptionTable,
+        // The person is looking at the page: what they captured is saved, however short.
+        byHand: true,
+        onCommit: (pullId) => {
           if (this.store.job(j.id).status === 'cancelled') throw Error('Capture cancelled.');
           this.store.finish(j.id, 'complete', 'Capture saved.', null, pullId);
           if (capture.note) this.store.jobNote(j.id, capture.note);
           for (const linked of this.store.all('SELECT item_id FROM job_items WHERE job_id=?', j.id))
             expandReferences(this.store, String(linked.item_id), capture.tree);
         },
-      );
+      });
       this.log(
         'queue',
         'job.complete',
@@ -1468,8 +1513,8 @@ export class Workspace implements Omit<Bridge, 'subscribe'> {
       row.account_id ? String(row.account_id) : null,
       source.accountLabel,
       source.isSample,
-      undefined,
-      pullId,
+      // The partial pull is the same reading of the page as the pull it was made from.
+      { derivedFrom: pullId, adapterVersion: String(row.adapter_version) },
     );
     this.changed();
     return result;
@@ -1518,7 +1563,10 @@ export class Workspace implements Omit<Bridge, 'subscribe'> {
   async search(query: string) {
     return this.store.pulls(z.string().parse(query));
   }
-  async library(action: Parameters<Bridge['library']>[0], pullId: string) {
+  async library(
+    action: Parameters<Bridge['library']>[0],
+    pullId: string,
+  ): Promise<LibraryOutcome | void> {
     z.enum(['review', 'delete', 'refresh', 'reveal', 'rerender', 'prune', 'emptyTrash']).parse(action);
     if (action === 'prune') {
       await this.libraryService.prune(this.store.settings().keepVersions);
@@ -1535,9 +1583,13 @@ export class Workspace implements Omit<Bridge, 'subscribe'> {
       case 'review':
         this.store.run('UPDATE pulls SET needs_review=0,reviewed_at=? WHERE id=?', now(), pullId);
         break;
-      case 'delete':
-        this.store.run("UPDATE pulls SET status='deleted' WHERE id=?", pullId);
-        break;
+      case 'delete': {
+        // The earlier revision of the same section, if one is kept, is current again.
+        const restoredPullId = this.store.deletePull(pullId);
+        this.log('library', 'pull.deleted', { restored: !!restoredPullId }, { pullId });
+        this.changed();
+        return restoredPullId ? { restoredPullId } : undefined;
+      }
       case 'reveal':
         shell.showItemInFolder(this.libraryService.file(pullId, 'pdf'));
         break;
@@ -1608,8 +1660,9 @@ export class Workspace implements Omit<Bridge, 'subscribe'> {
         ? await dialog.showSaveDialog({
             title: 'Save the combined PDF',
             defaultPath:
-              (input.name.replace(/[<>:"/\\|?*\x00-\x1f]+/g, '-').replace(/^[.\s-]+/, '') ||
-                'Combined') + '.pdf',
+              notDevice(
+                input.name.replace(/[<>:"/\\|?*\x00-\x1f]+/g, '-').replace(/^[.\s-]+/, '') || 'Combined',
+              ) + '.pdf',
             filters: [{ name: 'PDF', extensions: ['pdf'] }],
             properties: ['showOverwriteConfirmation', 'createDirectory'],
           })
@@ -1887,9 +1940,17 @@ export class Workspace implements Omit<Bridge, 'subscribe'> {
       await this.runtime.stopAll();
       // A section Claude read but has not saved is held in a staging folder the file sweep skips.
       await this.agent.dispose();
-      this.store.clearContent();
-      await this.libraryService.clearFiles();
-      this.log('app', 'content.cleared', {});
+      // The rows, then the copies of the database made before an update, which hold the same text.
+      const backupsLeft = this.store.clearContent();
+      // Every document folder that can be removed is. One another program holds is reported
+      // after the rest has gone, and removed at the next start.
+      let filesLeft: unknown;
+      await this.libraryService.clearFiles().catch((e) => (filesLeft = e));
+      this.log('app', 'content.cleared', {
+        backupsLeft: backupsLeft.length,
+        filesLeft: !!filesLeft,
+      });
+      if (filesLeft) throw filesLeft;
     } finally {
       this.scheduler.hold(false);
       this.changed();
@@ -1898,24 +1959,44 @@ export class Workspace implements Omit<Bridge, 'subscribe'> {
   /** Remove everything this app stored on this computer, then quit. */
   async wipeAll(confirm: 'WIPE') {
     z.literal('WIPE').parse(confirm);
-    await this.stop();
-    for (const a of this.store.all('SELECT id FROM accounts')) {
+    const quietly = (step: () => void) => {
       try {
-        const profile = session.fromPartition(partitionFor(String(a.id)));
-        await profile.clearData();
-        await profile.clearCache();
+        step();
       } catch {
-        // A profile that was never opened has nothing to clear.
+        // Already gone, or held by another program: the rest still goes.
       }
+    };
+    // From here every step is best effort and the app always restarts. A step that cannot finish,
+    // as when another program has a document open, must not leave the app running on a closed
+    // database with the library still on disk.
+    try {
+      await this.stop().catch(() => {});
+      // Nothing before the removal of the data may keep it from being reached.
+      let accounts: Record<string, unknown>[] = [];
+      quietly(() => (accounts = this.store.all('SELECT id FROM accounts')));
+      for (const a of accounts) {
+        try {
+          const profile = session.fromPartition(partitionFor(String(a.id)));
+          await profile.clearData();
+          await profile.clearCache();
+        } catch {
+          // A profile that was never opened has nothing to clear.
+        }
+      }
+      quietly(() => this.store.db.close());
+      // The database goes straight after it is closed, then the key and the saved passwords, then
+      // the documents. A document that is open elsewhere is tried for a few seconds and then
+      // left: the next start finds no row for it and removes it.
+      await wipeDataFolder(this.dataDir, {
+        afterDatabase: () => {
+          quietly(() => rmSync(this.keyFile, { force: true }));
+          this.memoryKey = undefined;
+          quietly(() => this.sitePasswords.removeAll());
+        },
+      });
+    } finally {
+      app.relaunch();
+      app.exit(0);
     }
-    this.store.db.close();
-    rmSync(this.keyFile, { force: true });
-    this.memoryKey = undefined;
-    this.sitePasswords.removeAll();
-    await fs.rm(path.join(this.dataDir, 'artifacts'), { recursive: true, force: true });
-    for (const name of await fs.readdir(this.dataDir).catch(() => [] as string[]))
-      if (/^app\.db/.test(name)) await fs.rm(path.join(this.dataDir, name), { force: true });
-    app.relaunch();
-    app.exit(0);
   }
 }

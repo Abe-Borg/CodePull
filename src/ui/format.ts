@@ -4,11 +4,14 @@ import type {
   Fact,
   Job,
   JobStatus,
+  LibraryOutcome,
+  Plan,
   PlanItem,
   ScopeKind,
   Target,
   TextBasis,
 } from '../shared/bridge';
+import { uniqueJobs } from '../shared/claude-cost';
 import { captureDateTime } from '../shared/pull-status';
 
 export type Tone = 'good' | 'warn' | 'bad' | 'info' | 'plain';
@@ -148,6 +151,81 @@ export function sameTarget(a: Target, b: Target) {
     (a.scope !== 'custom' || JSON.stringify(a.selection) === JSON.stringify(b.selection))
   );
 }
+/**
+ * The pulls the queue still owes, each counted once. The job list holds a job that two plans share
+ * once for each of them, so a count of its rows would count that pull twice.
+ */
+export const openJobs = (jobs: readonly Job[]) => uniqueJobs(jobs).filter((j) => isOpen(j.status));
+
+/** One row of the queue: a pull, once, however many plans wait on it. */
+export interface QueueRow {
+  job: Job;
+  /** How many plans wait on this pull. More than one when two plans asked for the same pull. */
+  plans: number;
+}
+/**
+ * The queue as it is listed: the plans in the order given (newest first), and inside a plan its
+ * pulls in the plan's own order, as a whole code lists its chapters. A pull that several plans
+ * wait on is listed once, under the first of those plans. `all` is every job, to count the plans
+ * that wait on a pull when `jobs` is a filtered part of them.
+ */
+export function queueRows(
+  jobs: readonly Job[],
+  plans: readonly Pick<Plan, 'id' | 'items'>[],
+  all: readonly Job[] = jobs,
+): QueueRow[] {
+  const planAt = new Map(plans.map((p, at) => [p.id, at]));
+  const itemAt = new Map<string, number>();
+  for (const p of plans) p.items.forEach((item, at) => itemAt.set(item.id, at));
+  const waiting = new Map<string, Set<string>>();
+  for (const j of all) waiting.set(j.id, (waiting.get(j.id) ?? new Set()).add(j.planId));
+  const ordered = jobs
+    .map((job, at) => ({
+      job,
+      at,
+      plan: planAt.get(job.planId) ?? plans.length,
+      item: itemAt.get(job.itemId) ?? Number.MAX_SAFE_INTEGER,
+    }))
+    // A job whose plan or item is not listed keeps the place it came in, after the others.
+    .sort((a, b) => a.plan - b.plan || a.item - b.item || a.at - b.at);
+  const rows = new Map<string, QueueRow>();
+  for (const { job } of ordered)
+    if (!rows.has(job.id)) rows.set(job.id, { job, plans: waiting.get(job.id)?.size ?? 1 });
+  return [...rows.values()];
+}
+
+/** What a plan is, as the Plans table names it. A whole code is drafted like a quick pull but is not one. */
+export const planKind = (plan: Pick<Plan, 'mode' | 'harvest'>) =>
+  plan.harvest ? 'Whole code' : plan.mode === 'quick' ? 'Quick pull' : 'Project plan';
+/** A plan whose progress the queue shows as a bar: a project plan or a whole code, once approved. */
+export const showsProgress = (plan: Pick<Plan, 'mode' | 'harvest' | 'status'>) =>
+  (plan.mode === 'project' || !!plan.harvest) && plan.status !== 'draft';
+
+/**
+ * A request the user made: a plain-language request or a project plan. The queue's own Claude runs
+ * (its search for a page, its look at a page) are part of a pull and are shown with that pull.
+ */
+export const isUserRun = (run: Pick<AgentRun, 'kind'>) =>
+  run.kind === 'request' || run.kind === 'project_plan';
+/** The request the home page shows: the one chosen, or else one that is working or waiting. */
+export function runToShow(runs: readonly AgentRun[], chosen: string): AgentRun | undefined {
+  const own = runs.filter(isUserRun);
+  return (
+    own.find((r) => r.id === chosen) ??
+    own.find((r) => r.status === 'running' || r.status === 'awaiting_user')
+  );
+}
+
+/**
+ * What to say once a pull is removed from the library. Removing the current pull of a section makes
+ * the version before it current again, when there is one: the user is told, since the section is
+ * still in the library.
+ */
+export const removedNotice = (outcome: LibraryOutcome | void) =>
+  outcome?.restoredPullId
+    ? 'Pull removed. The earlier version of this section is current again.'
+    : 'Pull removed from the library.';
+
 /** How far a set of jobs has got. Cancelled jobs are left out of the total. */
 export function progress(jobs: Job[]) {
   const counted = jobs.filter((j) => j.status !== 'cancelled');

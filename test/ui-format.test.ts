@@ -1,0 +1,195 @@
+// What the screens work out before they draw: the order and the counts of the queue, what a plan
+// is called, which Claude runs are the user's own requests, and what a notice says.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import type { AgentRun, Job, Plan, PlanItem } from '../src/shared/bridge';
+import {
+  isUserRun,
+  openJobs,
+  planKind,
+  queueRows,
+  removedNotice,
+  runToShow,
+  showsProgress,
+} from '../src/ui/format';
+
+const item = (id: string, section: string): PlanItem => ({
+  id,
+  jurisdiction: 'california',
+  codeId: 'sample-code-2025',
+  edition: '2025',
+  section,
+  scope: 'chapter',
+  textBasis: 'jurisdiction_adopted',
+  reason: 'Whole code: Chapter ' + section,
+  included: true,
+  forceRefresh: false,
+  origin: 'user',
+});
+const plan = (id: string, sections: string[], patch: Partial<Plan> = {}): Plan => ({
+  id,
+  title: 'Plan ' + id,
+  mode: 'quick',
+  request: '',
+  status: 'approved',
+  createdAt: '2026-11-30T10:00:00.000Z',
+  accountId: 'a1',
+  items: sections.map((s) => item(id + ':' + s, s)),
+  facts: [],
+  questions: [],
+  includeDocx: false,
+  ...patch,
+});
+/** A row of the job list: one job as one plan's item sees it. */
+const row = (jobId: string, planId: string, section: string, patch: Partial<Job> = {}): Job => ({
+  id: jobId,
+  planId,
+  itemId: planId + ':' + section,
+  accountId: 'a1',
+  status: 'queued',
+  target: {
+    jurisdiction: 'california',
+    codeId: 'sample-code-2025',
+    edition: '2025',
+    section,
+    scope: 'chapter',
+    textBasis: 'jurisdiction_adopted',
+  },
+  reason: 'Whole code: Chapter ' + section,
+  detail: 'Waiting in the queue.',
+  fromCache: false,
+  attempt: 0,
+  updatedAt: '2026-11-30T10:00:00.000Z',
+  ...patch,
+});
+const sections = (rows: { job: Job }[]) => rows.map((r) => r.job.target.section).join(' ');
+
+test('the queue lists a whole code in the order of its chapters, whatever order the jobs come in', () => {
+  const chapters = ['1', '2', '3', '4', '5', '6', '7'];
+  const whole = plan('A', chapters);
+  // As the job list gives them: newest job first, so later chapters come before earlier ones.
+  const jobs = ['6', '7', '3', '4', '5', '1', '2'].map((s) => row('job-' + s, 'A', s));
+  assert.equal(sections(queueRows(jobs, [whole])), '1 2 3 4 5 6 7');
+});
+
+test('plans stay newest first, and each keeps its own order', () => {
+  const older = plan('A', ['1', '2', '3']);
+  const newer = plan('B', ['10', '11']);
+  const jobs = [
+    row('a3', 'A', '3'),
+    row('b11', 'B', '11'),
+    row('a1', 'A', '1'),
+    row('b10', 'B', '10'),
+    row('a2', 'A', '2'),
+  ];
+  // The plan list is newest first.
+  assert.equal(sections(queueRows(jobs, [newer, older])), '10 11 1 2 3');
+  // A job whose plan is not listed keeps the place it came in, after the others.
+  const stray = row('x9', 'gone', '9');
+  assert.equal(sections(queueRows([stray, ...jobs], [newer, older])), '10 11 1 2 3 9');
+});
+
+test('a pull that two plans wait on is listed once and counted once', () => {
+  const first = plan('A', ['1', '2', '3']);
+  const second = plan('B', ['1', '2', '3']);
+  // The second plan asked for chapters the first still owed: it shares their jobs.
+  const jobs = ['3', '1', '2'].flatMap((s) => [
+    row('job-' + s, 'A', s, s === '2' ? { status: 'blocked' } : {}),
+    row('job-' + s, 'B', s, s === '2' ? { status: 'blocked' } : {}),
+  ]);
+  jobs.push(row('done-9', 'A', '9', { status: 'complete' }));
+  assert.equal(jobs.length, 7);
+
+  const rows = queueRows(jobs, [second, first]);
+  assert.equal(sections(rows), '1 2 3 9');
+  assert.deepEqual(
+    rows.map((r) => r.plans),
+    [2, 2, 2, 1],
+  );
+  // Listed under the newer plan, with that plan's own item.
+  assert.equal(rows[0]!.job.planId, 'B');
+  assert.equal(new Set(rows.map((r) => r.job.id)).size, rows.length, 'one row for one job');
+
+  // Filtered to the older plan, a shared pull is still there, and still says two plans wait on it.
+  const onlyFirst = queueRows(
+    jobs.filter((j) => j.planId === 'A'),
+    [second, first],
+    jobs,
+  );
+  assert.equal(sections(onlyFirst), '1 2 3 9');
+  assert.equal(onlyFirst[0]!.job.planId, 'A');
+  assert.deepEqual(
+    onlyFirst.map((r) => r.plans),
+    [2, 2, 2, 1],
+  );
+
+  // Counts are of pulls, not of rows: three still open, of which one is stopped.
+  assert.equal(openJobs(jobs).length, 3);
+  assert.equal(openJobs(jobs).filter((j) => j.status === 'blocked').length, 1);
+  assert.equal(openJobs(jobs).filter((j) => j.accountId === 'a1').length, 3);
+});
+
+test('a whole code is named as one and has a progress bar once approved', () => {
+  const harvest = {
+    jurisdiction: 'california',
+    codeId: 'sample-code-2025',
+    edition: '2025',
+    readAt: '2026-11-30T10:00:00.000Z',
+    chapters: [],
+  };
+  const whole = plan('A', ['1'], { harvest });
+  const quick = plan('B', ['1']);
+  const project = plan('C', ['1'], { mode: 'project' });
+  assert.equal(planKind(whole), 'Whole code');
+  assert.equal(planKind(quick), 'Quick pull');
+  assert.equal(planKind(project), 'Project plan');
+  assert.equal(showsProgress(whole), true);
+  assert.equal(showsProgress(project), true);
+  assert.equal(showsProgress(quick), false, 'one exact request has no bar');
+  assert.equal(showsProgress({ ...whole, status: 'draft' }), false);
+  assert.equal(showsProgress({ ...project, status: 'draft' }), false);
+});
+
+test("only the user's requests are requests: the queue's own Claude runs are not shown as one", () => {
+  const run = (id: string, kind: AgentRun['kind'], status: AgentRun['status']): AgentRun => ({
+    id,
+    kind,
+    status,
+    request: id,
+    log: [],
+    pullIds: [],
+    jobIds: [],
+    usage: { iterations: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0, estCostUsd: 0 },
+    model: 'a-model',
+    createdAt: '2026-11-30T10:00:00.000Z',
+    updatedAt: '2026-11-30T10:00:00.000Z',
+    dismissed: false,
+  });
+  assert.equal(isUserRun(run('r', 'request', 'complete')), true);
+  assert.equal(isUserRun(run('p', 'project_plan', 'complete')), true);
+  assert.equal(isUserRun(run('s', 'fallback_nav', 'running')), false);
+  assert.equal(isUserRun(run('x', 'xref_expand', 'running')), false);
+
+  // The queue is searching for a page and looking at one, newest first as the state lists runs.
+  const search = run('search', 'fallback_nav', 'running');
+  const look = run('look', 'fallback_nav', 'running');
+  const finished = run('finished', 'request', 'complete');
+  assert.equal(runToShow([look, search, finished], ''), undefined, 'nothing shows by itself');
+  // Not even when its ID is asked for.
+  assert.equal(runToShow([look, search, finished], 'search'), undefined);
+  // A request of the user's own that is working or waiting does show by itself.
+  const waiting = run('waiting', 'project_plan', 'awaiting_user');
+  assert.equal(runToShow([look, search, waiting, finished], '')?.id, 'waiting');
+  // The one the user chose wins.
+  assert.equal(runToShow([look, search, waiting, finished], 'finished')?.id, 'finished');
+});
+
+test('removing a pull says so when the earlier version of its section became current again', () => {
+  assert.equal(
+    removedNotice({ restoredPullId: 'an-earlier-pull' }),
+    'Pull removed. The earlier version of this section is current again.',
+  );
+  // Nothing came back, or nothing to tell: the notice is the one it always was.
+  assert.equal(removedNotice(undefined), 'Pull removed from the library.');
+  assert.equal(removedNotice({}), 'Pull removed from the library.');
+});

@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { z } from 'zod';
 import {
   ServiceError,
   type AccountView,
@@ -12,7 +13,7 @@ import {
   type TargetCandidate,
   type VerifySummary,
 } from '../agent/services';
-import { exactKey, now, type Store } from '../db/store';
+import { exactKey, now, RUN_FACTS_PREFIX, type Store } from '../db/store';
 import {
   findCrossReferences,
   flattenBlock,
@@ -24,8 +25,8 @@ import {
 import { derivePartialSection } from '../document/partial';
 import { DeferError, type PullService } from '../pull/pull-service';
 import type { Fact, Plan, PlanItem, Pull, Settings, Target } from '../shared/bridge';
-import { flattenFacts, type ProjectFacts } from '../shared/project-facts';
-import { section as sectionSchema } from '../shared/validation';
+import { flattenFacts, projectFactsSchema, type ProjectFacts } from '../shared/project-facts';
+import { budgetLimits, fact as factSchema, section as sectionSchema } from '../shared/validation';
 import { BlockedError, Halted, TakenByUser, type SiteAdapter } from '../sites/adapter';
 import type { Catalog } from '../sites/catalog';
 import type { Library, Staged } from './library';
@@ -62,15 +63,66 @@ export interface AgentServiceDeps {
 const SITE = 'upcodes';
 const CANDIDATE_TTL = 30 * 60_000;
 const DAY = 86_400_000;
+/** The most items the software accepts in one plan, whoever put them there. */
+const PLAN_ITEMS_MAX = budgetLimits.maxPlanItems.max;
+
+interface RunFacts {
+  structured: ProjectFacts;
+  rows: Fact[];
+}
+/**
+ * What a plan run has gathered, as it is kept in the store's settings under one key per run
+ * (`RUN_FACTS_PREFIX` and the run's ID). A run that waits for an answer may wait across a restart.
+ * Read back with a shape check: a value that does not fit is treated as not there.
+ */
+const savedRun = z.object({
+  facts: z.object({ structured: projectFactsSchema, rows: z.array(factSchema) }).optional(),
+  planId: z.string().min(1).max(64).optional(),
+});
 
 /** The services Claude's tools call. Every result is metadata: no document text, URL input or credential. */
 export function createAgentServices(deps: AgentServiceDeps) {
   const { store, library, catalog, pulls, adapter } = deps;
   const refs = new Map<string, Ref>();
   const candidates = new Map<string, Candidate>();
-  const runFacts = new Map<string, { structured: ProjectFacts; rows: Fact[] }>();
+  const runFacts = new Map<string, RunFacts>();
   const runPlans = new Map<string, string>();
   const singles = new Map<string, number>();
+
+  /** The stored copy of a run's facts and plan, or nothing that can be used. */
+  function storedRun(runId: string): z.infer<typeof savedRun> {
+    const parsed = savedRun.safeParse(store.get<unknown>(RUN_FACTS_PREFIX + runId, undefined));
+    return parsed.success ? parsed.data : {};
+  }
+  /** Keep what the run has gathered where a restart does not lose it. */
+  function remember(runId: string) {
+    const facts = runFacts.get(runId);
+    const planId = runPlans.get(runId);
+    store.set(RUN_FACTS_PREFIX + runId, { ...(facts && { facts }), ...(planId && { planId }) });
+  }
+  /** The facts this run recorded: from memory, or from the store after a restart. */
+  function factsOf(runId: string): RunFacts | undefined {
+    const known = runFacts.get(runId) ?? storedRun(runId).facts;
+    if (known) runFacts.set(runId, known);
+    return known;
+  }
+  /** The draft this run writes to: from memory, or from the store after a restart. */
+  function planOf(runId: string): string | undefined {
+    const known = runPlans.get(runId) ?? storedRun(runId).planId;
+    if (known) runPlans.set(runId, known);
+    return known;
+  }
+  // A run that is not waiting for an answer cannot be continued, so what it gathered is of no use.
+  // At start-up that is every run but those: one that was working when the app closed has ended.
+  for (const row of store.all(
+    'SELECT key FROM settings WHERE substr(key,1,?)=?',
+    RUN_FACTS_PREFIX.length,
+    RUN_FACTS_PREFIX,
+  )) {
+    const key = String(row.key);
+    if (store.runs.get(key.slice(RUN_FACTS_PREFIX.length))?.status !== 'awaiting_user')
+      store.run('DELETE FROM settings WHERE key=?', key);
+  }
 
   function issue(ref: Ref): string {
     for (const [id, known] of refs)
@@ -93,6 +145,39 @@ export function createAgentServices(deps: AgentServiceDeps) {
         'Unknown ref. Use a ref returned by resolve_code or site_search.',
       );
     return found;
+  }
+  /**
+   * A ref's target with a section named beside it. A section inside the ref's chapter or article
+   * narrows the pull to that section. The ref's own unit named again changes nothing: a whole
+   * chapter stays a whole chapter, an article an article.
+   */
+  function narrowed(target: Target, section: string | undefined, example: string): Target {
+    if (!section) return target;
+    const parsed = sectionSchema.safeParse(section);
+    if (!parsed.success)
+      throw new ServiceError('invalid_args', 'Give a section number such as ' + example + '.');
+    if (parsed.data.toLowerCase() === target.section.toLowerCase()) return target;
+    return {
+      ...target,
+      section: parsed.data,
+      scope: parsed.data.includes('(') ? 'subsection' : 'section',
+    };
+  }
+  /**
+   * The page to try first for a ref: its own, or else the one the user gave with the request. The
+   * user's page counts only when it is a chapter page of the ref's code; a page of another code
+   * says nothing about this one. What is passed on is the address as the site module rebuilt it
+   * from its parts, never the text the user typed, and the pull service parses it again and loads
+   * only what app code may load, as for every address.
+   */
+  function firstPage(ref: Ref, ctx: CallCtx): string | undefined {
+    if (ref.sourceUrl) return ref.sourceUrl;
+    const given = ctx.options.sourceUrl ? adapter.parseViewerURL(ctx.options.sourceUrl) : null;
+    return given?.chapter &&
+      given.jurisdiction === ref.target.jurisdiction &&
+      given.codeId === ref.target.codeId
+      ? given.sourceUrl
+      : undefined;
   }
   function hit(row: Record<string, unknown>): LibraryHit {
     const p = store.summary(row);
@@ -436,7 +521,7 @@ export function createAgentServices(deps: AgentServiceDeps) {
       ctx.progress('Opening ' + ref.title + '…');
       try {
         const meta = await pulls.identify(who.id, ref.target, {
-          sourceUrl: ref.sourceUrl,
+          sourceUrl: firstPage(ref, ctx),
           signal: ctx.signal,
         });
         const titles = deps.settings().textSharing !== 'none';
@@ -532,18 +617,9 @@ export function createAgentServices(deps: AgentServiceDeps) {
     async getSection(args, ctx) {
       sweep();
       const ref = lookup(args.ref);
-      let target = ref.target;
-      if (args.section) {
-        const parsed = sectionSchema.safeParse(args.section);
-        if (!parsed.success)
-          throw new ServiceError('invalid_args', 'Give a section number such as 695.3 or 695.4(B).');
-        target = {
-          ...target,
-          section: parsed.data,
-          // A ref may name a whole chapter or article. Naming a section inside it narrows the pull.
-          scope: parsed.data.includes('(') ? 'subsection' : 'section',
-        };
-      }
+      // A ref may name a whole chapter or article. Naming a section inside it narrows the pull;
+      // naming the chapter or article itself does not.
+      let target = narrowed(ref.target, args.section, '695.3 or 695.4(B)');
       const custom = args.scope?.kind === 'custom';
       if (args.scope && !custom) target = { ...target, scope: args.scope.kind as Target['scope'] };
       if (custom && (!args.scope?.reason?.trim() || !args.scope.skip_markers?.length))
@@ -569,7 +645,7 @@ export function createAgentServices(deps: AgentServiceDeps) {
           target,
           accountId: who.id,
           accountLabel: who.label,
-          sourceUrl: ref.sourceUrl,
+          sourceUrl: firstPage(ref, ctx),
           includeAdoptionTable: deps.settings().includeAdoptionTable,
           signal: ctx.signal,
           onStage: (_stage, detail) => ctx.progress(detail),
@@ -703,7 +779,17 @@ export function createAgentServices(deps: AgentServiceDeps) {
         ...c.staged.capture,
         note: [c.note, args.note].filter(Boolean).join(' ') || undefined,
       };
-      const id = library.commit({ ...c.staged, capture });
+      let id: string;
+      try {
+        id = library.commit({ ...c.staged, capture });
+      } catch (error) {
+        // The library refused the capture, as it does one with far less text than the saved pull
+        // it would replace. It has removed the staged files, so the candidate is gone too. Claude
+        // is told it is a block with its reason, not a fault inside the app.
+        if (!(error instanceof BlockedError)) throw error;
+        candidates.delete(args.candidate_id);
+        throw new ServiceError('blocked', error.message, false, { blocked_reason: error.reason });
+      }
       candidates.delete(args.candidate_id);
       const saved = store.pullRow(id);
       deps.changed();
@@ -717,11 +803,12 @@ export function createAgentServices(deps: AgentServiceDeps) {
     recordProjectFacts(facts, ctx) {
       const rows = flattenFacts(facts, deps.requestText(ctx.runId));
       runFacts.set(ctx.runId, { structured: facts, rows });
+      remember(ctx.runId);
       return { fact_ids: rows.map((r) => r.id), rows };
     },
     planPulls(args, ctx): PlanPullsResult {
       const cap = deps.settings().budgets.maxPlanItems;
-      const facts = runFacts.get(ctx.runId);
+      const facts = factsOf(ctx.runId);
       const known = new Set(facts?.rows.map((r) => r.id));
       const items: PlanItem[] = [];
       const accepted: PlanPullsResult['items'] = [];
@@ -807,9 +894,32 @@ export function createAgentServices(deps: AgentServiceDeps) {
             first_problem: rejected[0]?.message ?? '',
           },
         );
-      const previousId = runPlans.get(ctx.runId);
-      const previous = previousId ? store.plan(previousId) : undefined;
+      const previousId = planOf(ctx.runId);
+      let previous: Plan | undefined;
+      try {
+        previous = previousId ? store.plan(previousId) : undefined;
+      } catch {
+        // The draft this run wrote to is gone. It drafts a new one.
+      }
       const reuse = previous?.status === 'draft' ? previous : undefined;
+      // What the user put into the draft by hand stays through a re-plan: a section they added, a
+      // cross-reference they ticked, and whether each is ticked. These come after Claude's own
+      // items. A target Claude listed as well is Claude's item, once. The limit on what Claude may
+      // draft is not theirs; the most the software accepts in one plan holds for the whole.
+      let carried = 0;
+      let notCarried = 0;
+      for (const own of reuse?.items ?? []) {
+        if (own.origin !== 'user' && own.origin !== 'xref') continue;
+        const key = exactKey(own) + '|' + own.textBasis;
+        if (seen.has(key)) continue;
+        if (items.length >= PLAN_ITEMS_MAX) {
+          notCarried++;
+          continue;
+        }
+        seen.add(key);
+        items.push(own);
+        carried++;
+      }
       const accountId = ctx.options.accountId ?? store.accounts().find((a) => a.isDefault)?.id ?? '';
       const plan: Plan = {
         id: reuse?.id ?? randomUUID(),
@@ -842,11 +952,14 @@ export function createAgentServices(deps: AgentServiceDeps) {
           );
       });
       runPlans.set(ctx.runId, plan.id);
+      remember(ctx.runId);
       deps.changed();
       return {
         plan_id: plan.id,
         status: 'awaiting_approval',
-        accepted: items.length,
+        accepted: accepted.length,
+        carried_over: carried,
+        ...(notCarried ? { not_carried_over: notCarried } : {}),
         items: accepted,
         rejected,
       };
@@ -884,17 +997,7 @@ export function createAgentServices(deps: AgentServiceDeps) {
       const ref = lookup(args.single.ref);
       const who = store.accounts().find((a) => a.id === args.single!.account_id);
       if (!who) throw new ServiceError('account_unavailable', 'Unknown account. Call list_accounts.');
-      let target = ref.target;
-      if (args.single.section) {
-        const parsed = sectionSchema.safeParse(args.single.section);
-        if (!parsed.success)
-          throw new ServiceError('invalid_args', 'Give a section number such as 695.3.');
-        target = {
-          ...target,
-          section: parsed.data,
-          scope: parsed.data.includes('(') ? 'subsection' : 'section',
-        };
-      }
+      let target = narrowed(ref.target, args.single.section, '695.3');
       if (args.single.scope) target = { ...target, scope: args.single.scope.kind };
       if (target.scope === 'custom')
         throw new ServiceError('invalid_args', 'A partial pull cannot be queued.');
@@ -913,7 +1016,7 @@ export function createAgentServices(deps: AgentServiceDeps) {
             reason: 'Requested section',
             included: true,
             forceRefresh: !!args.single.force_refresh || ctx.options.forceRefresh,
-            sourceUrl: ref.sourceUrl,
+            sourceUrl: firstPage(ref, ctx),
             origin: 'user',
           },
         ],
@@ -1001,19 +1104,33 @@ export function createAgentServices(deps: AgentServiceDeps) {
   };
   return {
     services,
-    /** Discard every unsaved candidate, at shutdown. */
+    /**
+     * Discard every unsaved candidate and what is held in memory for runs, at shutdown and when the
+     * user deletes all content. The stored copy of a waiting run's facts is left for the next
+     * start; deleting all content removes it in the store.
+     */
     async dispose() {
       for (const c of candidates.values()) await library.discard(c.staged).catch(() => {});
       candidates.clear();
+      runFacts.clear();
+      runPlans.clear();
+      singles.clear();
     },
+    /** The run has ended: nothing it gathered is kept, in memory or in the store. */
     forgetRun(runId: string) {
       runFacts.delete(runId);
       singles.delete(runId);
       runPlans.delete(runId);
+      try {
+        store.run('DELETE FROM settings WHERE key=?', RUN_FACTS_PREFIX + runId);
+      } catch {
+        // The store is closing with the app. The next start removes what an ended run left.
+      }
     },
     /** A re-plan replaces the draft it started from instead of adding a second plan. */
     seedPlan(runId: string, planId: string) {
       runPlans.set(runId, planId);
+      remember(runId);
     },
   };
 }

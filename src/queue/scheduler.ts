@@ -2,7 +2,7 @@ import type { Pacing } from '../browser/pacing';
 import { expandReferences } from '../db/xrefs';
 import type { Store } from '../db/store';
 import { VerificationError, failedChecks } from '../document';
-import type { Library } from '../main/library';
+import { ShorterCapture, type Library } from '../main/library';
 import { DeferError, type PullService } from '../pull/pull-service';
 import type { BlockReason, Job, Settings } from '../shared/bridge';
 import { completedPullDetail } from '../shared/pull-status';
@@ -395,6 +395,10 @@ export class Scheduler {
         if (
           (reason === 'not_found' || reason === 'layout_changed') &&
           this.deps.lookAtPage &&
+          // A whole chapter cannot be pointed at within one look, and a page that read as far less
+          // text than the saved pull would be refused again: neither is worth asking Claude for.
+          job.target.scope !== 'chapter' &&
+          !(error instanceof ShorterCapture) &&
           !store.jobCheckpoint(job.id).looked
         ) {
           // The reader could not place the section. Let Claude look at the page, once.

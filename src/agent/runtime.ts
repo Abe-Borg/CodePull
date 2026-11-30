@@ -18,7 +18,16 @@ import {
   publicApiError,
 } from './client';
 import { buildSystemPrompt, firstUserMessage, promptHash } from './prompts';
-import { type RunKind, sanitizeUntrusted, scanOutbound, scrub, SecretScanError } from './safety';
+import {
+  containsSecret,
+  holdsSecret,
+  type RunKind,
+  sanitizeUntrusted,
+  scanOutbound,
+  scrub,
+  scrubDeep,
+  SecretScanError,
+} from './safety';
 import type { AgentDeps, CallCtx, RunRecord } from './services';
 import {
   apiTools,
@@ -210,6 +219,11 @@ export function compactTranscript(api: readonly ApiMessage[]): ApiMessage[] {
 
 const refusalMessage =
   'Claude declined this request. Rephrase it, or enter the code, edition and section exactly to pull it without Claude.';
+/** Rule 5: what the user typed is checked before it is stored, shown or sent. */
+const credentialInRequest =
+  'Your request held a credential: a key, a token, a password or a saved sign-in. CodePull left it out of what it keeps and shows, where [redacted] now stands, and sent nothing. Remove the credential from the request before sending it to Claude.';
+const credentialInAnswer =
+  'Your answer held a credential: a key, a token, a password or a saved sign-in. CodePull did not keep it and sent nothing to Claude. Answer again without it.';
 const interrupted = 'Interrupted when CodePull closed. Start the request again.';
 
 export function createRuntime(deps: RuntimeDeps): AgentRuntime {
@@ -302,6 +316,8 @@ export function createRuntime(deps: RuntimeDeps): AgentRuntime {
         accountId: run.options.accountId,
         includeDocx: run.options.includeDocx,
         forceRefresh: run.options.forceRefresh,
+        // The page the user gave with the request. Services apply it; the model cannot name one.
+        ...(run.options.sourceUrl ? { sourceUrl: run.options.sourceUrl } : {}),
       },
       progress: (text) => log(state, text),
     };
@@ -578,6 +594,17 @@ export function createRuntime(deps: RuntimeDeps): AgentRuntime {
     const toolDefinitions = apiTools(spec.kind);
     const notes = deps.siteNotes();
     const system = buildSystemPrompt(assets().systemPrompt, notes, settings);
+    // A credential in what the user typed is taken out before the run is recorded: it reaches
+    // neither the database nor the screens, and the run ends without a call to Claude.
+    const registered = deps.secrets();
+    const credential =
+      containsSecret(spec.userText, registered) || holdsSecret(spec.context, registered);
+    if (credential)
+      spec = {
+        ...spec,
+        userText: scrub(spec.userText, registered),
+        ...(spec.context ? { context: scrubDeep(spec.context, registered) } : {}),
+      };
     const run: RunRecord = {
       id: randomUUID(),
       kind: spec.kind,
@@ -605,12 +632,15 @@ export function createRuntime(deps: RuntimeDeps): AgentRuntime {
     deps.runs.create(run);
     notify();
     const known = deps.models?.();
-    const refusal = !spec.userText.trim()
-      ? 'Enter a request or project description.'
-      : !model || (known && !known.some((entry) => entry.id === model))
-        ? 'Refresh models in Settings and select an available Claude model.'
-        : undefined;
+    const refusal = credential
+      ? credentialInRequest
+      : !spec.userText.trim()
+        ? 'Enter a request or project description.'
+        : !model || (known && !known.some((entry) => entry.id === model))
+          ? 'Refresh models in Settings and select an available Claude model.'
+          : undefined;
     if (refusal) {
+      if (credential) note(run, 'secret_scan_blocked');
       finish(state, 'failed', refusal);
       return { runId: run.id, done: Promise.resolve(run) };
     }
@@ -631,6 +661,9 @@ export function createRuntime(deps: RuntimeDeps): AgentRuntime {
     const option = question.options.find((entry) => entry.toLowerCase() === typed.toLowerCase());
     const reply = option ?? typed;
     if (!reply) throw Error('Enter an answer.');
+    // An answer in the user's own words is checked like a request. Nothing of it is kept: the
+    // question stays open for an answer without the credential.
+    if (!option && containsSecret(typed, deps.secrets())) throw Error(credentialInAnswer);
     if (question.kind === 'budget') {
       if (reply !== 'Continue') {
         finish(state, 'cancelled', 'Stopped at the limit.');

@@ -234,6 +234,7 @@ export class FakeServices implements AgentServices {
       plan_id: 'plan-1',
       status: 'awaiting_approval' as const,
       accepted: input.items.length,
+      carried_over: 0,
       items: input.items.map((item, index) => ({
         index,
         jurisdiction: item.jurisdiction ?? 'california',

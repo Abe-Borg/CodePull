@@ -4,7 +4,7 @@ import type { Plan, PullDetail, RunRequest, State } from '../shared/bridge';
 import { Busy, Notice, ScreenGuard, Toast, Workspace, type Page } from './components';
 import { AppContext } from './context';
 import { claudeWorking } from '../shared/claude-cost';
-import { accountStatus, isOpen, plural, readable } from './format';
+import { accountStatus, isUserRun, openJobs, plural, readable } from './format';
 import { RequestPage } from './request';
 import { PlanReview, PlansPage } from './plans';
 import { QueuePage } from './queue';
@@ -80,6 +80,26 @@ export function App() {
     },
     [refresh],
   );
+  // Pausing and resuming go straight to the workspace. They are not queued behind `run`, so a long
+  // export or capture never keeps the user from stopping the queue.
+  const [pausing, setPausing] = useState(false);
+  const pauseInFlight = useRef(false);
+  const setPaused = useCallback(
+    (paused: boolean) => {
+      if (pauseInFlight.current) return;
+      pauseInFlight.current = true;
+      setPausing(true);
+      window.codepull
+        .pause(paused)
+        .then(() => refresh())
+        .catch((e: unknown) => setError(readable(e)))
+        .finally(() => {
+          pauseInFlight.current = false;
+          setPausing(false);
+        });
+    },
+    [refresh],
+  );
   const startRun = useCallback(
     async (input: RunRequest) => {
       let id = '';
@@ -145,17 +165,19 @@ export function App() {
       </div>
     );
   const mainAccount = state.accounts.find((a) => a.isDefault) ?? state.accounts[0];
+  // Pulls are counted once each: the job list repeats a pull for every plan that waits on it.
+  const open = openJobs(state.jobs);
   // An account that cannot pull is only worth a banner while work is waiting for it.
   const needSignIn = state.accounts
     .filter((a) => a.status === 'expired' || a.status === 'needs_login')
     .map((account) => ({
       account,
-      waiting: state.jobs.filter(
+      waiting: open.filter(
         (j) => j.accountId === account.id && (j.status === 'queued' || j.status === 'blocked'),
       ).length,
     }))
     .filter((entry) => entry.waiting > 0);
-  const resume = () => void run('Resuming…', () => window.codepull.pause(false));
+  const resume = () => setPaused(false);
   return (
     <AppContext.Provider
       value={{
@@ -163,6 +185,8 @@ export function App() {
         busy,
         error,
         run,
+        pausing,
+        setPaused,
         notify,
         navigate,
         openPlan,
@@ -176,8 +200,8 @@ export function App() {
       <Workspace
         page={page}
         navigate={navigate}
-        queued={state.jobs.filter((j) => isOpen(j.status)).length}
-        waiting={state.runs.filter((r) => r.status === 'awaiting_user').length}
+        queued={open.length}
+        waiting={state.runs.filter((r) => isUserRun(r) && r.status === 'awaiting_user').length}
         account={
           mainAccount && {
             label: mainAccount.label,
@@ -209,7 +233,7 @@ export function App() {
                   or asked CodePull to slow down. If a check is showing, complete it yourself in the
                   account window. Give it some time, then resume.
                 </span>
-                <button className="button" disabled={!!busy} onClick={resume}>
+                <button className="button" disabled={pausing} onClick={resume}>
                   <Play size={14} />
                   Resume
                 </button>
@@ -225,7 +249,7 @@ export function App() {
                   <strong>The pull queue is paused.</strong> No page is opened and nothing is pulled
                   until you resume.
                 </span>
-                <button className="button" disabled={!!busy} onClick={resume}>
+                <button className="button" disabled={pausing} onClick={resume}>
                   <Play size={14} />
                   Resume queue
                 </button>

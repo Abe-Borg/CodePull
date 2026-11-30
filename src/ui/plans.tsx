@@ -28,6 +28,7 @@ import {
   jobStatus,
   originLabel,
   plainReason,
+  planKind,
   planStatus,
   plural,
   progress,
@@ -124,7 +125,7 @@ export function PlansPage() {
                         <button className="plain-title" onClick={() => openPlan(p)}>
                           {p.title}
                         </button>
-                        <small>{p.mode === 'quick' ? 'Quick pull' : 'Project plan'}</small>
+                        <small>{planKind(p)}</small>
                       </td>
                       <td>{p.items.filter((i) => i.included).length}</td>
                       <td>

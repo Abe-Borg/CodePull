@@ -1,13 +1,18 @@
 import test, { type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { Store, exactKey, now, type StoredResult } from '../src/db/store';
+import { RUN_FACTS_PREFIX, Store, exactKey, now, type StoredResult } from '../src/db/store';
 import { type SectionTree } from '../src/document/tree';
 import type { Plan, Target } from '../src/shared/bridge';
-import { completedPullDetail, localDateStamp, reviewLabel } from '../src/shared/pull-status';
+import {
+  completedPullDetail,
+  localDateStamp,
+  reviewLabel,
+  stoppedRequestNote,
+} from '../src/shared/pull-status';
 import {
   draft as draftSchema,
   mergeSettings,
@@ -34,6 +39,7 @@ function workspace(t: TestContext) {
   });
   return {
     db,
+    file,
     reopen: () => {
       db.db.close();
       db = new Store(file, migrations);
@@ -441,7 +447,11 @@ test("a deferred job's wait is judged on the queue's clock, not the computer's",
   );
 });
 
-function storedRun(db: Store, request: string, status: 'complete' | 'running' = 'complete') {
+function storedRun(
+  db: Store,
+  request: string,
+  status: 'complete' | 'running' | 'awaiting_user' = 'complete',
+) {
   const at = now();
   const run = {
     id: randomUUID(),
@@ -517,9 +527,20 @@ test('deleting all content keeps accounts, settings, the catalog and the monthâ€
   db.saveResult(result(account, 'Revised.'));
   const runId = storedRun(db, 'project notes that mention the client');
   db.run("INSERT INTO logs(ts,level,component,event) VALUES(?, 'info', 'queue', 'job.done')", now());
+  // The facts a plan run gathered from the user's notes are kept under one settings key per run.
+  db.set(RUN_FACTS_PREFIX + runId, { rows: [{ id: 'f1', value: 'Four storeys, as the notes say' }] });
+  db.set(RUN_FACTS_PREFIX + randomUUID(), { rows: [] });
+  // A key that only looks alike is a setting, and stays.
+  db.set('run_factsheet', { keep: true });
   const usageBefore = db.one('SELECT SUM(est_cost_usd) c, SUM(output_tokens) o FROM agent_runs');
 
-  db.clearContent();
+  assert.deepEqual(db.clearContent(), [], 'nothing was left behind');
+  assert.equal(
+    Number(db.one("SELECT count(*) n FROM settings WHERE key LIKE 'run!_facts:%' ESCAPE '!'")?.n),
+    0,
+    'the facts of every plan run are deleted with the content',
+  );
+  assert.deepEqual(db.get('run_factsheet', null), { keep: true });
   const count = (table: string) => Number(db.one(`SELECT count(*) n FROM ${table}`)?.n);
   for (const table of [
     'pulls',
@@ -556,4 +577,201 @@ test('deleting all content keeps accounts, settings, the catalog and the monthâ€
   );
   assert.equal(after.settings().stalenessDays, 30, 'settings stay');
   assert.ok(after.catalogGet('upcodes', 'codes', 'california'), 'the code lists read stay');
+});
+
+test('deleting all content removes the copies of the database made before an update, and the text from the file', (t) => {
+  const { db, file } = workspace(t),
+    account = db.addAccount('Engineering');
+  const words = 'Quillwort manifold clearance wording ' + randomUUID();
+  db.tx(() => db.saveResult(result(account, words)));
+  // What an update leaves beside the database: every pull's text as of that update.
+  for (const n of [3, 8]) writeFileSync(file + '.bak-' + n, 'earlier database holding ' + words);
+  const other = path.join(path.dirname(file), 'notes.bak-1');
+  writeFileSync(other, 'not a copy of the database');
+  const holds = () =>
+    readdirSync(path.dirname(file))
+      .filter((name) => name.startsWith(path.basename(file)))
+      .filter((name) => readFileSync(path.join(path.dirname(file), name)).includes(words));
+  assert.notDeepEqual(holds(), [], 'before: the database and its copies hold the text');
+
+  assert.deepEqual(db.clearContent(), []);
+  assert.equal(existsSync(file + '.bak-3'), false);
+  assert.equal(existsSync(file + '.bak-8'), false);
+  assert.equal(existsSync(other), true, "only the database's own copies go");
+  // Deleted rows would stay readable in the file's free pages and its write-ahead log.
+  assert.deepEqual(holds(), [], 'no file of the database holds the deleted text');
+  assert.deepEqual(
+    db.accounts().map((a) => a.label),
+    ['Engineering'],
+    'the database still works',
+  );
+});
+
+test('a copy of the database that cannot be removed is reported, and never stops the deletion', (t) => {
+  const { db, file } = workspace(t),
+    account = db.addAccount('Engineering');
+  db.tx(() => db.saveResult(result(account, 'Example source.')));
+  writeFileSync(file + '.bak-3', 'earlier database');
+  writeFileSync(file + '.bak-8', 'earlier database');
+  // Another program has one of the two open.
+  const held = (target: string) => {
+    if (target.endsWith('.bak-3')) throw Object.assign(Error('resource busy'), { code: 'EBUSY' });
+    rmSync(target);
+  };
+  assert.deepEqual(db.removeBackups(held), [path.basename(file) + '.bak-3']);
+  assert.equal(existsSync(file + '.bak-8'), false, 'the other one went');
+  const removeBackups = db.removeBackups.bind(db);
+  t.mock.method(db, 'removeBackups', () => removeBackups(held));
+  assert.deepEqual(db.clearContent(), [path.basename(file) + '.bak-3'], 'named, not thrown');
+  assert.deepEqual(db.pulls(), [], 'the rows are gone all the same');
+});
+
+test('deleting the current pull makes the earlier revision of the same section current again', (t) => {
+  const { db } = workspace(t),
+    account = db.addAccount('Engineering');
+  const first = result(account, 'First wording.');
+  const second = result(account, 'Second wording.');
+  const third = result(account, 'Third wording.');
+  const elsewhere = result(account, 'Another section.', { ...target, section: '40.3' });
+  for (const pull of [first, second, third, elsewhere]) db.tx(() => db.saveResult(pull));
+  assert.equal(db.find(target)!.id, third.id);
+
+  // The revision it replaced is current again: the library and reuse fall back to it.
+  assert.equal(db.deletePull(third.id), second.id);
+  assert.equal(db.find(target)!.id, second.id);
+  assert.equal(db.cache(target)!.id, second.id);
+  assert.equal(db.pullRow(second.id).superseded_by, null);
+  assert.deepEqual(
+    db
+      .pulls()
+      .map((p) => p.id)
+      .sort(),
+    [second.id, elsewhere.id].sort(),
+  );
+  assert.deepEqual(
+    db.pulls('second').map((p) => p.id),
+    [second.id],
+    'and it is found by its text again',
+  );
+  assert.throws(() => db.pullRow(third.id), /not found/i);
+
+  // Removing an earlier revision changes nothing else.
+  assert.equal(db.deletePull(first.id), undefined);
+  assert.equal(db.find(target)!.id, second.id);
+  // With no earlier revision left, the section leaves the library.
+  assert.equal(db.deletePull(second.id), undefined);
+  assert.equal(db.find(target), undefined);
+  assert.equal(
+    db.find({ ...target, section: '40.3' })!.id,
+    elsewhere.id,
+    'another section is untouched',
+  );
+});
+
+test('retry and capture by hand of a failed job say so when the same pull is already in the queue', (t) => {
+  const { db } = workspace(t),
+    account = db.addAccount('Engineering');
+  const first = draft(db, account);
+  db.approve(first);
+  const failed = jobFor(db, first);
+  db.tx(() => db.finish(failed.id, 'failed', 'Unexpected problem.'));
+  // A failed job is closed, so asking again queues the pull as a new job.
+  const again = draft(db, account);
+  db.approve(again);
+  assert.notEqual(jobFor(db, again).id, failed.id);
+
+  // A sentence a person can act on, never the database's "UNIQUE constraint failed".
+  const sentence = {
+    message:
+      'This pull is already in the queue as another job, which is waiting. Use that job, or cancel it and try this one again.',
+  };
+  assert.throws(() => db.retryJob(failed.id), sentence);
+  // Capture by hand starts by moving the job to "extracting".
+  assert.throws(
+    () => db.moveJob(failed.id, 'failed', 'extracting', 'Reading the selected source.', true),
+    sentence,
+  );
+  assert.equal(jobFor(db, first).status, 'failed', 'the failed job is left as it was');
+  assert.equal(jobFor(db, first).attempt, 0);
+
+  // Once the other job is out of the way, both work.
+  db.tx(() => db.finish(jobFor(db, again).id, 'cancelled', 'Cancelled by user.'));
+  db.retryJob(failed.id);
+  assert.equal(jobFor(db, first).status, 'queued');
+  db.tx(() => db.finish(failed.id, 'failed', 'Unexpected problem.'));
+  assert.equal(
+    db.moveJob(failed.id, 'failed', 'extracting', 'Reading the selected source.', true),
+    true,
+  );
+});
+
+test('an exact request that joins a stopped job says so instead of "Queued"', (t) => {
+  const { db } = workspace(t),
+    account = db.addAccount('Engineering');
+  const first = draft(db, account, { section: '5', scope: 'chapter' });
+  db.approve(first);
+  const detail =
+    'Document verification failed (V2). The documents did not match the source. Retry, or compare the source by hand.';
+  db.tx(() => db.finish(jobFor(db, first).id, 'blocked', detail, 'verification_failed'));
+
+  // Asking for the same chapter again does not queue it: the queue holds one open job for a pull.
+  const again = draft(db, account, { section: '5', scope: 'chapter' });
+  db.approve(again);
+  const job = jobFor(db, again);
+  assert.equal(job.id, jobFor(db, first).id);
+  assert.equal(job.status, 'blocked');
+  assert.equal(db.queuedJobs(account).length, 0, 'nothing will run');
+
+  const note = stoppedRequestNote(job.target, job);
+  assert.match(
+    note.lines[0]!,
+    /^Not queued again: an earlier pull of Chapter 5 is in the queue and stopped/,
+  );
+  assert.match(note.lines[0]!, /the documents did not match the source/);
+  assert.equal(note.lines[1], detail, "the stopped job's own detail follows");
+  assert.equal(
+    note.summary,
+    'Chapter 5 is not running: its pull stopped earlier (the documents did not match the source). Retry it in the queue.',
+  );
+  assert.doesNotMatch(note.lines.join(' ') + note.summary, /is in the pull queue|^Queued/);
+  // A stop on the account is dealt with there first.
+  assert.match(
+    stoppedRequestNote(target, { blockedReason: 'session_expired', detail: '' }).summary,
+    /^Â§ 40\.2 is not running: its pull stopped earlier \(the account was signed out\)\. Deal with the account in Accounts, then retry it in the queue\.$/,
+  );
+});
+
+test('the screens are given every request still working or waiting for an answer, and the newest twelve', (t) => {
+  const { db } = workspace(t);
+  const at = (minute: number) => new Date(Date.UTC(2026, 10, 30, 12, minute)).toISOString();
+  const make = (minute: number, status: 'complete' | 'awaiting_user' | 'running', request: string) => {
+    const id = storedRun(db, request, status);
+    db.run('UPDATE agent_runs SET created_at=?,updated_at=? WHERE id=?', at(minute), at(minute), id);
+    return id;
+  };
+  // Two old requests the user has not finished with, then the queue's own runs pile up after them.
+  const question = make(0, 'awaiting_user', 'a plan waiting for an answer');
+  const working = make(1, 'running', 'a request still working');
+  const old = make(2, 'complete', 'an old finished request');
+  const newer = Array.from({ length: 14 }, (_, i) => make(10 + i, 'complete', 'search ' + i));
+
+  assert.equal(
+    db.runs.list(12).some((r) => r.id === question),
+    false,
+    'the newest twelve alone miss it',
+  );
+  const shown = db.shownRuns(12).map((r) => r.id);
+  assert.deepEqual(
+    shown,
+    [...newer.slice(2).reverse(), working, question],
+    'newest first, open ones kept',
+  );
+  assert.equal(shown.includes(old), false, 'an old finished request is not kept');
+  assert.equal(new Set(shown).size, shown.length, 'no request twice');
+  // A request the screens cannot show (recorded without its words by an early version) stays out.
+  db.run('UPDATE agent_runs SET request_text=NULL WHERE id=?', working);
+  assert.equal(
+    db.shownRuns(12).some((r) => r.id === working),
+    false,
+  );
 });

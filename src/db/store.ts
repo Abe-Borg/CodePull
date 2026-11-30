@@ -1,6 +1,6 @@
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
 import { randomUUID, createHash } from 'node:crypto';
-import { copyFileSync, existsSync, readFileSync, readdirSync } from 'node:fs';
+import { copyFileSync, existsSync, readFileSync, readdirSync, rmSync } from 'node:fs';
 import path from 'node:path';
 import type {
   Account,
@@ -110,9 +110,17 @@ function readPullReview(r: Row, id: string): PullReview {
     ),
   };
 }
+/** A job the queue still owes: waiting, running, or stopped for the user. One per dedup key. */
+const OPEN_JOB = "('queued','searching','extracting','checking','blocked')";
+/** Settings keys that hold the facts a plan run gathered from the user's notes, one per run. */
+export const RUN_FACTS_PREFIX = 'run_facts:';
 export class Store {
   db: DatabaseSync;
-  constructor(file: string, migrations: string) {
+  constructor(
+    /** The database file. Its backups, `<file>.bak-<n>`, sit beside it. */
+    readonly file: string,
+    migrations: string,
+  ) {
     this.db = new DatabaseSync(file);
     this.db.exec('PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;');
     const initialized = !!this.one("SELECT name FROM sqlite_master WHERE name='schema_migrations'");
@@ -676,10 +684,17 @@ export class Store {
    * Delete everything the user pulled, planned, queued or asked, and the activity log. Accounts and
    * their session records, settings and the site catalog stay. A request's row keeps only its token
    * counts and cost, so this month's usage stays true; rows without request text are not listed.
+   *
+   * The rows go in one transaction. After it, what still holds their text goes too, as far as it
+   * can: the copies of the database made before an update (`<file>.bak-<n>`), and the pages the
+   * deleted rows leave behind in the file. Neither can fail the deletion. Resolves to the backup
+   * files that could not be removed, as when another program has one open.
    */
-  clearContent() {
+  clearContent(): string[] {
     this.tx(() => {
       for (const sql of [
+        // The facts a plan run gathered from the user's notes, kept under one key per run.
+        `DELETE FROM settings WHERE substr(key,1,${RUN_FACTS_PREFIX.length})='${RUN_FACTS_PREFIX}'`,
         'DELETE FROM job_items',
         'DELETE FROM queue_jobs',
         'DELETE FROM reissues',
@@ -700,6 +715,59 @@ export class Store {
       ])
         this.db.exec(sql);
     });
+    const left = this.removeBackups();
+    try {
+      // Deleted rows stay readable in the file's free pages and in its write-ahead log until the
+      // file is rebuilt. Rebuild it, then empty the log.
+      this.db.exec('VACUUM');
+      this.db.exec('PRAGMA wal_checkpoint(TRUNCATE)');
+    } catch {
+      // No room to rebuild, or the file is busy: the rows are gone all the same.
+    }
+    return left;
+  }
+  /**
+   * Remove the copies of the database made before an update. Each holds every pull's text as of
+   * that update. One that cannot be removed is left and named in the result; never throws.
+   * `remove` is replaceable for tests.
+   */
+  removeBackups(
+    remove: (file: string) => void = (file) =>
+      // `recursive` is what makes Node try again while another program holds the file.
+      rmSync(file, { force: true, recursive: true, maxRetries: 3, retryDelay: 100 }),
+  ): string[] {
+    if (this.file === ':memory:') return [];
+    const folder = path.dirname(this.file),
+      prefix = path.basename(this.file) + '.bak-';
+    const left: string[] = [];
+    let names: string[] = [];
+    try {
+      names = readdirSync(folder).filter((name) => name.startsWith(prefix));
+    } catch {
+      // No folder to read: nothing to remove.
+    }
+    for (const name of names) {
+      try {
+        remove(path.join(folder, name));
+      } catch {
+        left.push(name);
+      }
+    }
+    return left;
+  }
+  /**
+   * The runs the screens are given: the newest `recent` of any kind, and every run that is still
+   * working or waiting for the user's answer, however many newer ones there are. The queue's own
+   * runs can outnumber the user's, and a question must never drop out of sight. Newest first.
+   */
+  shownRuns(recent = 12): RunRecord[] {
+    return this.all(
+      `SELECT * FROM agent_runs WHERE request_text IS NOT NULL AND (
+         status IN ('running','awaiting_user') OR id IN (
+           SELECT id FROM agent_runs WHERE request_text IS NOT NULL ORDER BY created_at DESC LIMIT ?))
+       ORDER BY created_at DESC`,
+      recent,
+    ).map(readRun);
   }
   /** Requests the user took off the home screen's recent list. */
   dismissedRuns(): Set<string> {
@@ -711,6 +779,35 @@ export class Store {
     const r = this.one("SELECT * FROM pulls WHERE id=? AND status!='deleted'", id);
     if (!r) throw Error('Pull not found.');
     return r;
+  }
+  /**
+   * Remove a pull from the library. When it was the current revision of its exact key, the newest
+   * earlier revision of that key that is still kept becomes current again, in the same step: the
+   * library and reuse fall back to it instead of holding nothing. Resolves to that revision's ID.
+   */
+  deletePull(id: string): string | undefined {
+    return this.tx(() => {
+      const row = this.pullRow(id);
+      this.run("UPDATE pulls SET status='deleted' WHERE id=?", id);
+      if (row.status !== 'active') return undefined;
+      const earlier = this.one(
+        `SELECT id FROM pulls WHERE status='superseded' AND verify_status IN ('verified','verified_with_warnings')
+         AND site_id=? AND jurisdiction=? AND code_id=? AND edition=? AND target_canonical=? AND scope_kind=? AND scope_hash=?
+         ORDER BY (superseded_by IS ?) DESC, pulled_at DESC LIMIT 1`,
+        str(row, 'site_id'),
+        str(row, 'jurisdiction'),
+        str(row, 'code_id'),
+        str(row, 'edition'),
+        str(row, 'target_canonical'),
+        str(row, 'scope_kind'),
+        str(row, 'scope_hash'),
+        // The revision this one replaced comes first; otherwise the newest that is left.
+        id,
+      );
+      if (!earlier) return undefined;
+      this.run("UPDATE pulls SET status='active',superseded_by=NULL WHERE id=?", str(earlier, 'id'));
+      return str(earlier, 'id');
+    });
   }
   artifact(id: string, kind: string) {
     const r = this.one('SELECT path FROM artifacts WHERE pull_id=? AND kind=?', id, kind);
@@ -824,6 +921,8 @@ export class Store {
     detail: string,
     countAttempt = false,
   ): boolean {
+    // A failed job is closed, so another job for the same pull may have been queued since.
+    if (from === 'failed') this.requireNoOpenSibling(id);
     const result = this.run(
       `UPDATE queue_jobs SET status=?,blocked_detail=?,blocked_reason=NULL,updated_at=?,
        attempt=attempt+?,started_at=COALESCE(started_at,?) WHERE id=? AND status=?`,
@@ -861,8 +960,31 @@ export class Store {
   jobNote(id: string, note: string | undefined) {
     this.run('UPDATE queue_jobs SET note=? WHERE id=?', note ?? null, id);
   }
+  /**
+   * The queue holds one open job for a pull (the same section, account, text basis and refresh
+   * choice). A failed job is closed, so a later request may have queued the same pull again; the
+   * failed one cannot then be opened beside it. Say so in words, before the database refuses.
+   */
+  requireNoOpenSibling(id: string) {
+    const sibling = this.one(
+      `SELECT s.status FROM queue_jobs j JOIN queue_jobs s ON s.dedup_key=j.dedup_key AND s.id!=j.id
+       WHERE j.id=? AND s.status IN ${OPEN_JOB} LIMIT 1`,
+      id,
+    );
+    if (!sibling) return;
+    const state =
+      sibling.status === 'blocked'
+        ? 'stopped and waiting for you'
+        : sibling.status === 'queued'
+          ? 'waiting'
+          : 'running';
+    throw Error(
+      `This pull is already in the queue as another job, which is ${state}. Use that job, or cancel it and try this one again.`,
+    );
+  }
   /** Put a stopped job back in the queue for the same account. */
   retryJob(id: string) {
+    this.requireNoOpenSibling(id);
     this.tx(() => this.resetJob(id));
   }
   /** Inside the caller's transaction. */

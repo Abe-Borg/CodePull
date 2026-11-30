@@ -19,7 +19,7 @@ import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } fr
 import type { AgentRun, CatalogCode, CatalogJurisdiction, RunRequest, Target } from '../shared/bridge';
 import { Badge, Busy, dateTime, Empty, Notice, PageTitle, SampleCard, type Page } from './components';
 import { useWorkspace } from './context';
-import { accountStatus, readable, runStatus } from './format';
+import { accountStatus, isUserRun, readable, runStatus, runToShow } from './format';
 import { RunPanel } from './run';
 
 export const blankTarget = (): Target => ({
@@ -602,10 +602,10 @@ export function RequestPage() {
     // The text box may only appear with the next render.
     requestAnimationFrame(() => text.current?.focus());
   };
-  const shown =
-    state.runs.find((r) => r.id === shownRun) ??
-    state.runs.find((r) => r.status === 'running' || r.status === 'awaiting_user');
-  const listedRuns = state.runs.filter((r) => !r.dismissed);
+  // Only what the user asked for is a request here. The queue's own Claude runs, its search for a
+  // page and its look at one, belong to their pull and are shown with it in the queue.
+  const shown = runToShow(state.runs, shownRun);
+  const listedRuns = state.runs.filter((r) => isUserRun(r) && !r.dismissed);
   const working = (r: AgentRun) => r.status === 'running' || r.status === 'awaiting_user';
   const listedPulls = state.pulls.filter((p) => p.status !== 'deleted' && !p.dismissed);
   const recent = listedPulls.slice(0, 4);

@@ -3,7 +3,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  cannotLook,
   lookForSection,
+  targetName,
   VISUAL_LIMITS,
   VisualGiveUp,
   type VisualDeps,
@@ -37,13 +39,16 @@ function setup(
   capture: () => Promise<SourceCapture>,
   modelInfo?: VisualDeps['modelInfo'],
   usage = { input_tokens: 10, output_tokens: 2 },
+  target: Partial<VisualDeps['target']> = {},
 ) {
   const calls: Body[] = [];
   const replies: object[][] = [];
   const opened: string[] = [];
+  // How often the page was marked or pictured.
+  const looked = { marks: 0, screenshots: 0 };
   const page: VisualPage = {
-    marks: async () => marks,
-    screenshot: async () => Buffer.from('png'),
+    marks: async () => (looked.marks++, marks),
+    screenshot: async () => (looked.screenshots++, Buffer.from('png')),
     clearMarks: async () => {},
     open: async (href) => (opened.push(href), true),
     scroll: async () => true,
@@ -89,7 +94,7 @@ function setup(
       model: 'a-model',
       modelInfo,
       secrets: ['sk-ant-test-key-000000000000000000000'],
-      target: { jurisdiction: 'j', codeId: 'c', edition: '2022', section: '1.1' } as never,
+      target: { jurisdiction: 'j', codeId: 'c', edition: '2022', section: '1.1', ...target } as never,
       codeName: 'c 2022 (j)',
       page,
       permitted: (href) => !href.includes('pricing'),
@@ -101,8 +106,11 @@ function setup(
       .at(-1)!
       .messages.at(-1)!
       .content.find((b) => b.type === 'tool_result')?.content ?? '';
-  return { run, calls, replies, opened, lastResult, page };
+  return { run, calls, replies, opened, lastResult, page, looked };
 }
+/** The words sent with the first screenshot. */
+const firstWords = (calls: Body[]) =>
+  calls[0]!.messages[0]!.content.find((b) => b.type === 'text')?.text ?? '';
 const start = { name: 'mark_start', input: { mark: 1 } };
 const end = { name: 'mark_end', input: { mark: 2, include: false } };
 
@@ -245,6 +253,68 @@ test('a step cut off at its output limit is a give-up, and nothing in it is carr
   await assert.rejects(run(), /reached its limit of 16,000 output tokens for one step/);
   assert.equal(calls.length, 1);
   assert.deepEqual(opened, []);
+});
+
+test('a whole chapter is not looked for: no screenshot is taken and Claude is not asked', async () => {
+  const { run, calls, looked, opened } = setup(
+    [start, end],
+    async () => captured,
+    undefined,
+    undefined,
+    { section: '12', scope: { kind: 'chapter' } },
+  );
+  await assert.rejects(run(), (error) => {
+    assert.ok(error instanceof VisualGiveUp);
+    assert.match(error.message, /A whole chapter cannot be found by looking at the page/);
+    assert.match(error.message, new RegExp(VISUAL_LIMITS.actions + ' steps'));
+    assert.match(error.message, /Claude was not asked/);
+    return true;
+  });
+  assert.equal(calls.length, 0, 'no request to Claude');
+  assert.deepEqual(looked, { marks: 0, screenshots: 0 });
+  assert.deepEqual(opened, []);
+  // The same answer, for a caller that asks before it opens a page or records a run.
+  assert.match(cannotLook({ scope: { kind: 'chapter' } }) ?? '', /whole chapter/);
+  for (const scope of [undefined, { kind: 'section' }, { kind: 'article' }] as const)
+    assert.equal(cannotLook({ scope }), undefined);
+  assert.equal(cannotLook({ scope: { kind: 'subsection', marker: '(B)' } }), undefined);
+});
+
+test('the target is named as its heading names it, by its scope', async () => {
+  assert.equal(targetName({ section: '695.3' }), '§ 695.3');
+  assert.equal(targetName({ section: '695.3', scope: { kind: 'section' } }), '§ 695.3');
+  assert.equal(targetName({ section: '695', scope: { kind: 'article' } }), 'Article 695');
+  assert.equal(targetName({ section: '12', scope: { kind: 'chapter' } }), 'Chapter 12');
+
+  const plain = setup([start, end], async () => captured);
+  await plain.run();
+  assert.match(firstWords(plain.calls), /\nFind § 1\.1 of c 2022 \(j\)\.\nNothing is marked yet\./);
+
+  const article = setup([start, end], async () => captured, undefined, undefined, {
+    section: '695',
+    scope: { kind: 'article' },
+  });
+  await article.run();
+  assert.match(firstWords(article.calls), /Find Article 695 of c 2022 \(j\)\./);
+  assert.doesNotMatch(firstWords(article.calls), /§ 695/);
+  assert.match(
+    firstWords(article.calls),
+    /whole article: it starts at the heading that reads "Article 695"/,
+  );
+
+  const part = setup([start, end], async () => captured, undefined, undefined, {
+    section: '695.4(B)',
+    scope: { kind: 'subsection', marker: '(B)' },
+  });
+  await part.run();
+  assert.match(firstWords(part.calls), /Find § 695\.4\(B\) of c 2022 \(j\)\./);
+  assert.match(
+    firstWords(part.calls),
+    /one part of a section: it starts at the block that carries its own marker, \(B\)/,
+  );
+  // The system prompt is the same for every scope: what varies is said with each screenshot.
+  assert.equal(part.calls[0]!.system, plain.calls[0]!.system);
+  assert.match(plain.calls[0]!.system, /a whole article \(Article 695\)/);
 });
 
 test('a reply without a tool call is a give-up', async () => {

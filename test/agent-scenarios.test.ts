@@ -757,6 +757,7 @@ test('10. a project description becomes facts and a draft plan, and nothing is q
     plan_id: 'plan-1',
     status: 'awaiting_approval',
     accepted: 2,
+    carried_over: 0,
     items: args.items.slice(0, 2).map((item, index) => ({
       index,
       jurisdiction: 'california',

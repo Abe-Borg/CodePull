@@ -36,12 +36,17 @@ import {
   isOpen,
   isRunning,
   jobStatus,
+  openJobs,
   plainReason,
+  plural,
   progress,
+  queueRows,
   readable,
   scopeLabel,
   sectionLabel,
+  showsProgress,
 } from './format';
+import { uniqueJobs } from '../shared/claude-cost';
 import { ClaudeCostPanel, JobClaude, planClaudeNote } from './claude-cost';
 import { PullReviewDetails } from './pull-review';
 
@@ -158,7 +163,7 @@ function ReassignDialog({ job, close }: { job: Job; close: () => void }) {
 }
 
 export function QueuePage() {
-  const { state, busy, run, notify, navigate, openPull, openPlan } = useWorkspace();
+  const { state, busy, run, notify, navigate, openPull, openPlan, pausing, setPaused } = useWorkspace();
   const [status, setStatus] = useState('');
   const [account, setAccount] = useState('');
   const [plan, setPlan] = useState('');
@@ -172,11 +177,15 @@ export function QueuePage() {
   const jobs = state.jobs.filter(
     (j) => (!match || match(j)) && (!account || j.accountId === account) && (!plan || j.planId === plan),
   );
-  const openByAccount = (id: string) =>
-    state.jobs.filter((j) => j.accountId === id && isOpen(j.status)).length;
+  // Plans newest first, each plan's pulls in its own order, a pull that two plans share once.
+  const rows = queueRows(jobs, state.plans, state.jobs);
+  // Every count is of pulls: the job list repeats a pull for each plan that waits on it.
+  const pulls = uniqueJobs(state.jobs);
+  const open = openJobs(state.jobs);
+  const openByAccount = (id: string) => open.filter((j) => j.accountId === id).length;
   const paced = state.accounts.filter((a) => a.working || a.pace?.nextLoadAt || openByAccount(a.id) > 0);
   const projects = state.plans
-    .filter((p) => p.mode === 'project' && p.status !== 'draft')
+    .filter(showsProgress)
     .map((p) => ({ plan: p, jobs: state.jobs.filter((j) => j.planId === p.id) }))
     .filter((entry) => entry.jobs.length > 0);
   const stillOpen = (entry: { jobs: Job[] }) => entry.jobs.some((j) => isOpen(j.status));
@@ -198,11 +207,8 @@ export function QueuePage() {
         title="Pull queue"
         subtitle="CodePull pulls each section in your own UpCodes session, at a human pace, and stops as soon as the site asks for anything."
         action={
-          <button
-            className="button"
-            disabled={!!busy}
-            onClick={() => void run(held ? 'Resuming…' : 'Pausing…', () => window.codepull.pause(!held))}
-          >
+          // Stopping must always work: this does not wait for whatever else is in flight.
+          <button className="button" disabled={pausing} onClick={() => setPaused(!held)}>
             {held ? <Play size={14} /> : <Pause size={14} />}
             {held ? 'Resume' : 'Pause all'}
           </button>
@@ -260,7 +266,7 @@ export function QueuePage() {
         <div className="panel">
           <div className="panel-heading">
             <h2>
-              Pulls <span className="count">{state.jobs.length}</span>
+              Pulls <span className="count">{pulls.length}</span>
             </h2>
           </div>
           <div className="filter-bar">
@@ -297,7 +303,7 @@ export function QueuePage() {
               ))}
             </select>
           </div>
-          {!jobs.length ? (
+          {!rows.length ? (
             <Empty
               icon={ListOrdered}
               title={state.jobs.length ? 'Nothing matches these filters' : 'The queue is empty'}
@@ -315,7 +321,7 @@ export function QueuePage() {
               )}
             </Empty>
           ) : (
-            jobs.map((j) => {
+            rows.map(({ job: j, plans: waiting }) => {
               const label = jobStatus[j.status];
               const owner = accounts.get(j.accountId);
               const stopped = j.status === 'blocked' || j.status === 'failed';
@@ -335,7 +341,7 @@ export function QueuePage() {
                   ? owner
                   : undefined;
               return (
-                <div className="job-row" key={j.itemId} data-job={j.id} data-section={j.target.section}>
+                <div className="job-row" key={j.id} data-job={j.id} data-section={j.target.section}>
                   <div className="row-between">
                     <div className="inline">
                       <span className="section-number">{sectionLabel(j.target)}</span>
@@ -371,6 +377,11 @@ export function QueuePage() {
                   <JobClaude job={j} />
                   {j.reason && j.reason !== 'Requested section' && (
                     <p className="hint">Why: {plainReason(j.reason)}</p>
+                  )}
+                  {waiting > 1 && (
+                    <p className="hint" data-shared={waiting}>
+                      {plural(waiting, 'plan')} wait on this pull. It runs once.
+                    </p>
                   )}
                   {j.note && <p className="job-note">Note: {j.note}</p>}
                   {j.notBefore && <p className="hint">Will try again at {clockTime(j.notBefore)}.</p>}

@@ -1,7 +1,8 @@
 import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { renameRetrying } from '../main/replace';
 import { treeToHtml, type TreeImages } from './html';
 import { renderDocx } from './word';
 import { stablePdf } from './stable';
@@ -242,7 +243,9 @@ export async function writeVerifiedArtifacts(
     // Sequential writes ensure all handles close before deleting staging after a filesystem failure.
     for (const [name, data] of artifacts)
       await writeFile(path.join(staging, name), data, { mode: 0o600 });
-    await rename(staging, destination);
+    // Antivirus or a sync client may hold a file of a folder written a moment ago. On Windows
+    // that refuses the rename, and the whole pull would be lost for it: it is tried again.
+    await renameRetrying(staging, destination);
     return {
       pdfPath: path.join(destination, files.pdfPath),
       docxPath: path.join(destination, files.docxPath),

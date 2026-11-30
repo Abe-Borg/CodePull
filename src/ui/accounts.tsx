@@ -16,7 +16,7 @@ import { useState } from 'react';
 import type { Account } from '../shared/bridge';
 import { Badge, Confirm, Countdown, dateTime, Empty, Modal, Notice, PageTitle } from './components';
 import { useWorkspace } from './context';
-import { accountStatus, isOpen, plural } from './format';
+import { accountStatus, openJobs, plural } from './format';
 
 export function AccountsPage() {
   const { state, busy, run, notify, error } = useWorkspace();
@@ -34,6 +34,8 @@ export function AccountsPage() {
     setPassword('');
   }
   const limits = state.settings.pacing;
+  // Each pull once: the job list repeats a pull for every plan that waits on it.
+  const openPulls = openJobs(state.jobs);
   function edit(account: Account | 'new') {
     setEditor(account);
     setName(account === 'new' ? '' : account.label);
@@ -72,7 +74,7 @@ export function AccountsPage() {
             state.accounts.map((a) => {
               const status = accountStatus(a.status);
               const pace = a.pace ?? { loadsLastHour: 0, loadsToday: 0 };
-              const open = state.jobs.filter((j) => j.accountId === a.id && isOpen(j.status)).length;
+              const open = openPulls.filter((j) => j.accountId === a.id).length;
               const stopped = a.status === 'expired' || a.status === 'blocked';
               return (
                 <div key={a.id} className="job-row" data-account={a.label}>

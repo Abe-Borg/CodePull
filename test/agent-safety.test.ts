@@ -99,6 +99,76 @@ test('rule_R8_secret_scanner_blocks', async () => {
   }
 });
 
+test('rule_R5: a credential typed into a request is neither stored nor shown, and the user is told', async () => {
+  const password = ['hunter2', 'secret'].join('');
+  const cases: [typed: string, credential: string][] = [
+    ['Pull 695.3. My key is ' + key, key],
+    ['Pull 695.3 for person@example.test', 'person@example.test'],
+    ['Pull 695.3, ' + ['password:', password].join(' '), password],
+  ];
+  for (const [typed, credential] of cases) {
+    const h = harness();
+    const client = scriptedClient(['unreachable']);
+    const run = await createRuntime(h.deps(client)).start({
+      kind: 'request',
+      userText: typed,
+      options: { includeDocx: false, forceRefresh: false },
+    }).done;
+    // Nothing was sent, and the run says why in plain words.
+    assert.equal(client.calls.length, 0);
+    assert.equal(run.status, 'failed');
+    assert.match(run.summary ?? '', /held a credential/);
+    assert.match(run.summary ?? '', /left it out of what it keeps and shows/);
+    // What the screens show and what the database holds carry [redacted] in its place.
+    assert.equal(run.request.includes(credential), false, 'the request shown');
+    assert.match(run.request, /^Pull 695\.3.*\[redacted\]/);
+    const stored = JSON.stringify(h.runs.get(run.id));
+    assert.equal(stored.includes(credential), false, 'the stored run');
+    assert.ok(stored.includes('[redacted]'));
+  }
+
+  // What the app adds to a re-plan (the facts the user corrected) is checked the same way.
+  const h = harness();
+  const client = scriptedClient(['unreachable']);
+  const run = await createRuntime(h.deps(client)).start({
+    kind: 'project_plan',
+    userText: 'A three-story office in Sacramento.',
+    context: { corrected_facts: [{ id: 'f1', label: 'Other', value: 'api_key = ' + key }] },
+    options: { includeDocx: false, forceRefresh: false },
+  }).done;
+  assert.equal(client.calls.length, 0);
+  assert.equal(run.status, 'failed');
+  const stored = JSON.stringify(h.runs.get(run.id));
+  assert.equal(stored.includes(key), false);
+  assert.ok(stored.includes('Sacramento') && stored.includes('Other'), 'the rest is kept');
+});
+
+test('rule_R5: an answer that holds a credential is refused before anything of it is kept', async () => {
+  const h = harness();
+  const client = scriptedClient([
+    [{ name: 'ask_user', input: { question: 'Which edition?' } }],
+    'Pulled the 2022 edition.',
+  ]);
+  const runtime = createRuntime(h.deps(client));
+  const waiting = await runtime.start({
+    kind: 'request',
+    userText: 'CEC 695.3',
+    options: { includeDocx: false, forceRefresh: false },
+  }).done;
+  assert.equal(waiting.status, 'awaiting_user');
+  const before = JSON.stringify(h.runs.get(waiting.id));
+
+  assert.throws(() => runtime.answer(waiting.id, '2022, and my key is ' + key), /held a credential/);
+  assert.throws(() => runtime.answer(waiting.id, 'ask person@example.test'), /Answer again without it/);
+  // The question is still open, and nothing of the refused answers was written.
+  assert.equal(JSON.stringify(h.runs.get(waiting.id)), before);
+  assert.equal(client.calls.length, 1);
+
+  const done = await runtime.answer(waiting.id, '2022').done;
+  assert.equal(done.status, 'complete');
+  assert.equal(client.calls.length, 2);
+});
+
 test('a secret that comes back from a tool also stops the next request', async () => {
   const h = harness();
   h.services.on('searchLibrary', () => {
