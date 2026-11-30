@@ -4,8 +4,8 @@ This version was built and tested without loading a page from the live site. Eve
 with a page is proven in real Chromium against a synthetic site that reproduces two page structures.
 Before you rely on the app, confirm the points below on your own machine with your own subscription.
 It takes about forty minutes, and about an hour more for the checks added in 0.2 (sections 10 to 15),
-most of it waiting for a whole code to pull. The checks added on 30 November 2026 (section 17, and new
-rows in sections 10, 12 and 14) take about twenty minutes more.
+most of it waiting for a whole code to pull. The checks added on 30 November 2026 (sections 17 to 19,
+and new rows in sections 10, 12 and 14) take about half an hour more.
 
 **This checklist is for a person, running the app on their own machine with their own account.**
 UpCodes asks automated agents not to access its site (see
@@ -261,6 +261,21 @@ seconds; these checks confirm it on the site.
 If a pull stops with "The page changed during capture", note whether the site loaded the page again or
 showed another chapter by itself while the pull was reading it.
 
+## 19. Chapters that failed their check, and a chapter of standards
+
+Added on 30 November 2026, after a whole-code pull on a live account left three chapters blocked
+with "Document verification failed (V2)" and saved a chapter of referenced standards as one line.
+Three causes of that failure were reproduced with invented pages and fixed; which of them the live
+chapters met is not known, because the diagnostics of the time did not say.
+
+| Check | Expected |
+|---|---|
+| Pull again a chapter that ended **Check failed** | It is saved. If it is blocked again, the message names the document, the page of the PDF, the block and the two characters ("the page has … where the PDF has …"). Export diagnostics: the `job.blocked` line for that pull has the same under `checks` |
+| Pull the chapter of referenced standards (the last chapter of most model codes) | All of it is read, not its heading alone. It is marked **Needs review** with "The page prints no numbered sections under this heading". Check where it ends |
+| Look at a table with long words in narrow columns in a saved PDF | No word is broken with a hyphen the page does not print |
+| Start the app from a terminal and pull a chapter, then export diagnostics | If the terminal printed `handshake failed … net_error -202`, `logs.jsonl` has a `page.requests_failed` line naming the hosts. Note whether any has kind `image` |
+| In Settings, untick **Capture the adopting-agency table and print it in documents**, then pull a chapter that still fails | If it now passes, the table is what the PDF check trips on: say so with the diagnostics |
+
 ## When something is wrong
 
 **Settings → Advanced → Export diagnostics** saves a zip with the app's version, settings, queue
@@ -282,6 +297,8 @@ The usual causes, and where the fix goes:
 | Site clutter in a pull, or code text missing near a shaded box | The in-section chrome rules matched too little or too much | `chromeBox` in `src/extract/page.ts` |
 | A figure is a gap although the window showed it | It moved or changed size between reading and capture, does not fit the window, or something else was drawn over it | `captureElements` in `src/browser/driver.ts`, `elementBox` in `src/extract/page.ts` |
 | A whole chapter ends early, or a section near the end of a chapter is "not found" | The page loads as it is read and the scroll did not bring in the rest | `loadWholePage` in `src/browser/driver.ts`, `scrollStep` in `src/extract/page.ts` |
+| "Check failed" on a section | The PDF or the Word document does not read back as the text read from the page. The message and the `job.blocked` log line name the block and the characters | `verifyPdf` and `verifyDocx` in `src/document/verify.ts`; reproduce with a tree that holds that kind of block and character in `test/fidelity.electron.cjs` |
+| A chapter is saved as its heading alone, or with text of the site after its end | The box around the numbered headings did not hold the chapter's text | `readLocated` in `src/extract/page.ts` |
 | A whole code leaves out an annex the contents show | Its entry is printed in a way `contentsEntries` does not take for a chapter | `contentsEntries` in `src/extract/page.ts` |
 | A whole code lists no chapters, or chapters without numbers | The contents page or its labels differ from the fixtures | `readToc` in `src/sites/upcodes/adapter.ts`, `chapterDesignation` in `src/shared/harvest.ts` |
 

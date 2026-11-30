@@ -1,11 +1,37 @@
 import { readFileSync } from 'node:fs';
-import { type Block, type Mark, type SectionTree, type Span, segments, exportBlocks } from './tree';
+import {
+  type Block,
+  type Mark,
+  type SectionTree,
+  type Span,
+  segments,
+  exportBlocks,
+  printed,
+} from './tree';
 
 export function escapeHtml(s: string): string {
   return s.replace(
     /[&<>"']/g,
     (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!,
   );
+}
+/**
+ * Code text for the print page: escaped, without the characters that print nothing. A tree read
+ * before the reader left them out may still hold a soft hyphen, which would print as a hyphen
+ * at the end of a line.
+ */
+const shown = (s: string) => escapeHtml(printed(s));
+/**
+ * The tallest a picture prints, in CSS pixels: a little under the 9.2 inches between the top and
+ * bottom margins of a Letter page. A taller one would be cut across two pages.
+ */
+export const PICTURE_MAX_HEIGHT = 860;
+/**
+ * How much smaller than on the page a picture prints so that all of it fits on one page: 1 for
+ * any picture no taller than a page.
+ */
+export function pictureScale(height: number): number {
+  return Math.min(1, PICTURE_MAX_HEIGHT / height);
 }
 const tags: Partial<Record<Mark, string>> = { i: 'i', b: 'b', sup: 'sup', sub: 'sub' };
 const order: Mark[] = ['i', 'b', 'sup', 'sub'];
@@ -31,7 +57,7 @@ export function printedRuns(text: string, spans: Span[]): { text: string; marks:
 }
 function styled(text: string, spans: Span[]): string {
   return printedRuns(text, spans)
-    .map((r) => wrap(escapeHtml(r.text), r.marks))
+    .map((r) => wrap(shown(r.text), r.marks))
     .join('');
 }
 
@@ -42,13 +68,13 @@ function blockHtml(b: Block, images?: TreeImages): string {
   switch (b.type) {
     case 'heading': {
       const tag = 'h' + Math.min(4, b.depth + 2);
-      const tagsBefore = b.prefixTags?.length ? escapeHtml(b.prefixTags.join(' ')) + ' ' : '';
+      const tagsBefore = b.prefixTags?.length ? shown(b.prefixTags.join(' ')) + ' ' : '';
       return (
         '<' +
         tag +
         '>' +
         tagsBefore +
-        wrap(escapeHtml(b.marker), b.markerMarks) +
+        wrap(shown(b.marker), b.markerMarks) +
         ' ' +
         styled(b.text, b.spans) +
         '</' +
@@ -59,12 +85,12 @@ function blockHtml(b: Block, images?: TreeImages): string {
     case 'paragraph': {
       const prefix =
         b.variant === 'titled'
-          ? wrap(escapeHtml(b.marker!), b.markerMarks) +
+          ? wrap(shown(b.marker!), b.markerMarks) +
             ' <i>' +
-            escapeHtml(b.title!) +
+            shown(b.title!) +
             (b.titleTerminatorItalic
-              ? escapeHtml(b.titleTerminator!) + '</i>'
-              : '</i>' + escapeHtml(b.titleTerminator!)) +
+              ? shown(b.titleTerminator!) + '</i>'
+              : '</i>' + shown(b.titleTerminator!)) +
             ' '
           : '';
       return (
@@ -89,7 +115,7 @@ function blockHtml(b: Block, images?: TreeImages): string {
         '<div class="ol level-' +
         b.level +
         '"><div>' +
-        wrap(escapeHtml(b.marker), b.markerMarks) +
+        wrap(shown(b.marker), b.markerMarks) +
         '</div><div>' +
         styled(b.text, b.spans) +
         '</div></div>'
@@ -97,17 +123,19 @@ function blockHtml(b: Block, images?: TreeImages): string {
     case 'gap':
       return '<div class="gap">· · ·</div>';
     case 'figure':
-      return b.caption ? '<p>' + escapeHtml(b.caption) + '</p>' : '';
+      return b.caption ? '<p>' + shown(b.caption) + '</p>' : '';
     case 'image': {
       const bytes = images?.[b.sha256];
       // Without its picture the block prints as a gap, which the PDF check then refuses. A
       // picture is never dropped without trace.
       if (!bytes) return '<div class="gap">· · ·</div>';
+      const scale = pictureScale(b.height);
       return (
         '<div class="img"><img alt="" src="data:image/png;base64,' +
         bytes.toString('base64') +
         '" style="width:' +
-        b.width +
+        // As wide as the page shows it, unless it is taller than a page: then all of it, smaller.
+        (scale < 1 ? Math.round(b.width * scale * 100) / 100 : b.width) +
         'px"></div>'
       );
     }
@@ -143,7 +171,7 @@ function blockHtml(b: Block, images?: TreeImages): string {
         '<table data-table="' +
         escapeHtml(b.id) +
         '">' +
-        (b.caption ? '<caption>' + escapeHtml(b.caption) + '</caption>' : '') +
+        (b.caption ? '<caption>' + shown(b.caption) + '</caption>' : '') +
         (b.header.length ? '<thead>' + rows(b.header, 'th') + '</thead>' : '') +
         '<tbody>' +
         rows(b.rows, 'td') +
@@ -274,7 +302,7 @@ export function treeToHtml(
     '</title><style>' +
     css +
     '</style></head><body><div class="hdr">' +
-    escapeHtml(tree.meta.headerLine) +
+    shown(tree.meta.headerLine) +
     '</div>' +
     body.join('') +
     '</body></html>'

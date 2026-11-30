@@ -1,7 +1,7 @@
 import type { Pacing } from '../browser/pacing';
 import { expandReferences } from '../db/xrefs';
 import type { Store } from '../db/store';
-import { VerificationError } from '../document';
+import { VerificationError, failedChecks } from '../document';
 import type { Library } from '../main/library';
 import { DeferError, type PullService } from '../pull/pull-service';
 import type { BlockReason, Job, Settings } from '../shared/bridge';
@@ -66,8 +66,10 @@ export interface SchedulerDeps {
 /**
  * Trouble that is about the page or the site, not about what the user asked for. Three of these
  * in a row on one account stop that account, so a queue never drains into a site that is failing.
+ * A document that fails its own check is not among them: the page was read, and what failed is
+ * CodePull's own rendering of it. Stopping the account for that would hold back every other pull.
  */
-const pageTrouble: BlockReason[] = ['layout_changed', 'user_action_required', 'verification_failed'];
+const pageTrouble: BlockReason[] = ['layout_changed', 'user_action_required'];
 const TROUBLE_LIMIT = 3;
 /** After that many failed page loads in a row, an account's queue rests this long. */
 const NETWORK_REST_MS = 10 * 60_000;
@@ -88,7 +90,8 @@ const action: Record<BlockReason, string> = {
   layout_changed:
     'The page did not match what CodePull expects. Export diagnostics, or capture this section by hand.',
   network: 'Check the connection, then retry.',
-  verification_failed: 'The documents did not match the source. Retry, or compare the source by hand.',
+  verification_failed:
+    'The page was read, but the documents made from it did not pass their check, so nothing was saved. A retry reads the same page and ends the same way. Export diagnostics from Settings: they record which block and which character differ.',
   user_action_required: 'Open the account window and follow the note on this job.',
 };
 
@@ -259,6 +262,7 @@ export class Scheduler {
           sourceUrl: item?.sourceUrl,
           includeAdoptionTable: this.deps.settings().includeAdoptionTable,
           signal: controller.signal,
+          jobId: job.id,
           onStage: (next, detail) => {
             if (next !== stage && store.moveJob(job.id, stage, next, detail)) stage = next;
             else
@@ -494,7 +498,16 @@ export class Scheduler {
               store.setAccountStatus(accountId, reason === 'session_expired' ? 'expired' : 'blocked');
             if (stopsSite.includes(reason)) this.setSitePaused(true);
           });
-          this.deps.log('queue', 'job.blocked', { reason }, { accountId, jobId: job.id });
+          this.deps.log(
+            'queue',
+            'job.blocked',
+            {
+              reason,
+              // Which check failed and where: block IDs, page numbers and character codes, no text.
+              ...(error instanceof VerificationError && { checks: failedChecks(error.report) }),
+            },
+            { accountId, jobId: job.id },
+          );
           this.deps.notify(
             reason === 'session_expired'
               ? 'Sign-in needed for ' + account.label

@@ -130,6 +130,43 @@ async function reader(win) {
     ['100.3 Last. The last sample.'],
     'text outside the code is not swept in',
   );
+  // A last heading with no text of its own takes none from outside the code either: the box
+  // around the numbered headings holds the code's text, so it shows where the code ends.
+  const bare = await read(
+    win,
+    `<div class="content"><h2>100.1 General</h2><p>One.</p><h2>100.3 Last</h2></div>
+     <div class="foot">Footer words outside the code</div>`,
+    readLocated,
+    [spec('100.3'), '2022'],
+  );
+  assert.deepEqual(texts(bare), ['100.3 Last']);
+  assert.deepEqual(bare.signals, []);
+  // A chapter whose only numbered heading is its own, in a box of its own: the heading's box
+  // says nothing about where the text is. All of it is read, and the reader says how it ended.
+  const unnumbered = `<div class="head"><h1>Chapter 5 Sample Standards</h1></div>
+     <div class="body"><p>First sample standard.</p><h2>SSI</h2><p>Second sample standard.</p></div>`;
+  const standards = await read(win, unnumbered, readLocated, [
+    spec('5', { scope: 'chapter' }),
+    '2022',
+    true,
+  ]);
+  assert.deepEqual(texts(standards), [
+    'Chapter 5 Sample Standards',
+    'First sample standard.',
+    'SSI',
+    'Second sample standard.',
+  ]);
+  assert.deepEqual(standards.signals, ['end_without_numbered_headings']);
+  assert.equal(standards.boundary.confirmed && standards.boundary.pageEnd, true);
+  assert.ok(agrees(standards));
+  // A heading that prints the chapter as reserved has no text to look for.
+  const reservedPage = await read(
+    win,
+    `<div class="head"><h1>Chapter 5 [Reserved]</h1></div><div class="other"><p>Words of the site.</p></div>`,
+    readLocated,
+    [spec('5', { scope: 'chapter' }), '2022', true],
+  );
+  assert.deepEqual(texts(reservedPage), ['Chapter 5 [Reserved]']);
 
   // Subsections, including a depth the page prints no heading for.
   const nested = `<h2>100.1 Sample</h2><p>Intro.</p><h3>(A) First</h3><p>A body.</p>

@@ -176,9 +176,10 @@ test('arguments are validated before any service runs', async () => {
   await executeTool('request', 'search_library', { query: 'fire pump' }, ctx);
   assert.deepEqual(services.argsOf('searchLibrary'), [{ query: 'fire pump', limit: 10 }]);
   await executeTool('request', 'render_document', { pull_id: 'p1' }, ctx);
-  assert.deepEqual(services.argsOf('renderDocument'), [
-    { pull_id: 'p1', formats: ['pdf'], include_adoption_table: false },
-  ]);
+  // The adopting-agency table has no default: left out, a saved pull's documents stay as they
+  // are. A default of false rendered every such pull again without the table the user's setting
+  // had printed.
+  assert.deepEqual(services.argsOf('renderDocument'), [{ pull_id: 'p1', formats: ['pdf'] }]);
 });
 
 test('service errors map to the tool error taxonomy and unexpected errors are scrubbed', async () => {

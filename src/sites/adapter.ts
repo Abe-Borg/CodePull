@@ -290,6 +290,11 @@ export interface SiteDriver {
   ): Promise<{ status: number; url: string }>;
   /** Wait as for a page load, before an action on the page that loads one, such as submitting. */
   pace(accountId: string, signal?: AbortSignal): Promise<void>;
+  /**
+   * The requests this account's pages made that failed since this was last asked, by host, error
+   * and kind of resource, and forgets them. For the log only: hosts, never paths.
+   */
+  requestFailures?(accountId: string): { host: string; error: string; type: string; count: number }[];
 }
 /** Puts the saved username or password into the field that holds the focus. Main process only. */
 export type TypeSaved = (field: 'username' | 'password') => Promise<void>;

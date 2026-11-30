@@ -150,6 +150,17 @@ const unfinished = (data: DomCapture | PageError) =>
     ? data.error === 'section_not_found'
     : !data.boundary?.confirmed || data.lines.some((l) => l.kind === 'gap' && !!l.pending);
 
+/** The reader found one line of text, a heading that does not say the chapter is reserved. */
+function headingAlone(data: DomCapture): boolean {
+  const printed = data.lines.filter((line) => line.kind !== 'gap');
+  const only = printed[0];
+  return (
+    printed.length === 1 &&
+    only?.kind === 'text' &&
+    !/(?:^|\s)[[(]?reserved[\])]?\.?$/i.test(only.text.trim())
+  );
+}
+
 /**
  * Keep the figures, diagrams and equations the reader found as the pictures the page drew. Each
  * captured gap line gains its image; one that could not be captured stays a gap and says why.
@@ -630,6 +641,15 @@ export const upcodes: SiteAdapter = Object.freeze({
     if ('error' in data) pageFailure(data);
     // Scrolled, yet the end never came: the page kept loading, or offered more behind a control.
     if (scrolled && !complete) data.signals = [...(data.signals ?? []), 'page_not_fully_loaded'];
+    // A whole chapter that reads as its heading and nothing else, and does not print itself as
+    // reserved: its text may not have arrived, or may sit where the reader did not look. It is
+    // never a finished pull. Its end stays unconfirmed, a person is told why, and, once this read
+    // is over, the next one loads the page afresh.
+    const bare = whole && headingAlone(data);
+    if (bare) {
+      data.boundary = { ...data.boundary, confirmed: false, pageEnd: false };
+      data.signals = [...(data.signals ?? []), 'chapter_heading_only'];
+    }
     await driver.renderedMarkers(accountId, data);
     const images = await captureFigures(ctx, data);
     // A new load or another page shown by a route stops the pull. Pictures still arriving, or a new
@@ -650,11 +670,14 @@ export const upcodes: SiteAdapter = Object.freeze({
       signals: data.signals,
       reused: opened.reused,
     });
-    return cropFlagged(
+    const capture = await cropFlagged(
       ctx,
       withImages(buildCapture(source, target, data, ADAPTER_VERSION), images),
       page,
     );
+    // Not before: the page must stay the page that was read until everything is taken from it.
+    if (bare) driver.invalidate(accountId);
+    return capture;
   },
 
   async captureSelection(ctx: PageCtx, target: CaptureTarget, confirmedBanner?: string) {

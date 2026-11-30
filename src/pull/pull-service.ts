@@ -40,6 +40,8 @@ export interface PullRequest {
   includeAdoptionTable?: boolean;
   signal?: AbortSignal;
   onStage?: (stage: PullStage, detail: string) => void;
+  /** The queued job this pull is for, so that every line it logs can be tied to that job. */
+  jobId?: string;
 }
 export interface PullOutcome {
   staged: Staged;
@@ -59,7 +61,8 @@ export interface PullDeps {
     component: string,
     event: string,
     data?: Record<string, unknown>,
-    refs?: { accountId?: string },
+    refs?: { accountId?: string; jobId?: string },
+    level?: 'info' | 'warn' | 'error',
   ) => void;
   /** True while the user has this account's window. App code keeps off its page until Done. */
   userBrowsing?: (accountId: string) => boolean;
@@ -118,8 +121,8 @@ export class PullService {
       if (this.chains.get(accountId) === tail) this.chains.delete(accountId);
     }
   }
-  private ctx(accountId: string, signal?: AbortSignal): PageCtx {
-    const log: Log = (event, data) => this.deps.log('site', event, data, { accountId });
+  private ctx(accountId: string, signal?: AbortSignal, jobId?: string): PageCtx {
+    const log: Log = (event, data) => this.deps.log('site', event, data, { accountId, jobId });
     return { driver: this.deps.driver, accountId, signal, log };
   }
   /**
@@ -131,6 +134,7 @@ export class PullService {
     accountId: string,
     signal: AbortSignal | undefined,
     work: (ctx: PageCtx) => Promise<T>,
+    jobId?: string,
   ): Promise<T> {
     return this.exclusive(accountId, async () => {
       if (this.deps.userBrowsing?.(accountId)) throw new TakenByUser();
@@ -138,7 +142,7 @@ export class PullService {
       this.gates.set(accountId, gate);
       try {
         return await work(
-          this.ctx(accountId, signal ? AbortSignal.any([signal, gate.signal]) : gate.signal),
+          this.ctx(accountId, signal ? AbortSignal.any([signal, gate.signal]) : gate.signal, jobId),
         );
       } catch (error) {
         if (gate.signal.aborted && !signal?.aborted) throw new TakenByUser();
@@ -343,106 +347,120 @@ export class PullService {
         'user_action_required',
         'Capture the complete section before choosing a custom scope.',
       );
-    return this.guarded(req.accountId, req.signal, async (ctx) => {
-      const target = captureTarget(t);
-      const tried = new Set<string>();
-      let pageLoads = 0,
-        readContents = false;
-      req.onStage?.('searching', 'Finding the page for § ' + t.section + '.');
-      for (let round = 0; round < 2; round++) {
-        let candidates = this.candidates(adapter, siteId, t, req.sourceUrl).filter(
-          (c) => !tried.has(c.chapterUrl),
-        );
-        if (!candidates.length && !readContents) {
-          // One page load to learn the code's chapters. Cached for a week.
-          this.deferIfThrottled(req.accountId);
-          req.onStage?.('searching', 'Reading the contents of ' + t.codeId + '.');
-          readContents = true;
-          pageLoads++;
-          await this.contents(ctx, adapter, siteId, t);
-          candidates = this.candidates(adapter, siteId, t, req.sourceUrl).filter(
+    return this.guarded(
+      req.accountId,
+      req.signal,
+      async (ctx) => {
+        const target = captureTarget(t);
+        const tried = new Set<string>();
+        let pageLoads = 0,
+          readContents = false;
+        req.onStage?.('searching', 'Finding the page for § ' + t.section + '.');
+        for (let round = 0; round < 2; round++) {
+          let candidates = this.candidates(adapter, siteId, t, req.sourceUrl).filter(
             (c) => !tried.has(c.chapterUrl),
           );
-        }
-        for (const candidate of candidates) {
-          if (tried.size >= MAX_CHAPTERS) break;
-          tried.add(candidate.chapterUrl);
-          // A chapter that is already loaded costs no page load, so the limit does not apply to it.
-          if (!adapter.isLoaded(ctx, candidate)) this.deferIfThrottled(req.accountId);
-          req.onStage?.('searching', 'Opening the chapter for § ' + t.section + '.');
-          const opened = await adapter.openSection(ctx, candidate, {
-            reuseLoadedChapter: true,
-            wholeChapter: t.scope === 'chapter',
-          });
-          if (!opened.reused) pageLoads++;
-          req.onStage?.('extracting', 'Reading § ' + t.section + ' from the page.');
-          let capture: SourceCapture;
-          try {
-            capture = await adapter.extractSection(ctx, opened, target);
-          } catch (error) {
-            if (!(error instanceof SectionNotFound)) throw error;
-            // Remember what this chapter does print, so the next request goes straight to the right one.
-            this.learn(siteId, adapter, opened.finalUrl, { outline: error.outline });
-            this.deps.log(
-              'pull',
-              'section_not_on_page',
-              { confidence: candidate.confidence },
-              { accountId: req.accountId },
+          if (!candidates.length && !readContents) {
+            // One page load to learn the code's chapters. Cached for a week.
+            this.deferIfThrottled(req.accountId);
+            req.onStage?.('searching', 'Reading the contents of ' + t.codeId + '.');
+            readContents = true;
+            pageLoads++;
+            await this.contents(ctx, adapter, siteId, t);
+            candidates = this.candidates(adapter, siteId, t, req.sourceUrl).filter(
+              (c) => !tried.has(c.chapterUrl),
             );
-            continue;
           }
-          this.learn(siteId, adapter, opened.finalUrl, capture, capture.tree.meta.chapterLabel);
-          this.deps.catalog.saveIdentity(siteId, t.jurisdiction, t.codeId, {
-            title: capture.tree.meta.codeTitle,
-            adoption: {
-              status: !capture.tree.meta.adoptionBannerRaw
-                ? 'unknown'
-                : /^Adopts Without Amendments/i.test(capture.tree.meta.adoptionBannerRaw)
-                  ? 'without_amendments'
-                  : 'with_amendments',
-              raw: capture.tree.meta.adoptionBannerRaw,
-              at: new Date(this.now()).toISOString(),
-            },
-          });
-          if (t.scope === 'chapter' && reservedChapter(capture.tree))
-            throw new ReservedChapter(
-              'Reserved: the page prints this chapter as reserved, with no text. No document was made.',
+          for (const candidate of candidates) {
+            if (tried.size >= MAX_CHAPTERS) break;
+            tried.add(candidate.chapterUrl);
+            // A chapter that is already loaded costs no page load, so the limit does not apply to it.
+            if (!adapter.isLoaded(ctx, candidate)) this.deferIfThrottled(req.accountId);
+            req.onStage?.('searching', 'Opening the chapter for § ' + t.section + '.');
+            const opened = await adapter.openSection(ctx, candidate, {
+              reuseLoadedChapter: true,
+              wholeChapter: t.scope === 'chapter',
+            });
+            if (!opened.reused) pageLoads++;
+            req.onStage?.('extracting', 'Reading § ' + t.section + ' from the page.');
+            let capture: SourceCapture;
+            try {
+              capture = await adapter.extractSection(ctx, opened, target);
+            } catch (error) {
+              if (!(error instanceof SectionNotFound)) throw error;
+              // Remember what this chapter does print, so the next request goes straight to the right one.
+              this.learn(siteId, adapter, opened.finalUrl, { outline: error.outline });
+              this.deps.log(
+                'pull',
+                'section_not_on_page',
+                { confidence: candidate.confidence },
+                { accountId: req.accountId, jobId: req.jobId },
+              );
+              continue;
+            }
+            this.learn(siteId, adapter, opened.finalUrl, capture, capture.tree.meta.chapterLabel);
+            this.deps.catalog.saveIdentity(siteId, t.jurisdiction, t.codeId, {
+              title: capture.tree.meta.codeTitle,
+              adoption: {
+                status: !capture.tree.meta.adoptionBannerRaw
+                  ? 'unknown'
+                  : /^Adopts Without Amendments/i.test(capture.tree.meta.adoptionBannerRaw)
+                    ? 'without_amendments'
+                    : 'with_amendments',
+                raw: capture.tree.meta.adoptionBannerRaw,
+                at: new Date(this.now()).toISOString(),
+              },
+            });
+            if (t.scope === 'chapter' && reservedChapter(capture.tree))
+              throw new ReservedChapter(
+                'Reserved: the page prints this chapter as reserved, with no text. No document was made.',
+              );
+            req.onStage?.('checking', 'Verifying the source, PDF and Word document.');
+            const effective: Target = capture.narrowedSection
+              ? { ...t, section: capture.narrowedSection }
+              : t;
+            const staged = await this.deps.library.stage(
+              capture,
+              effective,
+              req.accountId,
+              req.accountLabel,
+              false,
+              { adapterVersion: adapter.version, includeAdoptionTable: req.includeAdoptionTable },
             );
-          req.onStage?.('checking', 'Verifying the source, PDF and Word document.');
-          const effective: Target = capture.narrowedSection
-            ? { ...t, section: capture.narrowedSection }
-            : t;
-          const staged = await this.deps.library.stage(
-            capture,
-            effective,
-            req.accountId,
-            req.accountLabel,
-            false,
-            { adapterVersion: adapter.version, includeAdoptionTable: req.includeAdoptionTable },
-          );
-          return { staged, capture, target: effective, note: capture.note, pageLoads };
+            return { staged, capture, target: effective, note: capture.note, pageLoads };
+          }
+          // The first round may have used a stale or guessed chapter. Read the contents once and look again.
+          if (readContents || tried.size >= MAX_CHAPTERS) break;
+          if (this.deps.catalog.facts(siteId, t.jurisdiction, t.codeId)?.complete && round === 0) {
+            const again = this.candidates(adapter, siteId, t, req.sourceUrl).filter(
+              (c) => !tried.has(c.chapterUrl),
+            );
+            if (!again.length) break;
+          }
         }
-        // The first round may have used a stale or guessed chapter. Read the contents once and look again.
-        if (readContents || tried.size >= MAX_CHAPTERS) break;
-        if (this.deps.catalog.facts(siteId, t.jurisdiction, t.codeId)?.complete && round === 0) {
-          const again = this.candidates(adapter, siteId, t, req.sourceUrl).filter(
-            (c) => !tried.has(c.chapterUrl),
-          );
-          if (!again.length) break;
-        }
-      }
-      throw new BlockedError(
-        'not_found',
-        tried.size
-          ? '§ ' +
-              t.section +
-              ' is not printed on the ' +
-              (tried.size === 1 ? 'chapter page' : tried.size + ' chapter pages') +
-              ' CodePull opened. Check the section number, or add the viewer address of its chapter to the request.'
-          : 'CodePull could not tell which chapter holds § ' +
-              t.section +
-              '. Add the viewer address of its chapter to the request.',
-      );
-    });
+        throw new BlockedError(
+          'not_found',
+          tried.size
+            ? '§ ' +
+                t.section +
+                ' is not printed on the ' +
+                (tried.size === 1 ? 'chapter page' : tried.size + ' chapter pages') +
+                ' CodePull opened. Check the section number, or add the viewer address of its chapter to the request.'
+            : 'CodePull could not tell which chapter holds § ' +
+                t.section +
+                '. Add the viewer address of its chapter to the request.',
+        );
+      },
+      req.jobId,
+    ).finally(() => this.logFailedRequests(req.accountId, req.jobId));
+  }
+  /**
+   * Whatever a pull came to, record what its pages asked for and did not get, by host. A refused
+   * certificate or a picture that never arrived is otherwise seen only in a terminal.
+   */
+  private logFailedRequests(accountId: string, jobId?: string) {
+    const requests = this.deps.driver.requestFailures?.(accountId) ?? [];
+    if (requests.length)
+      this.deps.log('site', 'page.requests_failed', { requests }, { accountId, jobId }, 'warn');
   }
 }

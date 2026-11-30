@@ -646,7 +646,10 @@ export function createAgentServices(deps: AgentServiceDeps) {
       if (args.candidate_id) {
         const c = candidates.get(args.candidate_id);
         if (!c) throw new ServiceError('not_found', 'Unknown or expired candidate.');
-        if (!!args.include_adoption_table !== c.staged.includeAdoptionTable) {
+        if (
+          args.include_adoption_table !== undefined &&
+          args.include_adoption_table !== c.staged.includeAdoptionTable
+        ) {
           const next = await library.stage(
             c.staged.capture,
             c.staged.target,

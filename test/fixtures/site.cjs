@@ -47,6 +47,16 @@ const slowFigure = '/images/sample-slow-figure.svg';
 const mech13 = mechanical + '/chapter/13/still-loading-samples';
 const loadingFigure = '/images/sample-loading-figure.svg';
 const LOADING_FIGURE_MS = 25_000;
+// A chapter with one numbered heading, its own: it lists sample standards under the names of
+// those who publish them, with no numbered sections, as a chapter of referenced standards does.
+const mech14 = mechanical + '/chapter/14/referenced-samples';
+// A chapter page with a picture that never arrives: the connection for it fails, as it does when
+// a network filter answers in a host's place with a certificate the machine does not trust.
+const mech15 = mechanical + '/chapter/15/refused-picture-samples';
+const refusedFigure = '/images/sample-refused-figure.svg';
+// A chapter page that holds its heading and nothing else, and does not say it is reserved: what
+// a page looks like when its text never arrived.
+const mech16 = mechanical + '/chapter/16/heading-only-samples';
 
 const page = (title, body, head = '') =>
   `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>${title}</title>${head}</head><body>${body}</body></html>`;
@@ -345,11 +355,50 @@ const alignSection = `
     <thead><tr><th>Sample fitting</th><th class="mid">Sample size</th><th style="text-align:right">Sample rating</th></tr></thead>
     <tbody><tr><td>Sample elbow</td><td style="text-align:center">8</td><td align="right">125</td></tr>
       <tr><td>Sample tee</td><td><p style="text-align:center;margin:0">10</p></td><td style="text-align:end">2500</td></tr></tbody></table>`;
+// Characters that print nothing, as a page may carry them: soft hyphens in running text, in a
+// caption and in the cells of a table with narrow columns, a zero-width space, a word joiner and a
+// left-to-right mark. Where a line breaks at a soft hyphen the page shows a hyphen; the text has none.
+const hyphenSection = `
+  <h2 id="201.13">201.13 Sample Hyphens</h2>
+  <p>Sample zones are sepa&shy;rated by place&#8288;holder par&#8206;titions.</p>
+  <table style="width:330px;table-layout:fixed"><caption>Table 201.13 Sample Classi&shy;fications</caption>
+    <thead><tr><th>Sample occu&shy;pancy classi&shy;fication</th><th>Non&shy;sprin&shy;klered sample build&shy;ings</th>
+      <th>Sprin&shy;klered sample build&shy;ings</th><th>Sample sepa&shy;ration</th><th>Sample pro&shy;tection</th></tr></thead>
+    <tbody><tr><td>Place&shy;holder assem&shy;bly</td><td>Unsepa&shy;rated&#8203;sample&#8288;rooms</td>
+      <td>Compart&shy;mented sample rooms</td><td>Incom&shy;bustible</td><td>Unpro&shy;tected&#8206;</td></tr></tbody></table>
+  <p>Sample text after the hyphen samples.</p>`;
 const mechanicalTwo = mechanicalPage(
   'Chapter 2 Formatting Samples',
-  `<h1>Chapter 2 Formatting Samples</h1>${formattingSections}${chromeSection}${tableSection}${figureSection}${reviewSection}${alignSection}
+  `<h1>Chapter 2 Formatting Samples</h1>${formattingSections}${chromeSection}${tableSection}${figureSection}${reviewSection}${alignSection}${hyphenSection}
    <h2 id="201.99">201.99 Sample Closing</h2><p>This placeholder section closes the samples.</p>`,
   formattingStyles + 'th.mid{text-align:revert}',
+);
+// The heading sits in a box of its own and the text in the next one. Nothing below the heading
+// is numbered, and a line of the site's own follows the text in a third box.
+const mechanicalFourteen = mechanicalPage(
+  'Chapter 14 Referenced Sample Standards',
+  `<div class="chapter-head"><h1>Chapter 14 Referenced Sample Standards</h1></div>
+   <div class="chapter-body">
+     <p>This placeholder chapter lists the sample standards named in this sample code.</p>
+     <h2>SSI</h2><p>Sample Standards Institute, Placeholder Way</p>
+     <table><thead><tr><th>Sample standard</th><th>Sample title</th><th>Referenced in</th></tr></thead>
+       <tbody><tr><td>SSI 10—24</td><td>Sample Standard for Placeholder Ducts</td><td>201.7</td></tr>
+         <tr><td>SSI 12—23</td><td>Sample Standard for Placeholder Fans</td><td>201.8</td></tr></tbody></table>
+     <h2>PTA</h2><p>Placeholder Testing Association, Sample Square</p>
+     <p>PTA 7—23: Sample Method for Placeholder Dampers</p>
+     <p>The last sample standard closes this placeholder chapter.</p>
+   </div>`,
+);
+const mechanicalFifteen = mechanicalPage(
+  'Chapter 15 Refused Picture Samples',
+  `<h1>Chapter 15 Refused Picture Samples</h1>
+   <h2 id="1501.1">1501.1 Sample Refusal</h2><p>Sample ducts shall be laid out as shown.</p>
+   <img width="300" height="120" src="${refusedFigure}?sample=1" alt="">
+   <p>Sample text after the refused picture.</p>`,
+);
+const mechanicalSixteen = mechanicalPage(
+  'Chapter 16 Heading Only Samples',
+  `<h1>Chapter 16 Heading Only Samples</h1>`,
 );
 const mechanicalThree = mechanicalPage('Chapter 3 Reserved', `<h1>Chapter 3 [Reserved]</h1>`);
 const mechanicalSix = mechanicalPage('Chapter 6 Sample Plumbing', `<h1>Chapter 6 [Reserved]</h1>`);
@@ -563,6 +612,9 @@ function createSite() {
     [mech11]: mechanicalEleven,
     [mech12]: mechanicalTwelve,
     [mech13]: mechanicalThirteen,
+    [mech14]: mechanicalFourteen,
+    [mech15]: mechanicalFifteen,
+    [mech16]: mechanicalSixteen,
     [mechA]: mechanicalAppendix,
     '/login': signIn,
   };
@@ -588,6 +640,7 @@ function createSite() {
       return Response.error();
     }
     if (state.limited) return html('Too many requests', 429);
+    if (url.pathname === refusedFigure) return Response.error();
     if (url.pathname === lazyFigure)
       return new Response(lazyFigureSvg, { headers: { 'Content-Type': 'image/svg+xml' } });
     if (url.pathname === slowFigure)
@@ -662,6 +715,9 @@ module.exports = {
   mech11,
   mech12,
   mech13,
+  mech14,
+  mech15,
+  mech16,
   mechA,
   createSite,
 };

@@ -80,13 +80,29 @@ The hard rules are tested by name. Search the tests for `rule_R` to see each one
    an icon. Each table cell keeps the alignment of the block that holds its text (centred, to the
    right, or from the left). When the section, its end or one of its pictures is not on the part of
    the page loaded so far, the page is scrolled through once and read again.
+   - **Characters that print nothing.** A soft hyphen, zero-width spaces and joiners, a
+     left-to-right mark, a word joiner, the invisible operators of equation markup and a byte-order
+     mark are left out of every text that is kept, a table's cells and caption included
+     (`UNPRINTED`, in `src/document/tree.ts` and repeated in the page reader). The comparisons leave
+     them out too, and so do both renderers, for trees read before the reader did. A soft hyphen
+     kept in a document prints as a hyphen wherever a line breaks at it; the others print nothing,
+     so the PDF read back never holds them. Marks that turn text from right to left are kept.
+   - **Where a unit ends without a next heading.** The box around the page's numbered headings is
+     taken for the box around the code, and text after it is left out. When that box holds headings
+     and no text, as for a chapter whose only numbered heading is its own, it says nothing: the unit
+     is then what shares a box with its heading and the text after it, with the review hint
+     `end_without_numbered_headings`. A whole chapter that reads as its heading alone and does not
+     print itself as reserved gets `chapter_heading_only`, an unconfirmed end, and a fresh load of
+     its page next time (`headingAlone` in the site module).
    - **Pictures.** The main process scrolls each recorded picture into view, waits for a picture that
      is still loading, checks it is the same element at the same size and that nothing from
      elsewhere on the page (a fixed or sticky bar, a tooltip, a dialog) is drawn over it, and
      captures that rectangle (`ElectronViewDriver.captureElements`). A covered picture is moved to
      the top and the bottom of the window, then tried once more after a moment. A captured picture
      becomes an image block; one that cannot be captured stays a gap. The account window is shown
-     without focus for this, because a hidden window draws nothing.
+     without focus for this, because a hidden window draws nothing. A pause, a stop or the user
+     taking the window ends the pull there: pictures not yet reached never pass for pictures that
+     could not be kept.
    - **The same page throughout.** After the pictures, the page must still be the one read: the same
      load at the same address, whatever the fragment (`pageKey`). A new load, or another page shown
      by a route inside it, stops the pull (`layout_changed`). Pictures still arriving do not.
@@ -101,9 +117,16 @@ The hard rules are tested by name. Search the tests for `rule_R` to see each one
    In the print page, wide tables are measured and set smaller to fit, or on a landscape page; Word
    follows that layout. Lead-ins, captions and header rows keep with what follows, and an equation
    with its "For SI:" line and the "where" of its terms. Cells keep their alignment. Output is
-   reproducible: the same tree gives the same bytes (`src/document/stable.ts`). The verifier then reads
-   the PDF text and the Word XML back and compares them with the tree, setting aside only header rows
-   repeated at the top of a continuation page, and counts the pictures in both.
+   reproducible: the same tree gives the same bytes (`src/document/stable.ts`). A picture taller
+   than a page is printed smaller, in proportion, so that all of it is on one page
+   (`pictureScale`); Word follows. The verifier then reads the PDF text and the Word XML back and
+   compares them with the tree, setting aside only header rows repeated at the top of a
+   continuation page, and counts the pictures in both.
+   - **What a failed check says.** The report names where the documents first differ: the page of
+     the PDF, the block (`blockAt`), and the two characters, a letter or a digit only as its kind
+     and anything else as its code point (`charClass`). `explainFailure` turns that into the
+     sentence on the blocked pull, and `failedChecks` is what the queue logs on `job.blocked`. None
+     of it repeats code text.
 7. **Save.** A pull that passes is staged, then committed to the library in one transaction with its
    files, checksums, source address, date, account label and versions.
 
@@ -216,6 +239,8 @@ cost, emptied of text, so the month's usage stays true; rows without request tex
 
 `Workspace.harvest` drafts a plan for a whole code: the contents (one paced page load, or the saved
 list), then one chapter-scope item per chapter and appendix, each with its page address, in order.
+That page load is refused for an account that is stopped or signed out, and a stop met on the way
+is applied to the account, as for a pull (`readContentsFor`).
 Chapters the contents mark reserved get no item. An entry the contents print like a chapter with no
 link (`contentsEntries`, `TocChapter.unlinked`), as for a chapter the site does not host, gets no
 item and no address: it is recorded as a gap, with the contents page as its source. The catalog
@@ -276,7 +301,13 @@ only the user can do that, one job at a time, and it is logged.
   once with the saved password, if there is one.
 - Only network faults and server errors are retried, after 30 seconds and then 2 minutes. After three
   failed page loads in a row an account's waiting pulls rest for ten minutes.
-- Three pulls in a row that could not be read stop the account. Only Resume starts it again.
+- Three pulls in a row that could not be read stop the account. Only Resume starts it again. A
+  pull whose documents failed their check is not one of them: its page was read.
+- Every line a queued pull logs carries its job (`PullRequest.jobId`), and so does a capture by
+  hand, a cancel and a retry. After each pull, the requests its pages made that failed are logged
+  by host, error and kind of resource (`page.requests_failed`, from `webRequest.onErrorOccurred`;
+  never a path). A certificate the machine does not trust shows there. Nothing is done about a
+  failed request beyond recording it, and a certificate error is never worked around.
 - A stop on an account is cleared only by the user's Resume. Reading its page never clears one.
 - On start, jobs that were interrupted return to the queue for the same account.
 

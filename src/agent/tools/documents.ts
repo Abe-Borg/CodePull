@@ -31,7 +31,9 @@ export const renderDocument = defineTool({
         .min(1)
         .max(2)
         .default(['pdf']),
-      include_adoption_table: z.boolean().default(false),
+      // Left out, the documents stay as they are. A default here would render every saved pull
+      // again without its adopting-agency table, whatever the user's setting printed.
+      include_adoption_table: z.boolean().optional(),
     })
     .refine(oneId, oneIdMessage),
   maxResultBytes: 1500,

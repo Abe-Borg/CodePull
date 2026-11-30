@@ -203,6 +203,15 @@ export function domKit() {
   };
   const norm = (s: string) => s.replace(/\s+/gu, ' ').trim();
   const inner = (el: Element) => (el as HTMLElement).innerText ?? el.textContent ?? '';
+  /**
+   * Characters that print nothing: a soft hyphen, zero-width spaces and joiners, a left-to-right
+   * mark, a word joiner, the invisible operators of equation markup and a byte-order mark. They
+   * are left out of every text that is kept, a table's cells and caption included: a soft hyphen
+   * kept in a document prints as a hyphen wherever a line breaks at it. The same class as
+   * `UNPRINTED` in `src/document/tree.ts`, repeated because a page program cannot import.
+   */
+  const UNPRINTED = /[\u00AD\u200B-\u200E\u2060-\u2064\uFEFF]/g;
+  const strip = (s: string) => s.replace(UNPRINTED, '');
 
   const hardCache = new Map<Element, boolean>();
   function hard(el: Element): boolean {
@@ -569,10 +578,7 @@ export function domKit() {
         }
         const keep = p.cls === 'keep' || (p.cls === 'interactive' && !!p.ctl && !dropped.has(p.ctl));
         if (!keep) continue;
-        let s = p.s
-          .normalize('NFC')
-          .replace(/[\u200B-\u200D\uFEFF\u00AD]/g, '')
-          .replace(/\s+/gu, ' ');
+        let s = strip(p.s.normalize('NFC')).replace(/\s+/gu, ' ');
         if (keptBox && keptBox !== p.box && text && !text.endsWith(' ')) text += ' ';
         if (!text || text.endsWith(' ')) s = s.replace(/^ /, '');
         keptBox = p.box;
@@ -776,7 +782,7 @@ export function domKit() {
         if (!el || el.closest('script,style,template,noscript')) continue;
         const style = cs(el);
         if (style.visibility !== 'visible' || !textRendered(node as Text)) continue;
-        let value = transform((node as Text).data, style.textTransform).replace(/\s+/gu, ' ');
+        let value = strip(transform((node as Text).data, style.textTransform)).replace(/\s+/gu, ' ');
         const b = boxOf(el, cell);
         if (box && box !== b && text && !text.endsWith(' ')) text += ' ';
         box = b;
@@ -848,7 +854,7 @@ export function domKit() {
       };
       const shown = (x: Element) => cs(x).display !== 'none' && cs(x).visibility === 'visible';
       if (el.caption && shown(el.caption)) {
-        const caption = norm(inner(el.caption));
+        const caption = norm(strip(inner(el.caption)));
         if (caption) {
           block.caption = caption;
           block.raw.push(caption);
@@ -857,7 +863,7 @@ export function domKit() {
       for (const row of Array.from(el.rows).filter(shown)) {
         const cells = Array.from(row.cells).filter(shown);
         const values = cells.map((c) => {
-          const text = norm(inner(c));
+          const text = norm(strip(inner(c)));
           const rich = cellText(c);
           // Styling is kept only when the walk reads the very characters Chromium reports.
           const spans = rich.text === text && rich.spans.length ? rich.spans : undefined;
@@ -1355,13 +1361,45 @@ export function readLocated(
     };
   let end = place.end;
   let confirmed = place.confirmed;
+  const signals = [...place.signals];
   // Stop at the end of the code itself when no later heading bounds the unit.
   if (!place.confirmed) {
     const numbered = place.headings.filter((h) => h.kind !== 'paren').map((h) => blocks[h.index]!.el);
     let container: Element | null = numbered[0] ?? null;
     for (const el of numbered)
       while (container && !container.contains(el)) container = container.parentElement;
-    if (container) while (end > place.start + 1 && !container.contains(blocks[end - 1]!.el)) end--;
+    const within = (box: Element) => {
+      let last = place.end;
+      while (last > place.start + 1 && !box.contains(blocks[last - 1]!.el)) last--;
+      return last;
+    };
+    if (container) end = within(container);
+    // The box around the numbered headings is the box around the code, as long as it holds some
+    // of the code's text. When it holds headings and nothing else, it says nothing about where
+    // the text is: a chapter that lists standards under names instead of numbers has one numbered
+    // heading, its own, and that heading's element would stand for the whole code, leaving out
+    // everything printed after it. The unit is then what shares a box with its heading and the
+    // text after it, and a person is asked to check where it ends.
+    const opening = blocks[place.start]!;
+    const follower = blocks[place.start + 1]?.el;
+    const headingAlone = (b: (typeof blocks)[number]) => b.kind === 'text' && b.heading;
+    if (
+      container &&
+      follower &&
+      place.end > place.start + 1 &&
+      end === place.start + 1 &&
+      headingAlone(opening) &&
+      // A heading that itself says "Reserved" has no text of its own to look for.
+      !(opening.kind === 'text' && /(?:^|\s)[[(]?reserved[\])]?\.?$/i.test(opening.text.trim())) &&
+      !blocks.some((b) => !headingAlone(b) && container!.contains(b.el))
+    ) {
+      let box: Element | null = opening.el;
+      while (box && !box.contains(follower)) box = box.parentElement;
+      if (box) {
+        end = within(box);
+        signals.push('end_without_numbered_headings');
+      }
+    }
     // Only a whole chapter is bounded by its page. A section that runs to the end of the page may
     // have a next heading the reader did not recognise, so it stays for a person to confirm.
     if (spec.scope === 'chapter' && pageComplete) confirmed = true;
@@ -1409,7 +1447,7 @@ export function readLocated(
       ...(confirmed && !place.confirmed && { pageEnd: true }),
     },
     narrowedPath: spec.scope === 'subsection' ? place.narrowed : undefined,
-    signals: [...place.signals, ...kit.listed(part)],
+    signals: [...signals, ...kit.listed(part)],
     outline: kit.outlineOf(place.headings),
   };
 }

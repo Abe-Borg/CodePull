@@ -547,9 +547,12 @@ export class Library {
           id,
         );
       });
-      // A document that did not change keeps its earlier file; the new copy is not needed.
+      // A document that did not change keeps its earlier file; the new copy is not needed. The
+      // database already names this folder: a copy that cannot be removed just now, as when
+      // another program holds it, is left there, never a reason to remove the folder.
       for (const kind of ['pdf', 'docx'] as const)
-        if (!outcome.replaced.includes(kind)) await fs.rm(fresh[kind].file, { force: true });
+        if (!outcome.replaced.includes(kind))
+          await fs.rm(fresh[kind].file, { force: true }).catch(() => {});
       return outcome;
     } catch (err) {
       await fs.rm(folder, { recursive: true, force: true });

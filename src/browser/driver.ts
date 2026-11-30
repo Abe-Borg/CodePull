@@ -144,9 +144,49 @@ export interface DriverEvents {
  * One WebContentsView per active account, each in its own persistent partition. Views load only
  * what the site policy permits, run with Chromium's sandbox, and deny every permission and download.
  */
+/** A request a page made that did not arrive: which host, how it failed, what it was for. */
+export interface RequestFailure {
+  host: string;
+  error: string;
+  type: string;
+  count: number;
+}
+
 export class ElectronViewDriver {
   private views = new Map<string, AccountView>();
   private configured = new WeakMap<Electron.Session, { accountId: string }>();
+  /** Requests each account's pages made that failed, counted by host, error and kind. */
+  private failures = new Map<string, Map<string, RequestFailure>>();
+  /**
+   * Note a failed request. Only the host is kept, never a path or a query. A request the app or
+   * the page itself called off says nothing about the network, so it is left out.
+   */
+  private noteFailure(accountId: string, url: string, error: string, type: string) {
+    if (/ERR_ABORTED|ERR_BLOCKED_BY_CLIENT|ERR_CACHE_MISS/.test(error)) return;
+    let host: string;
+    try {
+      host = new URL(url).hostname;
+    } catch {
+      return;
+    }
+    if (!host) return;
+    const seen = this.failures.get(accountId) ?? new Map<string, RequestFailure>();
+    this.failures.set(accountId, seen);
+    const key = host + ' ' + error + ' ' + type;
+    const known = seen.get(key);
+    if (known) known.count++;
+    else if (seen.size < 200) seen.set(key, { host, error, type, count: 1 });
+  }
+  /**
+   * The requests this account's pages made that failed since this was last asked, the most
+   * frequent first, and forgets them. A certificate the machine does not trust shows here as
+   * `net::ERR_CERT_AUTHORITY_INVALID` with the host that presented it.
+   */
+  requestFailures(accountId: string): RequestFailure[] {
+    const seen = this.failures.get(accountId);
+    this.failures.delete(accountId);
+    return seen ? [...seen.values()].sort((a, b) => b.count - a.count).slice(0, 20) : [];
+  }
   private events: DriverEvents = { done() {}, changed() {}, controlled: () => false };
   /** Set when the app is quitting, so account windows close instead of hiding. */
   quitting = false;
@@ -212,6 +252,11 @@ export class ElectronViewDriver {
               !site.permittedNavigation(details.url, interactive);
         done({ cancel: block });
       });
+      // What the page asked for and did not get, by host: a picture that never arrived, or a
+      // connection whose certificate was refused. Nothing is done about it here; it is recorded.
+      profile.webRequest.onErrorOccurred((details) =>
+        this.noteFailure(accountId, details.url, details.error, details.resourceType),
+      );
     }
     const host = new BrowserWindow({
       title: 'CodePull · ' + label,
@@ -802,6 +847,8 @@ export class ElectronViewDriver {
     const deadline = started + opts.budgetMs;
     const step = (action: 'top' | 'next' | 'restore' | 'probe', y = 0) =>
       this.evaluate<ScrollReport>(accountId, scrollStep, [action, y]);
+    let shown = false,
+      reshown = 0;
     const check = () => {
       if (opts.signal?.aborted) throw new Error('Cancelled.');
       const why = opts.halted?.();
@@ -813,6 +860,14 @@ export class ElectronViewDriver {
           'layout_changed',
           'The page changed while CodePull was scrolling through it. The pull was stopped.',
         );
+      // Closed or hidden part-way: a hidden window loads nothing more as it scrolls, and a page
+      // that then stays the same would pass for its end. It is shown again, without focus, a few
+      // times at most: a window that will not show draws no frames, which ends the scroll unfinished.
+      if (!a.host.isDestroyed() && !this.visible(a) && reshown++ < 3) {
+        shown = a.shownToLook = true;
+        a.host.showInactive();
+        this.events.changed();
+      }
     };
     /** Until the page has not changed for `quietMs`, at most `limitMs`. */
     const quiet = (quietMs: number, limitMs: number) =>
@@ -821,7 +876,6 @@ export class ElectronViewDriver {
         pollMs: 150,
         signal: opts.signal,
       });
-    let shown = false;
     if (!this.visible(a)) {
       shown = a.shownToLook = true;
       a.host.showInactive();
@@ -937,7 +991,10 @@ export class ElectronViewDriver {
     void this.setToolbar(a, 'CodePull is keeping the pictures of this section as images.');
     try {
       for (const target of targets.slice(0, MAX_CAPTURES)) {
-        if (signal?.aborted || wc.isDestroyed()) break;
+        // Stopped part-way, by a pause, by the user taking the window or by a cancel: the pictures
+        // not yet kept must not pass for pictures that could not be kept. The pull ends here.
+        if (signal?.aborted) throw new Error('Cancelled.');
+        if (wc.isDestroyed()) break;
         const measure = (block: 'center' | 'start' | 'end' = 'center') =>
           this.evaluate<ReturnType<typeof elementBox>>(accountId, elementBox, [
             target.path,
@@ -1132,5 +1189,6 @@ export function pacedDriver(
       await pacing.beforeLoad(accountId, signal);
       stopIfHalted();
     },
+    requestFailures: (id) => driver.requestFailures(id),
   };
 }

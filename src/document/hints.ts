@@ -9,6 +9,10 @@ export const reviewHints: Record<string, string> = {
     'A numbered heading inside this section is out of sequence. Check where the section ends.',
   interactive_text_kept:
     'Text printed inside a clickable control was kept. Check it against the source.',
+  end_without_numbered_headings:
+    'The page prints no numbered sections under this heading, so the headings did not show where its text ends. Everything printed after the heading in the same part of the page was kept. Check where it ends against the source.',
+  chapter_heading_only:
+    'Only the heading of this chapter was found on the page, and it does not say the chapter is reserved. The rest may not have loaded, or may be printed where CodePull did not look. Compare with the source before using this pull.',
   page_not_fully_loaded:
     'CodePull scrolled through the page but could not confirm that all of it had loaded: the page kept loading, offered more behind a button, or the account window did not draw while it scrolled. Check that the section is complete.',
 };

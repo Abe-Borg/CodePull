@@ -354,7 +354,7 @@ back to waiting and loses nothing. **Resume** carries on.
 | Asked to slow down | The site sent a rate-limit response | Wait a while, then **Resume**. Every account waits until you do |
 | Section not found | The section is not printed on the pages the app opened | Check the number, or start a new request with the page address. With an API key, Claude is asked once to find the page before this is shown, and, if you allow it, to look at a screenshot of it |
 | Page not recognised | The page did not look the way the reader expects, or it takes text away at the top as it is scrolled, so it never holds the whole chapter at once | With **Let Claude look at the page** on, Claude tries to find the section on a screenshot first. Otherwise **Capture by hand**, or export diagnostics (see below). The stop says when the screenshot fallback could have helped. A page that takes text away is never read in pieces: pull a smaller part, or capture it by hand |
-| Check failed | The documents did not match the source | **Retry**. If it repeats, compare the page yourself |
+| Check failed | The page was read, but the PDF or Word document made from it did not read back the same, so nothing was saved. The pull says which document, which page of it, which block and which character differ: for example "the page has a letter where the PDF has a hyphen (U+002D)". It never repeats the text | **Retry** reads the same page and ends the same way, so it helps only after an update. Use **Settings → Advanced → Export diagnostics** and send it with the message; the log holds the same details. **Capture by hand** of a smaller part can get you the rest of the section meanwhile |
 | Network problem | No connection, or a server fault, after three tries | Check the connection, then **Retry** |
 
 An account that is stopped stays stopped until you choose **Resume account**. Opening and closing its
@@ -363,7 +363,9 @@ window, or checking its sign-in, does not clear a stop.
 Two safeguards keep a queue from running into trouble over and over:
 
 - After three pulls in a row that could not be read on one account, that account is stopped and you
-  are told. Look at the site in the account window before resuming.
+  are told. Look at the site in the account window before resuming. A pull whose documents failed
+  their check does not count: its page was read, and what failed is the app's own rendering, so the
+  account's other pulls carry on.
 - After three failed page loads in a row, the account's waiting pulls rest for ten minutes.
 
 **Re-assign to…** moves a stopped pull to another of your accounts. The app never does this by itself.
@@ -466,6 +468,28 @@ picture; the pull is otherwise the same. Before it captures a picture, the app c
 else is drawn over it, such as a bar fixed to the window, a chat button or a tooltip; it moves the
 figure higher or lower in the window to clear it, and otherwise leaves a gap that says why.
 
+**Characters that print nothing.** A page can carry characters a reader never sees: soft hyphens
+(places where a long word may break), zero-width spaces and joiners, a left-to-right mark, a word
+joiner, the invisible operators of equation markup. The app leaves them out of everything it keeps,
+table cells and captions included, and out of both documents. A soft hyphen kept in a document
+prints as a hyphen wherever a line happens to break at it, which is a hyphen the code does not
+have; the others print nothing, so a PDF read back never holds them. Either way the PDF check used
+to fail on such a section. Marks that turn text from right to left are kept, because they change
+what is printed. Nothing is put in their place and no visible character is touched.
+
+**A picture taller than a page.** A figure is printed at the size the page shows it, narrowed to
+fit between the margins. One taller than a page is also made smaller, in proportion, so that all of
+it is on one page (at most 8.96 inches of the 9.2 between the margins). Printed at full height it
+was cut across two pages and the picture count failed.
+
+**A chapter with no numbered sections.** The reader tells where the code ends from the box that
+holds the numbered headings. A chapter of referenced standards has one numbered heading, its own,
+and lists everything else under the names of the bodies that publish the standards. Such a chapter
+is read from its heading to the end of the text that shares a box with it, and is marked **Needs
+review** with that reason, so you check where it ends. A chapter that reads as its heading and
+nothing else, and does not say it is reserved, is never saved as a clean pull: it is marked **Needs
+review**, ends with a gap mark, and its page is loaded afresh next time.
+
 **Pages that load as they are read.** A chapter page may arrive in parts: the first sections with
 the page, the rest as the reader scrolls toward the end. A hidden window runs none of the page's own
 scripts that would load them. So before it reads a whole chapter, and before it reads a section when
@@ -477,6 +501,10 @@ page's own scripts fetch the rest of the chapter, as they do for a person readin
 
 - A page is scrolled through once per load. Other sections of it are read without scrolling again.
 - **Pause all**, a site-wide stop, or opening the account window yourself ends the scrolling at once.
+  The same goes for keeping a section's pictures: a pull interrupted there goes back to the queue.
+  It is never saved with the pictures it had not reached turned into gaps.
+- If the account window is closed or hidden while the page is being scrolled, it is shown again,
+  without the focus: a hidden window loads nothing more, and the page would pass for finished.
 - A whole chapter whose page was scrolled to its end ends where the page ends. If the page kept
   loading, offered the rest behind a button, or the window did not draw while it scrolled, the pull
   is still made, marked **Needs review** with that reason, and ends with a gap mark.
@@ -773,6 +801,19 @@ where `<n>` is the number of the last update the old version applied. Things to 
   page, choose **Save page outline**. It saves the page's structure with no text in it. Then use
   **Settings → Advanced → Export diagnostics**. Those two files show a developer what the reader saw.
   [Validating against the live site](docs/live-validation.md) lists the usual causes.
+- **A pull ends "Check failed".** The message names the document, the page, the block and the
+  character. Export diagnostics: `logs.jsonl` has a `job.blocked` line for that pull with the same
+  details under `checks`, and `queue.json` gives every pull's ID so a log line can be matched to it.
+  None of it holds code text.
+- **Lines like `handshake failed … net_error -202` in the terminal.** Chromium prints these when
+  you start the app from a terminal. `-202` means a server presented a certificate that the machine
+  does not trust. The page itself loaded, so it is some other host the page asks for: typically an
+  advertising or analytics host that a company firewall, a DNS filter or security software answers
+  in place of, with a certificate of its own. CodePull refuses such a connection, as a browser does,
+  and never works around it. To see which hosts they are, export diagnostics and look for
+  `page.requests_failed` in `logs.jsonl`: each entry gives the host, the error and the kind of
+  resource (never a path). If the kind is `image` and the host is one the code's own figures come
+  from, those figures arrive as gaps; ask whoever runs the network to trust or allow that host.
 - **Sign-in is not noticed.** Open the site's user menu in the account window, leave it open, and
   choose **Done**. The Accounts screen shows the result and the reason.
 - **A screen says it could not be shown.** Nothing was changed. Choose **Try again**, or go to another
@@ -809,7 +850,7 @@ with invented text, and against a recorded Claude.
 | `npm run test:visual` | The screenshot fallback with a recorded Claude: numbered marks, refused links, a linked chapter, a wrong start refused by the reader, the pull saved for review |
 | `npm run test:workflow` | The whole product with a recorded Claude: request, question, project plan, approval, cross-references, bundle and its combined PDF, a reissue pass that loads no page, library pulls combined into one PDF and into a folder (order, records, the same bytes twice, a name that cannot become a path), and deleting all content while the key, settings, accounts and sign-ins stay |
 | `npm run test:review` | The screens, including saving and forgetting a password, ticking library pulls (Shift ranges, ticks kept through a search) and combining them (code order, a subsection flagged inside its section, a row moved by hand, the saved file), the screenshot-fallback switch, a whole code drafted with its estimate, the home lists folded and cleared, the brand and breadcrumb leading home, and checking for updates against a recorded GitHub (a check that cannot connect, the latest version, a newer release and its download page) |
-| `npm run test:fidelity` | What the page prints is what the documents print: the formatting checklist, keep-with-next pagination (equations kept with their "For SI:" and "where" lines), figures and equations as pictures (never with a fixed bar drawn over them), whole chapters and appendices, pages that load as they are scrolled (and one that takes text away, refused), a page read while a slow picture is still arriving (a section waiting only for its own picture, and a new load during capture stopping the pull), reproducible documents and a reissue pass, review pictures, site chrome inside a section, table cell alignment, and wide, long and spanned tables. Each document is read back: the PDF with pdf.js (fonts, sizes, positions), the Word file as XML |
+| `npm run test:fidelity` | What the page prints is what the documents print: the formatting checklist, keep-with-next pagination (equations kept with their "For SI:" and "where" lines), figures and equations as pictures (never with a fixed bar drawn over them), whole chapters and appendices, pages that load as they are scrolled (and one that takes text away, refused), a page read while a slow picture is still arriving (a section waiting only for its own picture, and a new load during capture stopping the pull), reproducible documents and a reissue pass, review pictures, site chrome inside a section, table cell alignment, wide, long and spanned tables, characters that print nothing (soft hyphens in table cells and captions among them, also in a tree read before they were left out), a picture taller than a page printed whole on one, a chapter with no numbered sections read to its end, a chapter that reads as its heading alone never saved as a clean pull, and a page's failed requests recorded by host. Each document is read back: the PDF with pdf.js (fonts, sizes, positions), the Word file as XML |
 
 Every rule in [What it never does](#what-it-never-does) has a test named for it. Search `test/` for
 `rule_R`.

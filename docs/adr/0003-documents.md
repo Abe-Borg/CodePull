@@ -44,6 +44,52 @@ block once and the Word file must place each once. An image block whose picture 
 bytes do not match its checksum, fails V7 before anything is rendered, so a picture is never dropped
 without trace.
 
+### What a failed check reports
+
+"The documents did not match" was all a blocked pull said, and all the log held, so three chapters
+that failed V2 on every run could not be diagnosed from an export of the diagnostics (30 November
+2026). A failed V2 or V3 now reports where the first difference is and what kind it is:
+
+- the page of the PDF, and the block of the tree whose text holds that place (`blockId`, `blockType`);
+- the character on each side, named without repeating text: a letter or a digit only as "letter" or
+  "digit", a space as "space", anything else by its code point (`U+00AD`, `U+002D`). The code point
+  is what tells a soft hyphen from a hyphen, or shows a character that prints nothing;
+- for a bad footer, the first page whose bottom margin did not hold its number alone; for pictures,
+  how many the document draws against how many the section holds.
+
+`explainFailure` makes the sentence shown on the pull from those, and the queue logs them on
+`job.blocked` (`failedChecks`). Rule: details hold IDs, numbers and character codes, never a piece
+of code text.
+
+A failed document check is CodePull's own step failing on a page that was read. It does not count
+toward the three pulls in a row that stop an account, and a retry, which reads the same page, ends
+the same way; the message says so.
+
+### Characters that print nothing
+
+Three ways to fail V2 alone, with V1 and V3 passing, were reproduced with invented pages:
+
+- A **soft hyphen** (U+00AD) in a table cell or a caption. The reader removed it from running text
+  but kept it in cells and captions. In a narrow column Chromium broke the line there and printed a
+  hyphen; the PDF read back with a hyphen the tree did not have. The Word check removes soft hyphens
+  before comparing, so it passed.
+- An **invisible format character** anywhere: a left-to-right mark, a word joiner, the invisible
+  operators of equation markup. They print nothing, so the PDF read back without them while the
+  tree still held them.
+- A **picture taller than a page** (see Pictures).
+
+`UNPRINTED` (`src/document/tree.ts`) is the one class of such characters. The reader leaves them out
+of everything it keeps, the comparisons leave them out, and both renderers leave them out, so a
+tree read earlier prints the same way. A document must not print a hyphen the code does not have,
+and cannot print what has no glyph. Nothing visible is in the class, and no mark that turns text
+from right to left: those change what is printed, and a page that used one would be refused by V2,
+with the code point named.
+
+Every other character tried, about 3,400 from Latin-1 through the mathematical alphanumerics, in
+plain, bold, italic, superscript and subscript, reads back the same, with two kinds of exception
+that code text does not use: letters such as ĩ that the fallback font draws as two glyphs, and a
+spacing accent such as ´ set in italics.
+
 ## Pagination
 
 Added 19 November 2026. Some lines must not end a page alone.
@@ -95,6 +141,13 @@ text checks are the same.
 An image block prints at the size the page showed it, in CSS pixels (96 to the inch), narrowed only to
 fit between the margins, in both documents. Its bytes live beside the tree as
 `images/<sha256>.png`; `.pull.json` lists each image block with its checksum.
+
+A picture taller than a page is also made smaller, in proportion, so that all of it is on one page:
+at most 860 CSS pixels of the 883 between a Letter page's top and bottom margins (`pictureScale`).
+At its full height Chromium cut it across two pages, the PDF painted it twice, and V2's count of
+pictures failed. A picture can only be that tall when the account window is: the capture keeps an
+element only if all of it fits in the window, so this arises with a maximised window on a tall
+screen. A picture no taller than a page prints exactly as before, to the byte.
 
 ## Reproducible documents and reissue
 
