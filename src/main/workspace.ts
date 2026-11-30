@@ -524,7 +524,9 @@ export class Workspace implements Omit<Bridge, 'subscribe'> {
       } catch {
         // No page yet.
       }
-      if (!this.adapter.allowedHosts.includes(host) || this.driver.isLoading(accountId)) {
+      // A page that is read in is checked even while its pictures are still arriving: a page
+      // whose loading never quite ends would otherwise never be checked at all.
+      if (!this.adapter.allowedHosts.includes(host) || !this.driver.pageReady(accountId)) {
         confirmed = 0;
         return;
       }
@@ -1297,7 +1299,8 @@ export class Workspace implements Omit<Bridge, 'subscribe'> {
         this.browsing.delete(a.id);
         await this.driver.closeAccount(a.id, true);
         this.store.setAccountStatus(a.id, 'needs_login');
-        this.store.session(a.id, 'unknown', 'Browser data cleared. Sign in again.');
+        // The cookies are gone, so the sign-in proved before is gone with them.
+        this.store.session(a.id, 'unknown', 'Browser data cleared. Sign in again.', { forget: true });
         break;
       case 'remove':
         // The database first: it refuses while the account has open pulls, and then nothing of

@@ -115,6 +115,8 @@ export interface Account {
   /** needs_login | ok | expired | blocked | unconfirmed */
   status: string;
   checkedAt?: string;
+  /** When a page last proved this account signed in, while nothing since has said otherwise. */
+  confirmedAt?: string;
   sessionCheckReason?: string;
   /** True while the sign-in window for this account is visible. */
   windowOpen?: boolean;
