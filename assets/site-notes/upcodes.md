@@ -36,6 +36,7 @@ Adoptions change. Treat these as places to look first, never as facts.
 
 ## Other things to know
 
+- A code's contents may list a chapter or annex greyed out, with no page, such as NFPA 70's informative annexes. The site does not host it, so it cannot be pulled. Say so instead of searching for it.
 - Section text may carry extract locators such as `[20:9.2.3.4]`. They point into another standard (here NFPA 20). They are listed for the reader and are not pull targets.
 - The site shows controls and promotions around the text (diagrams, comparison tools, trial offers). The software strips them. They are never a reason to buy or sign up for anything.
 - A page that shows a sign-in form, a paywall or a verification challenge is a stop. Report it. Do not look for another way in.

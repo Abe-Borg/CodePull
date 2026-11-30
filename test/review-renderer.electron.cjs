@@ -2063,13 +2063,20 @@ async function exercise() {
       await t.click('Read the contents');
       await t.waitFor('the drafted whole-code plan', () => t.find('[aria-label="Whole code"]'));
       t.expect([
-        'The contents of example-mechanical-code-2024 (2024) list 7 chapters',
+        'The contents of example-mechanical-code-2024 (2024) list 8 chapters',
         '6 to pull, one PDF each, in order; 1 reserved',
+        '1 listed with no page, which the site does not host and which stay gaps',
         '6 chapters selected',
         /6 chapters will be read from UpCodes: about \d+ (?:minutes|seconds) at your pacing/,
       ]);
       t.expect(
-        ['Chapter 3 [Reserved]', 'Reserved', 'Appendix A Sample Appendix'],
+        [
+          'Chapter 3 [Reserved]',
+          'Reserved',
+          'Appendix A Sample Appendix',
+          'Informative Annex B Sample Guidance',
+          'Not hosted',
+        ],
         t.find('[aria-label="Whole code"]'),
       );
       if (!t.button('Approve and queue') && !t.find('button', (el) => /Approve/.test(t.text(el))))

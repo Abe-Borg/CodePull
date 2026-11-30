@@ -93,6 +93,7 @@ export const plan = z.object({
             title: z.string().max(200),
             url: viewerUrl,
             contents: z.enum(['text', 'reserved', 'gap']),
+            unlinked: z.boolean().optional(),
             itemId: z.string().optional(),
           }),
         )

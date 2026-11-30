@@ -35,6 +35,7 @@ The tree is built only when the two agree letter for letter.
 | Hidden or icon-font text | Set aside, counted in the comparison |
 | Tables | Parsed, with each cell's formatting runs. A nested or graphical table becomes a gap |
 | Figures, diagrams, equations (`svg`, `img`, `canvas`, `picture`, MathML) | Kept as the picture the page drew (see below). A gap when it cannot be captured |
+| A picture that has not finished loading | A pending gap, never an icon however small its box: the page is scrolled through and read again (see below) |
 | Video, frames, embedded objects | Gap |
 | Promotion boxes, product carousels, badges, cards of related pages inside a section | Never read (see below) |
 | List markers drawn by CSS counters | Resolved from the laid-out page, with their italics or bold |
@@ -54,6 +55,10 @@ Added 19 November 2026. The reader records formatting as the page prints it, fro
 - A marker keeps its styling: the italics of an amended heading's marker, of a number printed at the
   start of an item, and of a `::marker` or `::before` counter, read from the pseudo-element's computed
   style. A titled paragraph records whether its period or colon sits inside the italic title.
+- Added 30 November 2026: a table cell keeps the alignment of the block that holds its text, from
+  computed `text-align`: centred, to the right (`right`, `-webkit-right`, or `end` in left-to-right
+  text), or, when absent, from the left. A header cell the browser centres by its own style is
+  centred, as it shows. Text in a block inside the cell takes that block's alignment.
 
 ## Site chrome inside a section
 
@@ -74,6 +79,62 @@ could be inside:
 What is set aside still counts in the comparison with Chromium's reading of the range. These rules
 are drawn from invented fixtures and have not been checked against the live site.
 
+## Pages that load as they are read
+
+Added 30 November 2026. The owner's notes from pulling by hand say to open a chapter, "scroll to the
+end so the whole page loads", and only then copy it: a long chapter page may hold only its first part
+when it loads, and fetch the rest as the reader scrolls toward the end. A reader that took the page
+as loaded would read the first part of a chapter and stop there. Chromium's own reading of the same
+range would agree with it, because the rest is not in the document at all, so the comparison could
+not catch it.
+
+Measured in Electron: a window that is hidden runs no `requestAnimationFrame`, no `scroll` event and
+no `IntersectionObserver` callback, even with background throttling off, while the same window shown
+without focus runs all three. A page that loads as it is read therefore loads nothing more in a
+hidden window, whatever is scrolled.
+
+**Decision.** Before a whole chapter is read, and before a section is read when the section, its end
+(the next heading) or one of its pictures is not on the part of the page loaded so far, the page is
+scrolled through once (`loadWholePage`):
+
+- The window is shown without focus, as for a picture, and hidden again afterwards.
+- From the top, the text is moved down most of a screen at a time (`scrollStep`): the document, or
+  the box around the printed headings when the document itself does not scroll. After each step
+  that changed the page, it waits for the page to settle.
+- The end counts only when it stays the end: at the bottom, after a wait, twice with no change.
+  Pictures passed on the way are given a moment to arrive. Then the page returns to where it was.
+- The page is complete only if frames were drawn while it scrolled (a window that draws nothing runs
+  none of the page's loader, so an unchanged page proves nothing there) and no control at the end
+  offers the rest ("Load more", "Show more", "Continue reading"). Otherwise the pull is read as the
+  page stands, marked for review (`page_not_fully_loaded`).
+- A page that loses its first printed headings, or a fifth of its text, while it scrolls keeps only a
+  window of itself. It is never read in pieces, because pieces can drop or repeat text: the pull
+  stops (`layout_changed`) and says why.
+- It loads no page. A pause, a site-wide stop or the user taking the window ends it between steps,
+  including while it waits for pictures at the end, and it never returns the page to where it was
+  after one of them. It has a time limit (six minutes for a chapter, three for a section).
+- It runs once per page: per load and address. Another page shown by a route inside the open one,
+  as a site's own router may show another chapter, is a page of its own and is scrolled again. A
+  page whose pictures are still arriving is still the same page.
+
+Electron runs a page program only once the page's own load has finished, so a picture that is slow
+from the start has arrived before any program reads the page. A picture that starts loading as it
+comes into view, after the load, can still be arriving at the end of a scroll; that is the case the
+wait for pictures is for.
+
+A whole chapter is the whole of its page. When its page was scrolled through to a complete end, the
+end of the page confirms the end of the chapter (`boundary.pageEnd`), and the document ends with no
+gap mark. A section is never confirmed that way: a section that runs to the end of the page may have
+a next heading the reader did not recognise, so it is still flagged for a person.
+
+**Rejected.** Reading the page window by window as it scrolls and joining the pieces: a join can drop
+or repeat text, and nothing independent checks it. Calling the site's own data requests for the rest
+of the chapter, for the reasons above. Scrolling every section's page before every read: a page that
+holds the section, its end and its pictures is read at once.
+
+These behaviours come from the owner's notes on the live site and from invented fixtures that load
+as they are scrolled; they have not been checked against the live site by an agent.
+
 ## Pictures
 
 Added 19 November 2026. A figure, diagram or equation is kept as the picture the page drew, never
@@ -88,17 +149,43 @@ retyped and never read by a model or by character recognition.
 - A window that was never shown cannot be captured, so the account window is shown without focus for
   the capture and hidden again, as the screenshot fallback does. An empty or blank capture, or any
   failed check, leaves the block a recorded gap whose detail says why.
+- Added 30 November 2026. A picture still loading is waited for, for up to three seconds, before it
+  is measured: until it has arrived, what the window draws there is not the picture. And nothing
+  else may be drawn over it. The page is asked what lies on top at 25 points across the rectangle;
+  anything fixed or stuck to the window, a tooltip or a dialog, or anything placed elsewhere in the
+  page counts as covering it, while something laid out with the picture in its own block, such as a
+  label, does not. A covered picture is moved to the top of the window, then the bottom, then tried
+  once more after half a second. A picture with something else in it is never kept: it stays a gap.
+  The owner's notes for pulling by hand park the pointer away from links "so no tooltip covers
+  text"; a window that appears under the pointer can show a tooltip the same way.
 - The same step keeps a picture of the source region of each block a check will flag, for review
   (decision 3). For that the reader records the position of heading-like lines, bold run-ins, items
   with a missing marker, tables and gaps only, so a long chapter's capture stays small.
 
 ## Whole chapters
 
-Chapter scope reads from a chapter, appendix or annex heading to the next of any of them. A page that
+Chapter scope reads from a chapter, appendix or annex heading to the next of any of them, or, once
+its page was scrolled through to a complete end, to the end of the page (see above). A page that
 prints only a chapter heading is readable when a whole chapter is asked for, so a page that prints
 "Chapter 6 [Reserved]" is recognised as reserved rather than as an unknown layout. Reading a whole
 chapter may take up to 90 seconds instead of 20, and its block and size limits are larger. The
 comparison with Chromium's own reading is the same.
+
+## The contents
+
+Added 30 November 2026. A code's contents page may list a chapter or annex with no link, greyed out,
+as one the site does not host; the owner's notes give NFPA 70's informative annexes as an example. A
+reader that collected only links would leave such an entry out of a whole code without trace.
+
+`contentsEntries` reads the contents in their printed order: each chapter link, and each entry printed
+like a chapter ("Chapter 12", "Appendix B", "Informative Annex C") with no link of its own. Such an
+entry is a list item, a row or a definition anywhere on the page (its own text, without the items
+nested in it), or a label beside the chapter links inside the box that holds them all, but never a
+label printed in the same entry as a chapter link. So a lone hosted chapter beside its unlinked
+annexes, and annexes listed apart from the chapters, are both kept. Such an entry is kept as
+`TocChapter.unlinked`, with its printed designation and label. It has no page, so it never
+becomes an address: the catalog keeps it only in its ordered `listing`, and a whole code records it
+as a gap that is never loaded.
 
 ## Rejected
 

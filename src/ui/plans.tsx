@@ -177,7 +177,8 @@ const contentsLabel = { text: 'To pull', reserved: 'Reserved', gap: 'Cannot plac
 function HarvestSummary({ plan }: { plan: Plan }) {
   const harvest = plan.harvest!;
   const count = (kind: 'text' | 'reserved' | 'gap') =>
-    harvest.chapters.filter((c) => c.contents === kind).length;
+    harvest.chapters.filter((c) => c.contents === kind && !c.unlinked).length;
+  const unhosted = harvest.chapters.filter((c) => c.unlinked).length;
   return (
     <section className="panel" aria-label="Whole code">
       <div className="panel-heading">
@@ -188,8 +189,11 @@ function HarvestSummary({ plan }: { plan: Plan }) {
           The contents of {harvest.codeId} ({harvest.edition}) list{' '}
           {plural(harvest.chapters.length, 'chapter')} and appendices: {count('text')} to pull, one PDF
           each, in order; {count('reserved')} reserved, which get no document
-          {count('gap') ? `; ${count('gap')} that CodePull cannot place` : ''}. Read{' '}
-          {dateTime(harvest.readAt)}.
+          {count('gap') ? `; ${count('gap')} that CodePull cannot place` : ''}
+          {unhosted
+            ? `; ${unhosted} listed with no page, which the site does not host and which stay gaps`
+            : ''}
+          . Read {dateTime(harvest.readAt)}.
         </p>
         <div className="table-wrap">
           <table>
@@ -207,7 +211,7 @@ function HarvestSummary({ plan }: { plan: Plan }) {
                   <td>{c.title}</td>
                   <td>
                     <Badge
-                      value={contentsLabel[c.contents]}
+                      value={c.unlinked ? 'Not hosted' : contentsLabel[c.contents]}
                       tone={
                         c.contents === 'text' ? 'good' : c.contents === 'reserved' ? 'plain' : 'warn'
                       }

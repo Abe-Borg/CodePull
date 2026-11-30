@@ -809,15 +809,28 @@ export class Workspace implements Omit<Bridge, 'subscribe'> {
     const req = harvestRequest.parse(input);
     this.store.account(req.accountId);
     const saved = this.siteCatalog.facts('upcodes', req.jurisdiction, req.codeId);
+    // The whole listing, entries without a page included. One saved before CodePull kept that is
+    // read again.
     const toc =
-      saved?.complete && !saved.stale && saved.chapters.length
-        ? saved.chapters
+      saved?.complete && !saved.stale && saved.listing?.length
+        ? saved.listing
         : await this.pulls.readContents(req.accountId, req.jurisdiction, req.codeId);
-    if (!toc.length)
+    if (!toc.some((c) => !c.unlinked))
       throw Error('The contents of this code list no chapters. Check the code and the jurisdiction.');
     const chapters: HarvestChapter[] = [];
     const items: PlanItem[] = [];
     for (const chapter of toc.slice(0, 400)) {
+      // Listed with no page: the site does not host it. It is recorded as a gap and never loaded.
+      if (chapter.unlinked) {
+        chapters.push({
+          designation: chapter.n.slice(0, 12),
+          title: chapter.title.slice(0, 200),
+          url: codeRootUrl(req.jurisdiction, req.codeId),
+          contents: 'gap',
+          unlinked: true,
+        });
+        continue;
+      }
       const url = chapterUrl(req.jurisdiction, req.codeId, chapter);
       const designation = chapterDesignation(chapter.title, chapter.n);
       const contents = reservedLabel(chapter.title) ? 'reserved' : designation ? 'text' : 'gap';
@@ -872,6 +885,7 @@ export class Workspace implements Omit<Bridge, 'subscribe'> {
     this.log('queue', 'harvest.drafted', {
       chapters: chapters.length,
       reserved: chapters.filter((c) => c.contents === 'reserved').length,
+      unlinked: chapters.filter((c) => c.unlinked).length,
     });
     this.changed();
     return this.store.plan(plan.id);

@@ -126,6 +126,8 @@ function blockHtml(b: Block, images?: TreeImages): string {
                     (cell.colspan ?? 1) +
                     '" rowspan="' +
                     (cell.rowspan ?? 1) +
+                    // Set across the cell as the page sets it: centred or to the right.
+                    (cell.align ? '" style="text-align:' + cell.align : '') +
                     '">' +
                     styled(cell.text, cell.spans ?? []) +
                     '</' +
@@ -154,10 +156,18 @@ function blockHtml(b: Block, images?: TreeImages): string {
 /**
  * A label that must not end a page alone: an "Exception(s):" line or any other lead-in that ends
  * with a colon, such as a list item that introduces the items below it. It moves with what follows.
+ * An equation stays on the page of its "For SI:" form and of the "where" that explains its terms,
+ * and a bare "where" stays with the first term. Only a lower-case "where" counts, as codes print
+ * it there; a sentence that begins "Where" is ordinary text.
  */
-export function keepsWithNext(b: Block): boolean {
-  if (b.type === 'note' || b.type === 'list_item' || b.type === 'paragraph') return /:\s*$/.test(b.text);
-  return false;
+export function keepsWithNext(b: Block, next?: Block): boolean {
+  const text = b.type === 'note' || b.type === 'list_item' || b.type === 'paragraph' ? b.text : '';
+  if (/:\s*$/.test(text)) return true;
+  if (!next) return false;
+  if (/^where$/.test(text.trim())) return true;
+  const following =
+    next.type === 'note' || next.type === 'list_item' || next.type === 'paragraph' ? next.text : '';
+  return /^(?:where\b|For SI\b)/.test(following.trimStart());
 }
 
 let bundledFonts: string | undefined;
@@ -230,7 +240,7 @@ export function treeToHtml(
   const body = blocks.map((b, i) => {
     const indent = (b.type === 'heading' ? Math.max(0, b.depth - 1) : b.depth) * 18;
     const attr = opts.viewer ? ' data-block-id="' + escapeHtml(b.id) + '"' : '';
-    const keep = i < blocks.length - 1 && keepsWithNext(b) ? ' class="kn"' : '';
+    const keep = i < blocks.length - 1 && keepsWithNext(b, blocks[i + 1]) ? ' class="kn"' : '';
     const html =
       '<div' +
       attr +

@@ -108,6 +108,14 @@ original plan and any signed-in notes stay out of the repository (see `.gitignor
 - **Saved site passwords:** page programs in `src/sites/upcodes/sign-in.ts` take field names only;
   `test/security.test.ts` checks it. Sign-in uses `ctx.driver.openSignIn` and `ctx.driver.pace` so
   it is paced and halted like any load. Never retry a failed sign-in by itself.
+- **A hidden window runs nothing.** No scroll event, frame or `IntersectionObserver` callback fires
+  in a hidden account window, so a page that loads as it is read loads nothing there, and a lazy
+  picture never arrives. Whatever must make the page load or draw shows the window without focus
+  first (`loadWholePage`, `captureElements`, `look`). A page counts as whole only when
+  `loadWholePage` says `complete`: the end stayed the end, frames were drawn, nothing offered more.
+  Never read a page that took text away while it scrolled, and never join pieces of one.
+- **A contents entry with no link has no page.** `TocChapter.unlinked` entries live only in the
+  catalog's `listing` and in a whole code's record as gaps. Never turn one into an address.
 - **Screenshot fallback:** Claude's tools there are pointing tools only (`src/agent/visual.ts`). Any
   page it leads to is checked with `permittedAutomated` and loaded through the paced driver; the text
   is read by `captureSelection`. A hidden window paints nothing, so `driver.look` shows it without

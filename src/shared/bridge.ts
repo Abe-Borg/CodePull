@@ -55,6 +55,11 @@ export interface HarvestChapter {
   url: string;
   /** What the contents say: a chapter to pull, a reserved one (no document), or one CodePull cannot place. */
   contents: 'text' | 'reserved' | 'gap';
+  /**
+   * The contents list it with no page link: the site does not host it. A gap, never loaded; its
+   * `url` is the contents page that lists it.
+   */
+  unlinked?: boolean;
   /** The plan item that pulls it, for a chapter to pull. */
   itemId?: string;
 }
