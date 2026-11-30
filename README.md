@@ -93,6 +93,9 @@ It runs on Windows, macOS and Linux. Windows is the main target.
   section of the same code, the plan can add it.
 - **Remembers.** Every pull goes into a searchable library. Ask for the same section again and you get
   the saved copy, with its date, unless you ask for a fresh one.
+- **Combines what you pick.** Tick pulls in the library and combine them into one PDF with a contents
+  page, sorted by code and section number or in an order you set. Each section keeps its verified
+  pages, unchanged.
 - **Delivers a bundle.** A plan exports as a folder: the documents, one combined PDF of all of them,
   an index with every reason, a report of gaps and anything that was not pulled, the project facts,
   and a manifest.
@@ -290,8 +293,12 @@ pulls are done, choose **Export bundle** and pick a folder. You get:
 
 The combined PDF holds each section's verified pages unchanged, so each section keeps its own page
 numbers. The contents page lists the section numbers and headings, the code each is from, and the page
-of the combined file it starts on. It holds no reasons, dates or sources; those stay in the index.
-After merging, the app compares every page with the same page of its section's own PDF.
+of the combined file it starts on. A subsection is named by its full number (§ 695.4(B), although its
+own heading prints only "(B)"), and a chapter, article or appendix by its own heading (Chapter 9). It
+holds no reasons, dates or sources; those stay in the index. After merging, the app compares every
+page with the same page of its section's own PDF. The same documents in the same order give the same
+file, byte for byte. Pulls from the library can be combined the same way without a plan: see
+[Combine pulls into one PDF](#combine-pulls-into-one-pdf).
 
 **Save ZIP** packs a bundle into one file after checking that nothing in it has changed.
 
@@ -375,6 +382,45 @@ only some parts (with your reason, which is recorded), or remove it.
 **Export index** writes a spreadsheet of what you hold: code, edition, jurisdiction, section, date and
 account. It contains no code text. **Prune history** drops old versions beyond the number you keep.
 Removed pulls go to a trash you empty yourself.
+
+### Combine pulls into one PDF
+
+Tick the pulls you want in the library. The box in the header ticks every row shown, and Shift-click
+ticks every row between the one you ticked last and this one. Ticks stay while you search and filter;
+the bar at the bottom says how many are ticked and how many the search or filters hide. **Clear**
+unticks them all. With two or more ticked, choose **Combine into one PDF…**.
+
+The dialog shows the sections in the order the PDF will hold them, with a picture of the contents page
+and the page each section starts on:
+
+- **Order.** **By code and section number** is the default: jurisdiction, then code (alphabetical by
+  title), edition, chapter, then section number read as numbers, so 903.3 comes before 903.3.1.1,
+  903.3.1.1 before 913.2, and 913.2 before 1001.1. The chapter is the one the section's header line
+  names, so an I-code § 903.2 sorts inside Chapter 9, ahead of Chapter 10. A chapter pull goes ahead of
+  its own sections, and a partial pull after the whole section. **In the order you ticked them** keeps
+  your ticking order. Drag a row, or use its arrows, and the order becomes **Your order**; **Sort by
+  code and section again** goes back.
+- **Text printed twice.** A ticked pull whose text another ticked pull already holds is flagged: a
+  section inside a chapter you ticked, a subsection inside its section, a partial pull beside the
+  whole section. **Leave it out** unticks it. Pulls from another code, edition or text basis are never
+  flagged, and a partial pull is never treated as holding another.
+- **Before you save.** Pulls that still need review, pulls older than your staleness setting, and pulls
+  from more than one jurisdiction are pointed out. They are combined as they are.
+- **Save as.** **One PDF** writes the PDF where you choose, with a `.pull.json` of the same name beside
+  it: the combined file's checksum, pages and order, and for each section the page it starts on and
+  its full record (source address, pull date, account, checks, checksums). **A folder** makes a folder
+  laid out like a plan's bundle: `COMBINED-with-contents.pdf`, `pdf/` with each section's PDF and
+  `.pull.json`, `docx/` with each section's Word document, all named in the PDF's order (`01-…`), an
+  `INDEX.md` table and a `manifest.json`. A folder of the same name is never replaced; the new one gets
+  `_2`.
+- **File name.** It names the file or folder only. Nothing you type is printed in the PDF.
+
+The combined PDF is made exactly as a bundle's: a contents page, then each section's verified pages
+unchanged, bookmarked by section, and every page compared with the same page of the section's own PDF
+before it is saved. Nothing is loaded from the site. Saving over an existing PDF needs your
+confirmation in the save window. **Show in folder** on the notice that follows opens where it went.
+
+There is no combined Word file: a section's Word document is in the folder, one per section.
 
 ## How pulls run
 
@@ -703,8 +749,8 @@ with invented text, and against a recorded Claude.
 | `npm run test:automation` | Pulls through the queue: finding pages, pacing, chapter reuse, every stop, signing in again with a saved password (and stopping on a refused password, a verification code or a repeat sign-out), capture by hand, a whole code chapter by chapter with its chapter index, crash recovery |
 | `npm run test:batch` | Twenty sections on one account, paused and closed twice mid-run, and a combined PDF of all twenty |
 | `npm run test:visual` | The screenshot fallback with a recorded Claude: numbered marks, refused links, a linked chapter, a wrong start refused by the reader, the pull saved for review |
-| `npm run test:workflow` | The whole product with a recorded Claude: request, question, project plan, approval, cross-references, bundle and its combined PDF, a reissue pass that loads no page, and deleting all content while the key, settings, accounts and sign-ins stay |
-| `npm run test:review` | The screens, including saving and forgetting a password, the screenshot-fallback switch, a whole code drafted with its estimate, the home lists folded and cleared, the brand and breadcrumb leading home, and checking for updates against a recorded GitHub (a check that cannot connect, the latest version, a newer release and its download page) |
+| `npm run test:workflow` | The whole product with a recorded Claude: request, question, project plan, approval, cross-references, bundle and its combined PDF, a reissue pass that loads no page, library pulls combined into one PDF and into a folder (order, records, the same bytes twice, a name that cannot become a path), and deleting all content while the key, settings, accounts and sign-ins stay |
+| `npm run test:review` | The screens, including saving and forgetting a password, ticking library pulls (Shift ranges, ticks kept through a search) and combining them (code order, a subsection flagged inside its section, a row moved by hand, the saved file), the screenshot-fallback switch, a whole code drafted with its estimate, the home lists folded and cleared, the brand and breadcrumb leading home, and checking for updates against a recorded GitHub (a check that cannot connect, the latest version, a newer release and its download page) |
 | `npm run test:fidelity` | What the page prints is what the documents print: the formatting checklist, keep-with-next pagination, figures and equations as pictures, whole chapters and appendices, reproducible documents and a reissue pass, review pictures, site chrome inside a section, and wide, long and spanned tables. Each document is read back: the PDF with pdf.js (fonts, sizes, positions), the Word file as XML |
 
 Every rule in [What it never does](#what-it-never-does) has a test named for it. Search `test/` for
@@ -730,7 +776,7 @@ systems.
 | `src/browser` | Account windows, navigation rules, pacing |
 | `src/sites` | The contract a code site must meet, and the UpCodes module |
 | `src/extract` | The page reader, the builder that turns lines into a section tree, and the screenshot marks |
-| `src/document` | The section tree, PDF and Word rendering (pictures, fitted tables, keep-with-next), verification, reproducible output, the combined bundle PDF |
+| `src/document` | The section tree, PDF and Word rendering (pictures, fitted tables, keep-with-next), verification, reproducible output, the combined PDF of a bundle or of pulls from the library |
 | `src/pull` | The pull procedure: find the page, read, verify, stage; a reserved chapter ends here with no document |
 | `src/queue` | The scheduler |
 | `src/agent` | The Claude tool loop: prompts, tools, limits, safety checks, and the screenshot fallback's navigator |
@@ -759,5 +805,7 @@ Each of these is optional or later work in the plan this app was built from.
 | A figure taller or wider than the account window | It stays a gap. Capture by hand with the window enlarged, or compare with the page |
 | Automatic updates | **Settings → About → Check for updates** says when a newer version is out and opens its download page. Downloading and running the installer is yours to do: the installer is not signed, so the app does not install anything by itself, and it never checks unless you ask |
 | A signed installer | Windows SmartScreen warns the first time. Signing needs a code-signing certificate bought in your name or your company's |
+| One Word file of combined pulls | **Combine into one PDF…** makes one PDF. Its **A folder** choice holds each section's Word document, one per section |
+| Saved selections of library pulls | Tick the pulls again, or put the sections in a plan, which keeps them together and can be exported again |
 | Encryption of the library | Files are protected by your operating-system account |
 | A second code site | The contract is in place. See [Adding a code site](docs/adding-a-site.md) |

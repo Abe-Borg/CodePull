@@ -14,6 +14,7 @@ const { Store } = require('../dist/db/store');
 const { Workspace } = require('../dist/main/workspace');
 const { sanitizeError } = require('../dist/agent');
 const { pacingLimits, budgetLimits } = require('../dist/shared/validation');
+const { pageTexts } = require('../dist/document/combine');
 const fixture = require('./fixtures/site.cjs');
 const { createOldWorkspace } = require('./fixtures/old-workspace.cjs');
 
@@ -405,6 +406,9 @@ async function exercise() {
     'library',
     'exportPull',
     'exportIndex',
+    'combinePreview',
+    'combine',
+    'revealCombined',
     'bundle',
     'reissue',
     'revealBundle',
@@ -1748,6 +1752,105 @@ async function exercise() {
       t.plainCopy();
     });
     await shot('05-library.png');
+    // Ticked pulls combined into one PDF: sorted by code and section, a pull inside another one
+    // flagged, the order changed by hand, and the file saved where the user chose.
+    const library = (await ws.state()).pulls.filter((p) => !p.isSample);
+    const electrical = (section) =>
+      library.find(
+        (p) =>
+          p.target.codeId === 'example-electrical-code-2022' &&
+          p.target.scope !== 'custom' &&
+          (section instanceof RegExp ? section.test(p.target.section) : p.target.section === section),
+      );
+    const ids = {
+      whole: electrical('695.4').id,
+      part: electrical(/^695\.4\(/),
+      standby: electrical('700.12').id,
+      fire: fire.id,
+    };
+    ids.partLabel = '§ ' + ids.part.target.section;
+    ids.part = ids.part.id;
+    const combinedFile = path.join(workDir, 'library-combined.pdf');
+    dialog.showSaveDialog = async () => ({ canceled: false, filePath: combinedFile });
+    await ui(async (ids) => {
+      const t = window.t;
+      const box = (id) => t.find('tbody tr[data-pull="' + id + '"] input[type="checkbox"]');
+      const rows = t.all('tbody tr');
+      rows[0].querySelector('input').click();
+      rows[2]
+        .querySelector('input')
+        .dispatchEvent(new MouseEvent('click', { bubbles: true, shiftKey: true }));
+      await t.waitFor('a range ticked with Shift', () => t.has('3 pulls ticked'));
+      if (!rows.slice(0, 3).every((row) => row.querySelector('input').checked))
+        throw Error('Shift-click did not tick the rows between.');
+      await t.click('Clear');
+      await t.waitFor('every tick cleared', () => !t.has('ticked'));
+      for (const id of [ids.standby, ids.whole, ids.part, ids.fire]) box(id).click();
+      await t.waitFor('four ticked pulls', () => t.has('4 pulls ticked'));
+      t.type(t.find('input[type="search"]'), 'standby samples');
+      await t.waitFor('ticks kept through a search', () =>
+        /4 pulls ticked \d not shown by the search or filters/.test(t.text(document.body)),
+      );
+      t.type(t.find('input[type="search"]'), '');
+      await t.waitFor('the full list', () => t.all('tbody tr').length >= 10);
+      await t.click('Combine into one PDF…');
+      await t.waitFor('the combine dialog', () =>
+        t.find('h2', (el) => t.text(el) === 'Combine 4 pulls into one PDF'),
+      );
+      const order = () => t.all('.combine-row').map((li) => li.dataset.pull);
+      const expectOrder = (label, wanted) => t.waitFor(label, () => order().join() === wanted.join());
+      await expectOrder('the code order', [ids.whole, ids.part, ids.standby, ids.fire]);
+      t.expect([
+        ids.partLabel + ' is already inside § 695.4',
+        'Its text would print twice.',
+        '§ 903.4 was pulled more than 30 days ago.',
+        'california · Example Electrical Code 2022',
+        ids.partLabel + ' Connection Through Sample Means',
+        'Contents page, as it will print',
+        /Bookmarks 5/,
+        /1 section would print twice/,
+      ]);
+      if (t.all('.combine-paper tr').length !== 4) throw Error('The contents page lists no 4 rows.');
+      t.type(t.control('Order'), 'ticked');
+      await expectOrder('the ticked order', [ids.standby, ids.whole, ids.part, ids.fire]);
+      await t.click('Move § 903.4 up');
+      await expectOrder('the moved row', [ids.standby, ids.whole, ids.fire, ids.part]);
+      if (t.control('Order').value !== 'custom') throw Error('A moved row is not "Your order".');
+      t.expect('Sort by code and section again');
+      await t.click('Leave it out');
+      await t.waitFor('the inner pull left out', () =>
+        t.find('h2', (el) => t.text(el) === 'Combine 3 pulls into one PDF'),
+      );
+      await expectOrder('the order without it', [ids.standby, ids.whole, ids.fire]);
+      if (t.has('would print twice')) throw Error('The warning stayed.');
+      t.plainCopy();
+    }, ids);
+    await shot('05b-library-combine.png');
+    await ui(async () => {
+      const t = window.t;
+      await t.fill('File name', 'Library combine check');
+      await t.click('Combine and save…');
+      await t.waitFor('the saved PDF', () => t.has('Saved library-combined.pdf.'));
+      t.expect(['3 sections', 'each page checked', '3 pulls ticked']);
+      if (!t.button('Show in folder')) throw Error('No way to find the saved PDF.');
+      await t.idle();
+      t.plainCopy();
+      await t.click('Clear');
+      await t.click('Dismiss');
+      await t.waitFor('the notice dismissed', () => !t.has('Saved library-combined.pdf.'));
+    });
+    const combinedPages = await pageTexts(fs.readFileSync(combinedFile));
+    const contentsPage = combinedPages[0];
+    assert.ok(
+      contentsPage.indexOf('§ 700.12') < contentsPage.indexOf('§ 695.4') &&
+        contentsPage.indexOf('§ 695.4') < contentsPage.indexOf('903.4'),
+      'the PDF follows the order set in the dialog: ' + contentsPage,
+    );
+    assert.ok(!contentsPage.includes('Library combine check'), 'the file name is not printed');
+    assert.equal(
+      JSON.parse(fs.readFileSync(combinedFile.replace(/\.pdf$/, '.pull.json'), 'utf8')).order,
+      'custom',
+    );
     await ui(async () => {
       const t = window.t;
       // The whole § 695.4 cites § 700.12, which the plan pulled.
@@ -2193,7 +2296,7 @@ async function exercise() {
         'model text, a narrowed subsection with its note, a cross-reference queued from the viewer, a Claude question ' +
         'answered with an option, a project plan with a corrected fact, a re-plan, edits and approval, queue progress, ' +
         'expired sign-in with Sign in and Retry, explicit re-assignment, the site-paused banner and Resume, Pause all, ' +
-        'the pacing countdown, cancelling a running pull, capture by hand, library badges and clean-up, ' +
+        'the pacing countdown, cancelling a running pull, capture by hand, library badges and clean-up, ticking and combining library pulls into one PDF, ' +
         'a limit question, stopping and restarting a request, a refused credential, the sample, a finished plan and ' +
         'its bundle, the other account actions with a saved password, a whole code drafted with its estimate, checking for updates, diagnostics, the app without a key, ' +
         'the home lists folded and cleared, the brand and breadcrumb leading home, a workspace that began in ' +

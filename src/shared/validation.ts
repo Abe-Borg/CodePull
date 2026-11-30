@@ -2,6 +2,7 @@ import { canonicalSection } from './section';
 export { canonicalSection } from './section';
 import { z } from 'zod';
 import type { Budgets, Pacing, Settings } from './bridge';
+import { COMBINE_MAX } from './combine';
 
 export const id = z.uuid();
 const slug = z
@@ -107,6 +108,19 @@ export const harvestRequest = z.object({
   accountId: id,
   includeDocx: z.boolean(),
 });
+/** Pulls to combine into one PDF, in the order the PDF holds them. */
+export const combineRequest = z
+  .object({
+    pullIds: z
+      .array(id)
+      .min(2)
+      .max(COMBINE_MAX)
+      .refine((ids) => new Set(ids).size === ids.length, 'names a pull twice'),
+    order: z.enum(['code', 'ticked', 'custom']),
+    format: z.enum(['pdf', 'folder']),
+    name: z.string().trim().min(1).max(100),
+  })
+  .strict();
 export const draft = z.object({
   mode: z.enum(['quick', 'project']),
   request: z.string().trim(),

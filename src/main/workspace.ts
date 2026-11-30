@@ -43,6 +43,7 @@ import type {
   UpdateCheck,
 } from '../shared/bridge';
 import {
+  combineRequest,
   draft as draftSchema,
   harvestRequest,
   id,
@@ -65,6 +66,7 @@ import { Catalog } from '../sites/catalog';
 import { getSiteAdapter } from '../sites/registry';
 import { createAgentServices } from './agent-services';
 import { Library, type ReissueOutcome } from './library';
+import type { CombinePreview, CombineResult } from '../shared/combine';
 import { SitePasswords } from './site-passwords';
 import { clientFor } from '../agent/client';
 import { lookForSection, VISUAL_LIMITS } from '../agent/visual';
@@ -140,6 +142,8 @@ export class Workspace implements Omit<Bridge, 'subscribe'> {
   /** The last update check this session. Nothing checks until the user asks. */
   private updateCheck?: UpdateCheck;
   private updateChecking?: Promise<UpdateCheck>;
+  /** The combined PDF or folder written last, for Show in folder. Kept for this session only. */
+  private combined?: { path: string; format: 'pdf' | 'folder' };
   constructor(
     readonly store: Store,
     private dataDir: string,
@@ -1514,6 +1518,52 @@ export class Workspace implements Omit<Bridge, 'subscribe'> {
     if (d.canceled || !d.filePath) return false;
     await fs.writeFile(d.filePath, this.libraryService.index());
     return true;
+  }
+  /** What the combine dialog shows for the ticked pulls. Nothing is written. */
+  async combinePreview(pullIds: unknown): Promise<CombinePreview> {
+    const ids = combineRequest.shape.pullIds.parse(pullIds);
+    for (const pullId of ids) this.store.pullRow(pullId);
+    return this.libraryService.combinePreview(ids);
+  }
+  /**
+   * Ticked pulls in one PDF, in the order the screens give, after the user chooses where. Resolves
+   * to null when they cancel.
+   */
+  async combine(request: unknown): Promise<CombineResult | null> {
+    const input = combineRequest.parse(request);
+    for (const pullId of input.pullIds) this.store.pullRow(pullId);
+    const chosen =
+      input.format === 'pdf'
+        ? await dialog.showSaveDialog({
+            title: 'Save the combined PDF',
+            defaultPath:
+              (input.name.replace(/[<>:"/\\|?*\x00-\x1f]+/g, '-').replace(/^[.\s-]+/, '') ||
+                'Combined') + '.pdf',
+            filters: [{ name: 'PDF', extensions: ['pdf'] }],
+            properties: ['showOverwriteConfirmation', 'createDirectory'],
+          })
+        : await dialog.showOpenDialog({
+            title: 'Choose where to make the folder',
+            properties: ['openDirectory', 'createDirectory'],
+          });
+    const dest = 'filePaths' in chosen ? chosen.filePaths[0] : chosen.filePath;
+    if (chosen.canceled || !dest) return null;
+    const result = await this.libraryService.combine(input.pullIds, input, dest);
+    this.combined = { path: result.path, format: input.format };
+    this.log('library', 'combined', {
+      sections: result.sections,
+      pages: result.pages,
+      format: input.format,
+      order: input.order,
+    });
+    return result;
+  }
+  /** Show the combined PDF or folder written last in the file manager. */
+  async revealCombined() {
+    if (!this.combined) throw Error('Combine some pulls first.');
+    shell.showItemInFolder(
+      this.combined.format === 'pdf' ? this.combined.path : path.join(this.combined.path, 'INDEX.md'),
+    );
   }
   async bundle(planId: string) {
     const p = this.store.plan(id.parse(planId)),

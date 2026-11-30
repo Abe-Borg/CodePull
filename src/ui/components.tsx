@@ -308,11 +308,14 @@ export function Modal({
   close,
   children,
   wide = false,
+  className = '',
 }: {
   title: string;
   close: () => void;
   children: ReactNode;
   wide?: boolean;
+  /** A class of the dialog's own, for one that needs more room than `wide`. */
+  className?: string;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
   useEffect(() => {
@@ -326,7 +329,7 @@ export function Modal({
     <dialog
       ref={ref}
       aria-label={title}
-      className={`dialog ${wide ? 'dialog-wide' : ''}`}
+      className={`dialog ${wide ? 'dialog-wide' : ''} ${className}`}
       onCancel={(e) => {
         e.preventDefault();
         close();
