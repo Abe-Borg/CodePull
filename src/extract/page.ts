@@ -48,6 +48,8 @@ export interface VisibleGap {
   detail: string;
   figure: boolean;
   table?: boolean;
+  /** A picture that had not finished loading when the page was read: it has no size to keep yet. */
+  pending?: boolean;
   /** A picture the main process may capture: where it is, its tag and its printed size. */
   capture?: { path: string; tag: string; width: number; height: number; equation: boolean };
   anchor?: Anchor;
@@ -80,7 +82,11 @@ export interface DomCapture {
   nextText?: string;
   /** `selection`: the user highlighted the range. `located`: the reader found it by its heading. */
   mode?: 'selection' | 'located';
-  boundary?: { confirmed: boolean; next?: string };
+  /**
+   * How the end of the unit was confirmed: by the next printed heading (`next`), or, for a whole
+   * chapter, by the end of a page that was scrolled to its end and loaded nothing more (`pageEnd`).
+   */
+  boundary?: { confirmed: boolean; next?: string; pageEnd?: boolean };
   /** Subsection markers actually cut, when the page has no heading for a deeper marker. */
   narrowedPath?: string[];
   signals?: string[];
@@ -177,6 +183,7 @@ export function domKit() {
     detail: string;
     figure: boolean;
     table?: boolean;
+    pending?: boolean;
     capture?: VisibleGap['capture'];
     cov: number;
   }
@@ -686,12 +693,24 @@ export function domKit() {
         el.localName === 'svg'
           ? Array.from(el.querySelectorAll('text'), (t) => t.textContent ?? '').join(' ')
           : '';
+      // A picture that is still loading has no size of its own yet. Its box says nothing about
+      // whether it is an icon, so it is never set aside for being small.
+      const img =
+        el.localName === 'img'
+          ? (el as HTMLImageElement)
+          : el.localName === 'picture'
+            ? el.querySelector('img')
+            : null;
+      const loading =
+        !!img &&
+        (!img.complete || !img.naturalWidth) &&
+        !!(img.currentSrc || img.getAttribute('src') || img.getAttribute('srcset'));
       const icon =
         hard(el) ||
         !!el.closest(INTERACTIVE + ',a') ||
         el.getAttribute('aria-hidden') === 'true' ||
         el.getAttribute('role') === 'presentation' ||
-        (r.width <= 40 && r.height <= 40);
+        (!loading && r.width <= 40 && r.height <= 40);
       // An equation's characters are selectable text: Chromium reports them, so the reader does too.
       const equation = el.matches('math,[role=math]');
       const own = equation ? (el.textContent ?? '') : svgText;
@@ -703,6 +722,19 @@ export function domKit() {
         return;
       }
       flush();
+      if (loading) {
+        blocks.push({
+          kind: 'gap',
+          el,
+          figure: true,
+          pending: true,
+          detail:
+            'A picture on the page had not finished loading when the section was read. Compare it with the source.',
+          cov: coverage.length,
+        });
+        coverage.push(own);
+        return;
+      }
       const label = equation ? 'equation' : el.localName;
       const picture = el.matches(PICTURE);
       blocks.push({
@@ -755,6 +787,28 @@ export function domKit() {
       return { text, spans: spans.filter((s) => s.end > s.start) };
     }
 
+    /**
+     * How the page sets a cell's text across it: centred, to the right, or (undefined) from the
+     * left. What applies is the alignment of the block that holds the text, inside the cell.
+     */
+    function alignOf(cell: Element): 'center' | 'right' | undefined {
+      let host: Element = cell;
+      const walker = document.createTreeWalker(cell, NodeFilter.SHOW_TEXT);
+      while (walker.nextNode()) {
+        const node = walker.currentNode as Text;
+        if (!node.data.trim() || !node.parentElement) continue;
+        host = boxOf(node.parentElement, cell);
+        break;
+      }
+      const style = cs(host);
+      const value = style.textAlign;
+      const rtl = style.direction === 'rtl';
+      if (/center$/.test(value)) return 'center';
+      if (/right$/.test(value) || (value === 'end' && !rtl) || (value === 'start' && rtl))
+        return 'right';
+      return undefined;
+    }
+
     function table(el: HTMLTableElement) {
       flush();
       if (range && !completeText(el, range))
@@ -803,11 +857,13 @@ export function domKit() {
           const rich = cellText(c);
           // Styling is kept only when the walk reads the very characters Chromium reports.
           const spans = rich.text === text && rich.spans.length ? rich.spans : undefined;
+          const align = text ? alignOf(c) : undefined;
           return {
             text,
             colspan: c.colSpan || 1,
             rowspan: c.rowSpan || 1,
             ...(spans && { spans }),
+            ...(align && { align }),
           };
         });
         (row.parentElement?.tagName === 'THEAD' ? block.header : block.rows).push(values);
@@ -1218,6 +1274,7 @@ export function domKit() {
               detail: b.detail,
               figure: b.figure,
               table: b.table,
+              ...(b.pending && { pending: true }),
               capture: b.capture,
               anchor: anchorOf(b.el),
             },
@@ -1272,8 +1329,17 @@ export function domKit() {
 }
 export type DomKit = ReturnType<typeof domKit>;
 
-/** Automated capture: find the unit by its printed heading and read it through to the next peer. */
-export function readLocated(kit: DomKit, spec: LocateSpec, edition: string): DomCapture | PageError {
+/**
+ * Automated capture: find the unit by its printed heading and read it through to the next peer.
+ * `pageComplete`: the page was scrolled to its end and loaded nothing more, so a whole chapter,
+ * which is the whole of its page, ends where the page's code text ends.
+ */
+export function readLocated(
+  kit: DomKit,
+  spec: LocateSpec,
+  edition: string,
+  pageComplete = false,
+): DomCapture | PageError {
   const root = document.body;
   const { blocks, coverage } = kit.collect(root, null);
   const place = kit.locate(blocks, spec);
@@ -1284,6 +1350,7 @@ export function readLocated(kit: DomKit, spec: LocateSpec, edition: string): Dom
       outline: kit.outlineOf(place.headings),
     };
   let end = place.end;
+  let confirmed = place.confirmed;
   // Stop at the end of the code itself when no later heading bounds the unit.
   if (!place.confirmed) {
     const numbered = place.headings.filter((h) => h.kind !== 'paren').map((h) => blocks[h.index]!.el);
@@ -1291,6 +1358,9 @@ export function readLocated(kit: DomKit, spec: LocateSpec, edition: string): Dom
     for (const el of numbered)
       while (container && !container.contains(el)) container = container.parentElement;
     if (container) while (end > place.start + 1 && !container.contains(blocks[end - 1]!.el)) end--;
+    // Only a whole chapter is bounded by its page. A section that runs to the end of the page may
+    // have a next heading the reader did not recognise, so it stays for a person to confirm.
+    if (spec.scope === 'chapter' && pageComplete) confirmed = true;
   }
   const part = blocks.slice(place.start, end);
   // A whole chapter may hold many thousands of blocks; a section is far smaller.
@@ -1329,7 +1399,11 @@ export function readLocated(kit: DomKit, spec: LocateSpec, edition: string): Dom
     parentSection: parent?.marker,
     followingHeading: nextBlock?.kind === 'text' ? nextBlock.text.slice(0, 180) : undefined,
     mode: 'located',
-    boundary: { confirmed: place.confirmed, next: place.next?.marker },
+    boundary: {
+      confirmed,
+      next: place.next?.marker,
+      ...(confirmed && !place.confirmed && { pageEnd: true }),
+    },
     narrowedPath: spec.scope === 'subsection' ? place.narrowed : undefined,
     signals: [...place.signals, ...kit.listed(part)],
     outline: kit.outlineOf(place.headings),
@@ -1563,14 +1637,143 @@ export function renderProbe(kit: DomKit, quietMs: number) {
 }
 
 /**
+ * Move through the page's text and report how far it reaches, so that a page which loads its text
+ * as it is read can be brought to hold all of it. `top` goes to the start, `next` moves down by most
+ * of a screen, `restore` returns to `y`, `probe` only looks. Scrolling is the only thing it does to
+ * the page; the page's own scripts may load more text as it moves. The text is scrolled where it
+ * scrolls: the document, or the box that holds the code when the document itself does not scroll.
+ */
+export function scrollStep(kit: DomKit, action: 'top' | 'next' | 'restore' | 'probe', y = 0) {
+  const scope = globalThis as unknown as {
+    __codepullScroller?: Element;
+    __codepullLandmarks?: string[];
+    __codepullFrames?: { n: number; until: number; running: boolean };
+  };
+  // Frames drawn while scrolling. A window that draws no frames runs none of the page's scroll
+  // handlers either, so a page that stays the same there proves nothing about its end.
+  const frames = (scope.__codepullFrames ??= { n: 0, until: 0, running: false });
+  frames.until = Date.now() + 2000;
+  if (!frames.running) {
+    frames.running = true;
+    const tick = () => {
+      frames.n++;
+      if (Date.now() < frames.until) requestAnimationFrame(tick);
+      else frames.running = false;
+    };
+    requestAnimationFrame(tick);
+  }
+  const doc = (document.scrollingElement ?? document.documentElement) as Element;
+  const scrolls = (el: Element) =>
+    /auto|scroll|overlay/.test(kit.cs(el).overflowY) && el.scrollHeight > el.clientHeight + 4;
+  let scroller = scope.__codepullScroller;
+  if (!scroller || !document.contains(scroller) || (scroller !== doc && !scrolls(scroller))) {
+    scroller = undefined;
+    if (doc.scrollHeight <= doc.clientHeight + 4) {
+      // The document does not scroll: find the box around the printed headings that does.
+      for (const h of Array.from(document.querySelectorAll(kit.HEADING_TAGS + ',b,strong')).slice(
+        0,
+        400,
+      )) {
+        const t = kit.norm(h.textContent ?? '').slice(0, 60);
+        if (!kit.DOTTED.test(t) && !kit.KEYWORD.test(t)) continue;
+        for (let a = h.parentElement; a && a !== document.body; a = a.parentElement)
+          if (scrolls(a)) {
+            scroller = a;
+            break;
+          }
+        if (scroller) break;
+      }
+    }
+    scroller ??= doc;
+    scope.__codepullScroller = scroller;
+  }
+  const view = scroller === doc ? window.innerHeight : scroller.clientHeight;
+  const go = (top: number) => scroller!.scrollTo({ top, behavior: 'instant' });
+  if (action === 'top') go(0);
+  else if (action === 'next') go(scroller.scrollTop + Math.max(200, Math.floor(view * 0.85)));
+  else if (action === 'restore') go(y);
+  const at = scroller.scrollTop;
+  const height = scroller.scrollHeight;
+  const body = document.body;
+  const text = kit.norm(body?.textContent ?? '');
+  // The first printed headings, noted at the top. A page that loses them while it is scrolled
+  // down keeps only a window of itself, and can never be read whole.
+  if (action === 'top' || !scope.__codepullLandmarks)
+    scope.__codepullLandmarks = Array.from(document.querySelectorAll(kit.HEADING_TAGS))
+      .map((h) => kit.norm(h.textContent ?? '').slice(0, 80))
+      .filter((t) => kit.DOTTED.test(t) || kit.KEYWORD.test(t))
+      .slice(0, 3);
+  const lost = scope.__codepullLandmarks.some((t) => !text.includes(t));
+  let loading = 0;
+  for (const img of Array.from(document.images))
+    if (!img.complete && (img.currentSrc || img.getAttribute('src')) && kit.cs(img).display !== 'none')
+      loading++;
+  // A control at the end of the text that offers the rest of it: the page would not load it by
+  // being scrolled. Looked for only when asked, because a long page holds many links.
+  const MORE = /^(?:(?:load|show|see|view|read)\s+(?:more|all|the rest)|continue reading|next page)\b/i;
+  const more =
+    action === 'probe' &&
+    Array.from(document.querySelectorAll('button,[role=button],a')).some(
+      (c) =>
+        MORE.test(kit.norm(c.textContent ?? '')) &&
+        c.getClientRects().length > 0 &&
+        kit.cs(c).visibility === 'visible' &&
+        !kit.hard(c),
+    );
+  return {
+    y: at,
+    height,
+    view,
+    atEnd: at + view >= height - 2,
+    letters: text.length,
+    elements: body ? body.getElementsByTagName('*').length : 0,
+    loading,
+    more,
+    lost,
+    frames: frames.n,
+  };
+}
+export type ScrollReport = ReturnType<typeof scrollStep>;
+
+/**
  * Bring one element into view and report where it is drawn, for a capture of exactly that
  * rectangle. Scrolling is the only thing it does to the page. Null when the element is gone.
+ * `ready` is false while a picture is still loading: what is drawn then is not the picture yet.
+ * `covered` is true when something that is not part of the element's own block is drawn over it,
+ * such as a fixed bar, a chat button or a tooltip: a picture of the rectangle would show it.
  */
-export function elementBox(kit: DomKit, path: string) {
+export function elementBox(kit: DomKit, path: string, block: 'center' | 'start' | 'end' = 'center') {
   const el = document.querySelector(path);
   if (!el) return null;
-  el.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' });
+  el.scrollIntoView({ block, inline: 'nearest', behavior: 'instant' });
   const r = kit.drawnBox(el);
+  const img =
+    el.localName === 'img'
+      ? (el as HTMLImageElement)
+      : el.localName === 'picture'
+        ? el.querySelector('img')
+        : null;
+  // What sits on top at points across the rectangle. Something laid out with the element, inside
+  // its own block, such as a label over a figure, is part of what the page shows there. Something
+  // fixed or stuck to the window, a tooltip or a dialog, or anything placed elsewhere in the page
+  // and drawn over it, is not.
+  const home = el.parentElement?.parentElement ?? el.parentElement;
+  const foreign = (top: Element) => {
+    if (top === el || el.contains(top) || top.contains(el)) return false;
+    if (top.closest('[role=tooltip],[role=dialog],[role=alertdialog]')) return true;
+    for (let a: Element | null = top; a && a !== document.body; a = a.parentElement)
+      if (/^(?:fixed|sticky)$/.test(kit.cs(a).position)) return true;
+    return !home || !home.contains(top);
+  };
+  let covered = false;
+  for (let i = 0; i < 5 && !covered; i++)
+    for (let j = 0; j < 5 && !covered; j++) {
+      const x = r.left + ((i + 0.5) * r.width) / 5;
+      const y = r.top + ((j + 0.5) * r.height) / 5;
+      if (x < 0 || y < 0 || x >= window.innerWidth || y >= window.innerHeight) continue;
+      const top = document.elementFromPoint(x, y);
+      if (top && foreign(top)) covered = true;
+    }
   return {
     tag: el.localName,
     x: r.left,
@@ -1579,7 +1782,66 @@ export function elementBox(kit: DomKit, path: string) {
     height: r.height,
     viewWidth: document.documentElement.clientWidth,
     viewHeight: document.documentElement.clientHeight,
+    ready: !img || (img.complete && img.naturalWidth > 0),
+    covered,
   };
+}
+
+/**
+ * A code's contents in their printed order: each chapter link (`pattern` matches a chapter page's
+ * path), and each entry printed like a chapter ("Chapter 12", "Appendix B", "Informative Annex C")
+ * that has no link, as a chapter the site lists but does not host. Labels and paths only.
+ */
+export function contentsEntries(kit: DomKit, pattern: string) {
+  const chapterPath = new RegExp(pattern, 'i');
+  const LABEL =
+    /^(?:(?:Informative|Normative)\s+)?(?:Chapter|Appendix|Annex)\s+(?:[A-Z]?\d+[A-Z]?|[A-Z]{1,2})(?=[\s.:—–-]|$)/i;
+  const address = (el: Element) => {
+    if (el.localName !== 'a' || !el.hasAttribute('href')) return;
+    try {
+      const url = new URL((el as HTMLAnchorElement).href, location.href);
+      if (url.origin === location.origin && chapterPath.test(url.pathname))
+        return url.pathname + url.hash;
+    } catch {
+      // An unparsable link is not a chapter.
+    }
+    return;
+  };
+  const links = Array.from(document.querySelectorAll('a[href]')).filter((a) => address(a));
+  if (!links.length) return [];
+  // The contents: the smallest box that holds every chapter link.
+  let box: Element | null = links[0]!.parentElement;
+  while (box && !links.every((a) => box!.contains(a))) box = box.parentElement;
+  if (!box) return [];
+  const out: { path?: string; label: string }[] = [];
+  /** An element that prints one entry's label and holds no link. */
+  const unlinked = (el: Element) => {
+    if (el.closest('a[href]') || el.querySelector('a[href]')) return false;
+    const text = kit.norm(el.textContent ?? '');
+    return text.length <= 160 && LABEL.test(text);
+  };
+  const visit = (el: Element) => {
+    if (out.length >= 1200 || kit.cs(el).display === 'none') return;
+    const path = address(el);
+    if (path) {
+      out.push({ path, label: kit.norm(el.textContent ?? '').slice(0, 160) });
+      return;
+    }
+    // The whole entry, as printed, unless it groups several entries: then each of them.
+    if (unlinked(el) && Array.from(el.children).filter(unlinked).length < 2) {
+      if (
+        kit.cs(el).visibility === 'visible' &&
+        el.getClientRects().length &&
+        // Printed in the same entry as a chapter link, it is that link's own number.
+        !el.closest('li,tr,dt,dd')?.querySelector('a[href]')
+      )
+        out.push({ label: kit.norm(el.textContent ?? '') });
+      return;
+    }
+    for (const child of Array.from(el.children)) visit(child);
+  };
+  visit(box);
+  return out;
 }
 
 /** Viewer links on an index or contents page: addresses and their short printed labels. */

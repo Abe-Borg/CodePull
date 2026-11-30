@@ -62,6 +62,8 @@ const cell = z.object({
   colspan: natural.min(1).max(100).optional(),
   rowspan: natural.min(1).max(100).optional(),
   spans: z.array(span).optional(),
+  /** How the page sets the cell's text across it. Absent: from the left, as most cells are. */
+  align: z.enum(['center', 'right']).optional(),
 });
 const block = z.discriminatedUnion('type', [
   z.object({

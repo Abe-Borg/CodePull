@@ -54,9 +54,11 @@ It runs on Windows, macOS and Linux. Windows is the main target.
   included. Mixed fractions (1¹/₂), units (m², ft³) and marks (®, ™) keep their superscripts and
   subscripts, in text and in tables, and characters such as ½ or m² stay as printed, without pushing
   their line apart from the lines around it. An amended heading, list number or titled paragraph
-  keeps the italics the page gives it.
+  keeps the italics the page gives it. Table cells keep the alignment the page gives them: a column
+  the page centres, or sets to the right, is centred or set to the right in both documents.
 - **Lays out pages the way a reader needs them.** A label such as "Exceptions:", a lead-in that ends
-  with a colon, or a table caption never ends a page alone; it moves with what follows. A table no
+  with a colon, or a table caption never ends a page alone; it moves with what follows. An equation
+  stays on the page of its "For SI:" line and of the "where" that explains its terms. A table no
   taller than half a page is kept whole on one page; a longer one that runs onto another page repeats
   its header rows. A table too wide for the page is set smaller until it fits (its cell padding with
   it), or, below 70 %, on a landscape page of its own. Nothing is clipped.
@@ -66,7 +68,14 @@ It runs on Windows, macOS and Linux. Windows is the main target.
   **Needs review**, with the reason.
 - **Keeps figures and equations as the pictures the page drew.** A figure, a diagram or an equation
   is captured from the page as an image, at the size the page prints it, and placed in both
-  documents. Nothing in a picture is retyped, read or recognised.
+  documents. Nothing in a picture is retyped, read or recognised. A picture is never kept with
+  something else drawn over it, such as a bar fixed to the window, a chat button or a tooltip, and a
+  picture that loads only when it comes into view is waited for, never left out as an icon.
+- **Reads the whole page.** A long chapter page may load its text only as it is scrolled. Before it
+  reads a whole chapter, and before it reads a section that is not yet on the part of the page
+  loaded so far, the app scrolls through the page once, in your session, and reads it only when
+  nothing more loads. A whole chapter then ends where its page ends. A page that takes text away as
+  it scrolls is never read in pieces: the pull stops and says why.
 - **Marks what it could not reproduce.** A picture that could not be captured, a nested table or
   embedded media becomes a visible gap in the document and a line in the pull's report. Nothing is
   filled in.
@@ -98,8 +107,9 @@ It runs on Windows, macOS and Linux. Windows is the main target.
   and a manifest.
 - **Pulls a whole code.** Choose **Whole code**: the app reads the code's contents and plans one PDF
   per chapter and appendix, in order, and tells you the page loads and roughly how long before you
-  approve. A chapter printed as reserved gets no document. The bundle lists every chapter as TEXT,
-  RESERVED or GAP, with its pages and checksum.
+  approve. A chapter printed as reserved gets no document. A chapter or annex the contents list with
+  no page, which the site does not host, is recorded as a gap and never loaded. The bundle lists
+  every chapter as TEXT, RESERVED or GAP, with its pages and checksum.
 - **Reissues documents when the app improves.** One pass makes every document of a delivered bundle
   again from the saved captures, with no page loads. Only documents that changed are rebuilt. The
   earlier files are kept, and the new bundle's index records the old and new checksums.
@@ -234,8 +244,12 @@ loaded. The plan opens for review: it lists every chapter and says how many page
 and roughly how long at your pacing, counting the hourly and daily limits. Nothing is pulled until you
 approve. Each chapter is one job in the queue, with the same pacing and stop rules as any pull; a
 chapter whose page prints it as reserved finishes with no document, and one that cannot be pulled is
-shown in the queue like any stopped pull. Cross-references are not followed: everything a chapter
-cites is in the code you are pulling.
+shown in the queue like any stopped pull. A chapter or annex the contents list with no link to a
+page, as a site lists one it does not host (NFPA 70's informative annexes, for example), is shown as
+**Not hosted**, gets no job and no page load, and is listed as GAP in the bundle. Before each chapter
+is read, the app scrolls through its page once so that a page which loads its text as it is
+scrolled holds all of it (see [How pulls run](#how-pulls-run)). Cross-references are not followed:
+everything a chapter cites is in the code you are pulling.
 
 The request shows its progress in plain lines: checking the library, opening the page, reading the
 section, checking the documents. Page loads are paced, so a pull that needs a new page can take half a
@@ -283,7 +297,7 @@ pulls are done, choose **Export bundle** and pick a folder. You get:
 |---|---|
 | `pdf/` and `docx/` | One document per section, with its `.pull.json` |
 | `INDEX.md`, `INDEX.csv` | Every section with its reason, status, pull date, account, source address, page count and PDF checksum. For a whole code, `INDEX.md` also lists every chapter in order as TEXT, RESERVED or GAP, with its pages, check result, file and checksum, and the files are named in the contents' order (`01-…`, `02-…`) |
-| `GAPS.md` | What stopped, failed or was not pulled, chapters printed as reserved, what needs review, gaps inside pulls, sections reused from the library, and cross-references that were not followed, with the reason |
+| `GAPS.md` | What stopped, failed or was not pulled, chapters printed as reserved, chapters the site does not host, what needs review, gaps inside pulls, sections reused from the library, and cross-references that were not followed, with the reason |
 | `FACTS.md` | The project facts, your notes as entered, and open questions |
 | `manifest.json` | The same record for software: limits, counts, checksums, where each section starts in the combined PDF, and for a whole code each chapter's status, source address, pull date, adoption banner as printed, check result, gap count, pages and checksum |
 | `COMBINED-with-contents.pdf` | Every section document in one file, in plan order, after a contents page CodePull makes. Bookmarked by section |
@@ -329,7 +343,7 @@ back to waiting and loses nothing. **Resume** carries on.
 | Human check | The site asked for verification | Open the account window, complete it yourself, then **Resume**. Every account waits until you do |
 | Asked to slow down | The site sent a rate-limit response | Wait a while, then **Resume**. Every account waits until you do |
 | Section not found | The section is not printed on the pages the app opened | Check the number, or start a new request with the page address. With an API key, Claude is asked once to find the page before this is shown, and, if you allow it, to look at a screenshot of it |
-| Page not recognised | The page did not look the way the reader expects | With **Let Claude look at the page** on, Claude tries to find the section on a screenshot first. Otherwise **Capture by hand**, or export diagnostics (see below). The stop says when the screenshot fallback could have helped |
+| Page not recognised | The page did not look the way the reader expects, or it takes text away at the top as it is scrolled, so it never holds the whole chapter at once | With **Let Claude look at the page** on, Claude tries to find the section on a screenshot first. Otherwise **Capture by hand**, or export diagnostics (see below). The stop says when the screenshot fallback could have helped. A page that takes text away is never read in pieces: pull a smaller part, or capture it by hand |
 | Check failed | The documents did not match the source | **Retry**. If it repeats, compare the page yourself |
 | Network problem | No connection, or a server fault, after three tries | Check the connection, then **Retry** |
 
@@ -398,7 +412,27 @@ When a section has a figure, a diagram or an equation, the app captures it from 
 A hidden window draws nothing, so the account window appears for a moment, without taking the focus,
 and hides again. The same happens to keep a picture of the source beside a flagged block. If the
 window still draws nothing, the figure stays a gap in the document and the flagged block has no
-picture; the pull is otherwise the same.
+picture; the pull is otherwise the same. Before it captures a picture, the app checks that nothing
+else is drawn over it, such as a bar fixed to the window, a chat button or a tooltip; it moves the
+figure higher or lower in the window to clear it, and otherwise leaves a gap that says why.
+
+**Pages that load as they are read.** A chapter page may arrive in parts: the first sections with
+the page, the rest as the reader scrolls toward the end. A hidden window runs none of the page's own
+scripts that would load them. So before it reads a whole chapter, and before it reads a section when
+the section, its end or one of its pictures is not yet on the page, the app shows the account window
+without taking the focus and scrolls through the page once, from the top to the end, waiting for
+each part to arrive, then returns it to where it was. It reads the page only when the end stays the
+end. App code loads no page here, and scrolling is not counted against the page-load limits: the
+page's own scripts fetch the rest of the chapter, as they do for a person reading down it.
+
+- A page is scrolled through once per load. Other sections of it are read without scrolling again.
+- **Pause all**, a site-wide stop, or opening the account window yourself ends the scrolling at once.
+- A whole chapter whose page was scrolled to its end ends where the page ends. If the page kept
+  loading, offered the rest behind a button, or the window did not draw while it scrolled, the pull
+  is still made, marked **Needs review** with that reason, and ends with a gap mark.
+- A page that takes text away at the top while more arrives at the bottom never holds the whole
+  chapter at once. The pull stops with that reason instead of being read in pieces.
+- A very long chapter can take a minute or two to scroll through, at most six minutes.
 
 ### Saved passwords
 
@@ -699,13 +733,13 @@ with invented text, and against a recorded Claude.
 |---|---|
 | `npm run smoke` | The app starts, the screens mount, the database and key storage work |
 | `npm run test:golden` | Documents made from the sample match the reference layout |
-| `npm run test:browser` | The page reader: headings, lists, tables, amendments, gaps, selection, session and stop detection, navigation rules, two accounts kept apart |
-| `npm run test:automation` | Pulls through the queue: finding pages, pacing, chapter reuse, every stop, signing in again with a saved password (and stopping on a refused password, a verification code or a repeat sign-out), capture by hand, a whole code chapter by chapter with its chapter index, crash recovery |
+| `npm run test:browser` | The page reader: headings, lists, tables, amendments, gaps, selection, session and stop detection, navigation rules, two accounts kept apart, and a code's contents in order, with entries that have no page |
+| `npm run test:automation` | Pulls through the queue: finding pages, pacing, chapter reuse, every stop, signing in again with a saved password (and stopping on a refused password, a verification code or a repeat sign-out), capture by hand, a whole code chapter by chapter with its chapter index (an annex the contents list with no page included), crash recovery |
 | `npm run test:batch` | Twenty sections on one account, paused and closed twice mid-run, and a combined PDF of all twenty |
 | `npm run test:visual` | The screenshot fallback with a recorded Claude: numbered marks, refused links, a linked chapter, a wrong start refused by the reader, the pull saved for review |
 | `npm run test:workflow` | The whole product with a recorded Claude: request, question, project plan, approval, cross-references, bundle and its combined PDF, a reissue pass that loads no page, and deleting all content while the key, settings, accounts and sign-ins stay |
 | `npm run test:review` | The screens, including saving and forgetting a password, the screenshot-fallback switch, a whole code drafted with its estimate, the home lists folded and cleared, the brand and breadcrumb leading home, and checking for updates against a recorded GitHub (a check that cannot connect, the latest version, a newer release and its download page) |
-| `npm run test:fidelity` | What the page prints is what the documents print: the formatting checklist, keep-with-next pagination, figures and equations as pictures, whole chapters and appendices, reproducible documents and a reissue pass, review pictures, site chrome inside a section, and wide, long and spanned tables. Each document is read back: the PDF with pdf.js (fonts, sizes, positions), the Word file as XML |
+| `npm run test:fidelity` | What the page prints is what the documents print: the formatting checklist, keep-with-next pagination (equations kept with their "For SI:" and "where" lines), figures and equations as pictures (never with a fixed bar drawn over them), whole chapters and appendices, pages that load as they are scrolled (and one that takes text away, refused), reproducible documents and a reissue pass, review pictures, site chrome inside a section, table cell alignment, and wide, long and spanned tables. Each document is read back: the PDF with pdf.js (fonts, sizes, positions), the Word file as XML |
 
 Every rule in [What it never does](#what-it-never-does) has a test named for it. Search `test/` for
 `rule_R`.
@@ -757,6 +791,7 @@ Each of these is optional or later work in the plan this app was built from.
 |---|---|
 | A picture of the source beside every block of every pull | Pictures are kept only for blocks a check flags. For the rest, compare with the page yourself. The source address is one click away |
 | A figure taller or wider than the account window | It stays a gap. Capture by hand with the window enlarged, or compare with the page |
+| Reading a page that keeps only a window of itself, taking text away as more arrives | The pull stops and says so. Pull a smaller part, or capture it by hand |
 | Automatic updates | **Settings → About → Check for updates** says when a newer version is out and opens its download page. Downloading and running the installer is yours to do: the installer is not signed, so the app does not install anything by itself, and it never checks unless you ask |
 | A signed installer | Windows SmartScreen warns the first time. Signing needs a code-signing certificate bought in your name or your company's |
 | Encryption of the library | Files are protected by your operating-system account |

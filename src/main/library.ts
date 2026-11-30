@@ -946,9 +946,11 @@ export class Library {
                 ? 'Reserved in the contents. Not loaded.'
                 : 'Printed as reserved on its page.'
               : status === 'GAP'
-                ? chapter.contents === 'gap'
-                  ? 'The contents give this chapter no number CodePull can pull by.'
-                  : (job?.detail ?? 'Not pulled yet.')
+                ? chapter.unlinked
+                  ? 'Listed in the contents with no page: the site does not host it. Not loaded.'
+                  : chapter.contents === 'gap'
+                    ? 'The contents give this chapter no number CodePull can pull by.'
+                    : (job?.detail ?? 'Not pulled yet.')
                 : '',
           pages: pullId ? this.pages(pullId) : undefined,
           // What the checks found, and the gaps marked in the document, as the pull records them.
@@ -1032,6 +1034,15 @@ export class Library {
           'Reserved chapters',
           report.reserved,
           'These chapters are printed as reserved, with no text. There is nothing to pull and no document.',
+        ) +
+        part(
+          'Chapters the site does not host',
+          (plan.harvest?.chapters ?? []).flatMap((c, i) =>
+            c.unlinked
+              ? ['- ' + (i + 1) + '. ' + md(c.title) + ' — listed with no page. Not loaded.']
+              : [],
+          ),
+          'The contents list these without a link to a page, so the site holds no text for them here. Each is a GAP in INDEX.md.',
         ) +
         part(
           'Needs human review',

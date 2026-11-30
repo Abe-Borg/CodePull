@@ -309,7 +309,19 @@ export class PullService {
         reuseLoadedChapter: true,
         wholeChapter: t.scope === 'chapter',
       });
-      const meta = await adapter.extractPageMeta(ctx, opened, t.edition);
+      const base = t.section.replace(/\(.*$/, '').toUpperCase();
+      const printed = (outline: PageMeta['outline']) =>
+        outline.some((o) =>
+          t.scope === 'article' || t.scope === 'chapter'
+            ? o.kind === 'keyword' && o.marker.toUpperCase().endsWith(' ' + base)
+            : o.marker.toUpperCase() === base,
+        );
+      let meta = await adapter.extractPageMeta(ctx, opened, t.edition);
+      // The section may be further down a page that loads its text as it is read.
+      if (!printed(meta.outline) && adapter.loadWholePage) {
+        await adapter.loadWholePage(ctx, t.scope === 'chapter' ? 'chapter' : 'section');
+        meta = await adapter.extractPageMeta(ctx, opened, t.edition);
+      }
       this.learn(siteId, adapter, opened.finalUrl, meta, meta.chapterLabel);
       this.deps.catalog.saveIdentity(siteId, meta.jurisdiction, meta.codeId, {
         title: meta.title,
@@ -319,15 +331,7 @@ export class PullService {
           at: new Date(this.now()).toISOString(),
         },
       });
-      const base = t.section.replace(/\(.*$/, '').toUpperCase();
-      return {
-        ...meta,
-        sectionFound: meta.outline.some((o) =>
-          t.scope === 'article' || t.scope === 'chapter'
-            ? o.kind === 'keyword' && o.marker.toUpperCase().endsWith(' ' + base)
-            : o.marker.toUpperCase() === base,
-        ),
-      };
+      return { ...meta, sectionFound: printed(meta.outline) };
     });
   }
   /** Pull one target with one account. The result is verified and staged, not yet in the library. */

@@ -1,6 +1,12 @@
 import { BrowserWindow, WebContentsView, session, type Event, type WebContents } from 'electron';
 import { readRenderedMarkers } from '../extract/rendered-markers';
-import { elementBox, type DomCapture } from '../extract/page';
+import {
+  elementBox,
+  renderProbe,
+  scrollStep,
+  type DomCapture,
+  type ScrollReport,
+} from '../extract/page';
 import {
   BlockedError,
   Halted,
@@ -8,6 +14,7 @@ import {
   type CaptureRequest,
   type CapturedImage,
   type SiteDriver,
+  type WholePage,
 } from '../sites/adapter';
 import { focusedField } from '../sites/upcodes/sign-in';
 import { isolated } from './isolated';
@@ -47,6 +54,11 @@ const IDLE_MS = 10 * 60_000;
 const EVALUATE_MS = 20_000;
 /** At most this many pictures are captured from one page read. */
 const MAX_CAPTURES = 60;
+/** Scrolling through a page: the wait after each step, and the most steps one page may take. */
+const SCROLL_STEP_MS = 120;
+const MAX_SCROLL_STEPS = 4000;
+/** A page whose text shrinks below this share of the most it held removes text as it scrolls. */
+const SHRINK_RATIO = 0.8;
 const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 /** A picture of one flat colour holds nothing to compare: the view drew no content there. */
 function blank(image: Electron.NativeImage): boolean {
@@ -85,6 +97,8 @@ interface AccountView {
   closing?: boolean;
   /** Shown, without focus, only so that a screenshot could be taken. Hidden again afterwards. */
   shownToLook?: boolean;
+  /** What the last scroll through the open document found, so the same page is not scrolled twice. */
+  scrolled?: { loadedAt: number; result: WholePage };
 }
 function publicAddress(value: string) {
   try {
@@ -632,6 +646,140 @@ export class ElectronViewDriver {
   async renderedMarkers(accountId: string, capture: DomCapture): Promise<void> {
     await readRenderedMarkers(this.require(accountId).view.webContents, capture);
   }
+  /** True when the open document was scrolled to its end, with nothing more loading, since it loaded. */
+  pageComplete(accountId: string): boolean {
+    const a = this.views.get(accountId);
+    return (
+      !!a &&
+      a.loadedAt > 0 &&
+      a.scrolled?.loadedAt === a.loadedAt &&
+      a.scrolled.result.complete &&
+      !this.isLoading(accountId)
+    );
+  }
+  /**
+   * Scroll through the open page a step at a time, so that a page which loads its text as it is
+   * read holds all of it, then return to where it was. App code loads nothing here: the page's own
+   * scripts fetch what they fetch, as they would for a person reading down the page. A hidden window
+   * draws nothing and its page may load nothing, so it is shown without focus meanwhile, as for a
+   * picture. Stops at a pause or a site-wide stop (`halted`), and at once when the user takes the
+   * window (`signal`). A page that removes text as it scrolls is reported, never read in pieces.
+   */
+  async loadWholePage(
+    accountId: string,
+    opts: { signal?: AbortSignal; budgetMs: number; halted?: () => string | undefined },
+  ): Promise<WholePage> {
+    const a = this.require(accountId);
+    const wc = a.view.webContents;
+    const loadedAt = a.loadedAt;
+    // Scrolling the same page again from the top would find the same thing.
+    if (a.scrolled?.loadedAt === loadedAt && loadedAt > 0) return { ...a.scrolled.result, again: true };
+    const started = Date.now();
+    const deadline = started + opts.budgetMs;
+    const step = (action: 'top' | 'next' | 'restore' | 'probe', y = 0) =>
+      this.evaluate<ScrollReport>(accountId, scrollStep, [action, y]);
+    const check = () => {
+      if (opts.signal?.aborted) throw new Error('Cancelled.');
+      const why = opts.halted?.();
+      if (why) throw new Halted(why);
+      if (wc.isDestroyed() || a.loadedAt !== loadedAt || wc.isLoadingMainFrame())
+        throw new BlockedError(
+          'layout_changed',
+          'The page changed while CodePull was scrolling through it. The pull was stopped.',
+        );
+    };
+    /** Until the page has not changed for `quietMs`, at most `limitMs`. */
+    const quiet = (quietMs: number, limitMs: number) =>
+      this.waitFor<ReturnType<typeof renderProbe>>(accountId, renderProbe, [quietMs], (p) => p.stable, {
+        timeoutMs: Math.max(0, Math.min(limitMs, deadline - Date.now())),
+        pollMs: 150,
+        signal: opts.signal,
+      });
+    let shown = false;
+    if (!this.visible(a)) {
+      shown = a.shownToLook = true;
+      a.host.showInactive();
+      this.events.changed();
+      await pause(250);
+    }
+    void this.setToolbar(a, 'CodePull is scrolling through this page so that all of it is loaded.');
+    a.busy++;
+    try {
+      check();
+      const start = await step('probe');
+      let last = await step('top');
+      await quiet(500, 4000);
+      let most = Math.max(start.letters, last.letters),
+        steps = 0,
+        settled = 0;
+      const result = (complete: boolean, more = false, shrank = false): WholePage => {
+        const found = {
+          complete,
+          grew: most > start.letters,
+          shrank,
+          more,
+          steps,
+          ms: Date.now() - started,
+        };
+        a.scrolled = { loadedAt, result: found };
+        return found;
+      };
+      for (;;) {
+        check();
+        if (Date.now() >= deadline || steps >= MAX_SCROLL_STEPS) {
+          await step('restore', start.y);
+          return result(false);
+        }
+        let report = await step('next');
+        steps++;
+        await pause(SCROLL_STEP_MS);
+        if (
+          report.height !== last.height ||
+          report.letters !== last.letters ||
+          report.elements !== last.elements
+        ) {
+          // The page is loading more as it is read: let it finish before moving on.
+          await quiet(400, 6000);
+          report = await step('probe');
+        }
+        most = Math.max(most, report.letters);
+        // Text taken away while scrolling: the page holds only a window of itself at a time.
+        if (report.lost || report.letters < most * SHRINK_RATIO) return result(false, false, true);
+        if (!report.atEnd) {
+          settled = 0;
+          last = report;
+          continue;
+        }
+        // At the end: give the page's loader time, then look again. Twice unchanged is the end.
+        check();
+        await quiet(800, 8000);
+        const again = await step('probe');
+        most = Math.max(most, again.letters);
+        if (again.lost || again.letters < most * SHRINK_RATIO) return result(false, false, true);
+        settled =
+          again.atEnd && again.height === report.height && again.letters === report.letters
+            ? settled + 1
+            : 0;
+        last = again;
+        if (settled < 2) continue;
+        // Pictures passed on the way may still be arriving. They are given a moment, no more.
+        for (let i = 0; i < 20 && last.loading > 0 && Date.now() < deadline; i++) {
+          await pause(250);
+          last = await step('probe');
+        }
+        await step('restore', start.y);
+        // A control at the end that offers the rest: scrolling did not load all of it.
+        if (last.more) return result(false, true);
+        // No frame was drawn: the page's own loader never ran, so an unchanged page proves nothing.
+        if (last.frames <= start.frames) return result(false);
+        return result(true);
+      }
+    } finally {
+      a.busy--;
+      a.lastUsed = Date.now();
+      if (shown) this.stopLooking(accountId);
+    }
+  }
   /**
    * Pictures of elements of the account's page, from what the view has drawn: no page load. A
    * hidden window may paint nothing, so it is shown without focus, as a watch window is, and hidden
@@ -658,11 +806,30 @@ export class ElectronViewDriver {
     try {
       for (const target of targets.slice(0, MAX_CAPTURES)) {
         if (signal?.aborted || wc.isDestroyed()) break;
-        const box = await this.evaluate<ReturnType<typeof elementBox>>(accountId, elementBox, [
-          target.path,
-        ]).catch(() => null);
+        const measure = (block: 'center' | 'start' | 'end' = 'center') =>
+          this.evaluate<ReturnType<typeof elementBox>>(accountId, elementBox, [
+            target.path,
+            block,
+          ]).catch(() => null);
+        let box = await measure();
+        // A picture that starts loading once it is in view is given a moment to arrive: until it
+        // has, what the window draws there is not the picture.
+        for (let i = 0; box && !box.ready && i < 12 && !signal?.aborted; i++) {
+          await pause(250);
+          box = await measure();
+        }
+        // Something else is drawn over it: a bar fixed to the window, a chat button, a tooltip.
+        // Higher or lower in the window it may be clear; a tooltip may have gone a moment later.
+        // A picture with something else in it is never kept.
+        for (const block of ['start', 'end', 'center'] as const) {
+          if (!box?.covered || signal?.aborted) break;
+          if (block === 'center') await pause(500);
+          box = await measure(block);
+        }
         if (
           !box ||
+          !box.ready ||
+          box.covered ||
           box.tag !== target.tag ||
           Math.abs(box.width - target.width) > 2 ||
           Math.abs(box.height - target.height) > 2 ||
@@ -811,6 +978,13 @@ export function pacedDriver(
     waitFor: (id, main, args, until, opts) => driver.waitFor(id, main, args, until, opts),
     renderedMarkers: (id, capture) => driver.renderedMarkers(id, capture),
     captureElements: (id, targets, signal) => driver.captureElements(id, targets, signal),
+    pageComplete: (id) => driver.pageComplete(id),
+    // Scrolling loads no page itself, but the page may fetch the rest of its text as it scrolls:
+    // a pause or a site-wide stop ends it like any automated browsing.
+    loadWholePage: async (accountId, opts) => {
+      stopIfHalted();
+      return driver.loadWholePage(accountId, { ...opts, halted });
+    },
     settle: (id, signal) => pacing.intraChapter(id, signal),
     invalidate: (id) => driver.invalidate(id),
     openSignIn: async (accountId, url, opts) => {

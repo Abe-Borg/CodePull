@@ -738,6 +738,10 @@
                           "required": ["start", "end", "marks"],
                           "additionalProperties": false
                         }
+                      },
+                      "align": {
+                        "type": "string",
+                        "enum": ["center", "right"]
                       }
                     },
                     "required": ["text"],
@@ -808,6 +812,10 @@
                           "required": ["start", "end", "marks"],
                           "additionalProperties": false
                         }
+                      },
+                      "align": {
+                        "type": "string",
+                        "enum": ["center", "right"]
                       }
                     },
                     "required": ["text"],

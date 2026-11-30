@@ -1,9 +1,11 @@
 import { createHash } from 'node:crypto';
 import { blockedByStatus } from '../../browser/policy';
+import { chapterDesignation } from '../../shared/harvest';
 import { findCrossReferences } from '../../document/references';
 import { flaggedBlocks } from '../../document/verify';
 import { buildCapture } from '../../extract/build-tree';
 import {
+  contentsEntries,
   harvestLinks,
   readIdentity,
   readLocated,
@@ -68,6 +70,52 @@ const titled = (slug: string) =>
     )
     .join(' ');
 type Probe = ReturnType<typeof renderProbe>;
+/** The designation of a contents entry the site lists without a page, such as "Informative Annex B". */
+const UNHOSTED =
+  /^(?:(?:Informative|Normative)\s+)?(?:Chapter|Appendix|Annex)\s+([A-Z]?\d+[A-Z]?|[A-Z]{1,2})(?=[\s.:—–-]|$)/i;
+/** The most time one page may take to scroll through. A whole chapter can be very long. */
+const WHOLE_PAGE_MS = { chapter: 6 * 60_000, section: 3 * 60_000 } as const;
+
+/**
+ * Bring the open page to hold all of its text. A chapter page may load its sections as it is read,
+ * the way a person scrolling down it sees them arrive, so a capture taken right after the page
+ * loads could hold only its first part. Returns whether the page was scrolled to its end with
+ * nothing more loading. A page that takes text away as it scrolls never holds all of itself at
+ * once: that stops the pull, because reading it in pieces could drop or repeat text.
+ */
+async function loadWhole(ctx: PageCtx, scope: 'chapter' | 'section'): Promise<boolean> {
+  if (ctx.driver.pageComplete(ctx.accountId)) return true;
+  const whole = await ctx.driver.loadWholePage(ctx.accountId, {
+    signal: ctx.signal,
+    budgetMs: WHOLE_PAGE_MS[scope],
+  });
+  // The same page is scrolled through once. A second ask returns what the first found.
+  if (!whole.again) {
+    ctx.log('page.scrolled', {
+      scope,
+      complete: whole.complete,
+      grew: whole.grew,
+      more: whole.more,
+      shrank: whole.shrank,
+      steps: whole.steps,
+      seconds: Math.round(whole.ms / 1000),
+    });
+    // Scrolling can bring up what any page load can: a sign-in form, a paywall, a check.
+    await stopIfBlocked(ctx);
+  }
+  if (whole.shrank)
+    throw new BlockedError(
+      'layout_changed',
+      NAME +
+        ' took text away from this page while CodePull scrolled down it, so the page never holds all of it at once. CodePull does not read a page in pieces. Pull a smaller part, or capture it by hand.',
+    );
+  return whole.complete;
+}
+/** The section, its end or one of its pictures may lie further down a page that is still loading. */
+const unfinished = (data: DomCapture | PageError) =>
+  'error' in data
+    ? data.error === 'section_not_found'
+    : !data.boundary?.confirmed || data.lines.some((l) => l.kind === 'gap' && !!l.pending);
 
 /**
  * Keep the figures, diagrams and equations the reader found as the pictures the page drew. Each
@@ -87,7 +135,7 @@ async function captureFigures(ctx: PageCtx, data: DomCapture): Promise<Record<st
     const shot = shots.get(target.key);
     if (!shot) {
       line.detail +=
-        ' It could not be kept as an image: the account window did not draw it, it was blank, or it did not fit in the window.';
+        ' It could not be kept as an image: the account window did not draw it, it was blank, it did not fit in the window, or something else on the page was drawn over it.';
       continue;
     }
     const sha256 = createHash('sha256').update(shot.png).digest('hex');
@@ -373,21 +421,39 @@ export const upcodes: SiteAdapter = Object.freeze({
     );
     const all = await links(ctx, pattern);
     await stopIfBlocked(ctx);
+    // The same links in the contents' own order, with the entries it lists without a link: a
+    // chapter the site does not host. They are kept, marked, so a whole code can record them.
+    const listed = await ctx.driver
+      .evaluate<{ path?: string; label: string }[]>(ctx.accountId, contentsEntries, [pattern.source])
+      .catch(() => []);
     const chapters = new Map<string, TocChapter>();
-    for (const link of all) {
-      const match = pattern.exec(link.path.split('#')[0]!);
+    for (const entry of listed.some((e) => e.path) ? listed : all) {
+      if (!entry.path) {
+        const designation = UNHOSTED.exec(entry.label)?.[1]?.toUpperCase();
+        const key = 'unlinked/' + (designation ?? entry.label);
+        if (designation && !chapters.has(key))
+          chapters.set(key, { n: designation, slug: '', title: entry.label, unlinked: true });
+        continue;
+      }
+      const match = pattern.exec(entry.path.split('#')[0]!);
       if (!match) continue;
       const key = match[1] + '/' + match[2];
       const known = chapters.get(key);
       // Prefer the label of the chapter link itself over a section link inside the chapter.
-      if (!known || (!link.path.includes('#') && link.label.length > known.title.length))
+      if (!known || (!entry.path.includes('#') && entry.label.length > known.title.length))
         chapters.set(key, {
           n: match[1]!,
           slug: match[2]!,
-          title: known?.title || link.label || titled(match[2]!),
+          title: known?.title || entry.label || titled(match[2]!),
         });
     }
-    return [...chapters.values()];
+    // An entry without a link that repeats a linked chapter's designation is that chapter.
+    const linked = new Set(
+      [...chapters.values()]
+        .filter((c) => !c.unlinked)
+        .map((c) => chapterDesignation(c.title, c.n) ?? c.n.toUpperCase()),
+    );
+    return [...chapters.values()].filter((c) => !c.unlinked || !linked.has(c.n));
   },
 
   async checkSession(ctx: PageCtx) {
@@ -455,6 +521,8 @@ export const upcodes: SiteAdapter = Object.freeze({
           'layout_changed',
           'The page finished loading without any numbered section headings. It may need sign-in, or its layout has changed.',
         );
+      // A whole chapter is the whole of its page: all of it is loaded before anything is read.
+      if (opts.wholeChapter) await loadWhole(ctx, 'chapter');
       return { finalUrl, chapterUrl: identity.chapterUrl, loadedAt: new Date().toISOString(), reused };
     } catch (error) {
       // What is showing is a stop page or an unreadable one, even if it sits at the chapter's
@@ -463,6 +531,8 @@ export const upcodes: SiteAdapter = Object.freeze({
       throw error;
     }
   },
+
+  loadWholePage: loadWhole,
 
   async extractPageMeta(ctx: PageCtx, opened: OpenedPage, wantedEdition: string): Promise<PageMeta> {
     const identity = parseViewerURL(opened.finalUrl);
@@ -497,13 +567,30 @@ export const upcodes: SiteAdapter = Object.freeze({
     // A whole chapter can be long. Reading it may take longer than a section, and its capture is
     // larger; the comparison with Chromium's own reading is the same.
     const whole = target.scope?.kind === 'chapter';
-    const data = await driver.evaluate<DomCapture | PageError>(
-      accountId,
-      readLocated,
-      [locateSpec(target), target.edition],
-      whole ? { timeoutMs: 90_000 } : undefined,
-    );
+    let scrolled = false;
+    let complete = driver.pageComplete(accountId);
+    if (whole && !complete) {
+      scrolled = true;
+      complete = await loadWhole(ctx, 'chapter');
+    }
+    const read = () =>
+      driver.evaluate<DomCapture | PageError>(
+        accountId,
+        readLocated,
+        [locateSpec(target), target.edition, complete],
+        whole ? { timeoutMs: 90_000 } : undefined,
+      );
+    let data = await read();
+    // A section, its end or one of its pictures may lie further down a page that loads its text as
+    // it is read. Then the page is scrolled through once and read again.
+    if (!complete && !whole && unfinished(data)) {
+      scrolled = true;
+      complete = await loadWhole(ctx, 'section');
+      data = await read();
+    }
     if ('error' in data) pageFailure(data);
+    // Scrolled, yet the end never came: the page kept loading, or offered more behind a control.
+    if (scrolled && !complete) data.signals = [...(data.signals ?? []), 'page_not_fully_loaded'];
     await driver.renderedMarkers(accountId, data);
     const images = await captureFigures(ctx, data);
     if (driver.currentUrl(accountId) !== url || driver.isLoading(accountId))

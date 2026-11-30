@@ -2,7 +2,7 @@
 // through the real driver and site module, writes the verified PDF and Word documents, and reads
 // both back: the PDF with pdf.js (fonts, sizes and positions), the Word file as its XML.
 // Run after compiling: node test/run-electron.cjs test/fidelity.electron.cjs
-const { app, session } = require('electron');
+const { app, BrowserWindow, nativeImage, session } = require('electron');
 const assert = require('node:assert/strict');
 const path = require('node:path');
 const fs = require('node:fs');
@@ -180,6 +180,8 @@ async function readDocx(file) {
 // ───────── Pulling a fixture section ─────────
 
 let ctx;
+/** The driver and pacing under `ctx`, for a check that needs its own paced driver. */
+let views, pacer;
 async function pull(chapter, section, extra = {}, context = ctx) {
   const chapterUrl = site.origin + chapter;
   const opened = await adapter.openSection(
@@ -587,6 +589,100 @@ check(
   },
 );
 
+// A plain picture of an equation, for the pagination checks. Shapes only.
+const equationPicture = nativeImage
+  .createFromBitmap(Buffer.alloc(240 * 60 * 4, 0x90), { width: 240, height: 60 })
+  .toPNG();
+const equationSha = crypto.createHash('sha256').update(equationPicture).digest('hex');
+const equationLines = () => [
+  para('The sample relation is:'),
+  {
+    id: id('e'),
+    depth: 0,
+    type: 'image',
+    kind: 'equation',
+    sha256: equationSha,
+    mime: 'image/png',
+    width: 240,
+    height: 60,
+    pixelWidth: 240,
+    pixelHeight: 60,
+  },
+  para('For SI: 1 sample unit = 25.4 placeholder units.'),
+  para('where:'),
+  para('S = sample rate, in placeholder units per hour.'),
+  para('A = sample area, in placeholder units.'),
+];
+
+check(
+  'pagination: an equation never ends a page apart from its "For SI:" form and the "where" of its terms',
+  async () => {
+    const dir = fs.mkdtempSync(path.join(work, 'equation-'));
+    const images = { [equationSha]: equationPicture };
+    let moved = false;
+    for (let k = 18; k <= 32; k++) {
+      const tree = {
+        schemaVersion: 1,
+        meta: longMeta(),
+        blocks: [
+          heading401(),
+          ...Array.from({ length: k }, (_, i) => para('Filler sample line number ' + (i + 1) + '.')),
+          ...equationLines(),
+        ],
+      };
+      const pages = await readPdf(await printPage(treeToHtml(tree, { images }), dir));
+      const at = pages.findIndex((p) => p.images === 1);
+      assert.ok(at >= 0, 'offset ' + k + ': the equation is printed');
+      const lines = pageLines(pages[at]);
+      const where = 'offset ' + k + ': ' + JSON.stringify(lines.slice(-4));
+      assert.ok(lines.includes('For SI: 1 sample unit = 25.4 placeholder units.'), where);
+      assert.ok(lines.includes('where:'), where);
+      assert.ok(lines.includes('S = sample rate, in placeholder units per hour.'), where);
+      if (at > 0) moved = true;
+    }
+    assert.ok(moved, 'at some offset the equation reached the foot of a page and moved with its lines');
+    // Word keeps the same paragraphs with the next one.
+    const tree = {
+      schemaVersion: 1,
+      meta: longMeta(),
+      blocks: [heading401(), ...equationLines()],
+    };
+    const result = await writeVerifiedArtifacts({
+      tree,
+      images,
+      rawLines: [
+        '401.1 Long Samples',
+        ...tree.blocks.filter((b) => b.type === 'paragraph').map((b) => b.text),
+      ],
+      accountLabel: 'Fixture account',
+      appVersion: 'test',
+      boundaryConfirmed: true,
+      outputDir: path.join(work, 'out', 'equation-' + Date.now()),
+    });
+    assert.equal(result.report.checks.V2.ok && result.report.checks.V3.ok, true);
+    const docx = await readDocx(result.docxPath);
+    const kept = docx.xml
+      .match(/<w:p>[\s\S]*?<\/w:p>/g)
+      .filter((p) => p.includes('<w:keepNext/>'))
+      .map((p) =>
+        p.includes('<w:drawing>')
+          ? '[equation]'
+          : (p.match(/<w:t[^>]*>([^<]*)</g) ?? []).map((t) => t.replace(/<w:t[^>]*>|<$/g, '')).join(''),
+      );
+    for (const line of [
+      'The sample relation is:',
+      '[equation]',
+      'For SI: 1 sample unit = 25.4 placeholder units.',
+      'where:',
+    ])
+      assert.ok(
+        kept.includes(line),
+        line + ' keeps with the next paragraph in Word: ' + JSON.stringify(kept),
+      );
+    assert.ok(!kept.includes('S = sample rate, in placeholder units per hour.'), 'a term does not');
+  },
+);
+
 check(
   'pagination: a table caption and its header row never end a page without the first data row',
   async () => {
@@ -738,6 +834,59 @@ check('tables: row and column spans survive into both documents', async () => {
   );
 });
 
+check('tables: each cell is set across its column as the page sets it, in both documents', async () => {
+  const { tree, pdf, docx, result } = await pull(site.mech2, '201.12');
+  assert.equal(result.report.checks.V2.ok && result.report.checks.V3.ok, true);
+  const table = tree.blocks.find((b) => b.type === 'table');
+  assert.deepEqual(
+    [...table.header, ...table.rows].map((r) => r.map((c) => [c.text, c.align ?? 'left'])),
+    [
+      [
+        ['Sample fitting', 'left'],
+        ['Sample size', 'center'],
+        ['Sample rating', 'right'],
+      ],
+      [
+        ['Sample elbow', 'left'],
+        ['8', 'center'],
+        ['125', 'right'],
+      ],
+      [
+        ['Sample tee', 'left'],
+        ['10', 'center'],
+        ['2500', 'right'],
+      ],
+    ],
+    'by style, by the align attribute, by a block inside the cell, and by the browser for a header',
+  );
+  const items = body(pdf[0]);
+  const at = (s) => items.find((i) => i.s.trim() === s) ?? assert.fail(s + ' is not in the PDF');
+  const middle = (i) => i.x + i.w / 2;
+  const right = (i) => i.x + i.w;
+  assert.ok(Math.abs(middle(at('8')) - middle(at('10'))) < 0.6, 'a centred column shares a centre');
+  assert.ok(Math.abs(at('8').x - at('10').x) > 1, 'and is not set from the left');
+  assert.ok(Math.abs(middle(at('Sample size')) - middle(at('8'))) < 0.6, 'its header too');
+  assert.ok(Math.abs(right(at('125')) - right(at('2500'))) < 0.6, 'a right-set column shares an edge');
+  assert.ok(Math.abs(right(at('Sample rating')) - right(at('125'))) < 0.6);
+  assert.ok(Math.abs(at('Sample elbow').x - at('Sample tee').x) < 0.5, 'the first column from the left');
+  const doc = new DOMParser().parseFromString(docx.xml, 'application/xml');
+  const jc = Object.fromEntries(
+    Array.from(doc.getElementsByTagNameNS(W, 'tc')).map((tc) => [
+      Array.from(tc.getElementsByTagNameNS(W, 't'))
+        .map((t) => t.textContent)
+        .join(''),
+      tc.getElementsByTagNameNS(W, 'jc')[0]?.getAttributeNS(W, 'val') ?? 'left',
+    ]),
+  );
+  assert.deepEqual(
+    ['Sample fitting', 'Sample size', 'Sample rating', '8', '10', '125', '2500', 'Sample tee'].map(
+      (t) => jc[t],
+    ),
+    ['left', 'center', 'right', 'center', 'center', 'right', 'right', 'left'],
+    'Word sets each cell the same way',
+  );
+});
+
 const tableCells = (page) => page.items.filter((i) => /^Sample(?:Column|Value)\d+$/.test(i.s.trim()));
 
 check(
@@ -843,6 +992,34 @@ check(
   },
 );
 
+/** Whether a picture holds the overlay bars' magenta anywhere. */
+function magenta(png) {
+  const bitmap = nativeImage.createFromBuffer(png).toBitmap();
+  for (let i = 0; i + 3 < bitmap.length; i += 4)
+    if (bitmap[i] > 200 && bitmap[i + 1] < 60 && bitmap[i + 2] > 200) return true;
+  return false;
+}
+
+check(
+  'figures: a figure with a bar fixed to the window over it is captured clear of the bar, never with it',
+  async () => {
+    const { capture, tree } = await pull(site.mech10, '1001.1');
+    const image = tree.blocks.find((b) => b.type === 'image');
+    assert.ok(image, 'the figure is kept as a picture');
+    assert.equal(magenta(capture.images[image.sha256]), false, 'nothing of the bar is in it');
+  },
+);
+
+check(
+  'figures: a figure that something else is always drawn over stays a gap that says why',
+  async () => {
+    const { tree } = await pull(site.mech11, '1101.1');
+    assert.ok(!tree.blocks.some((b) => b.type === 'image'), 'no picture with the bars in it');
+    const gap = tree.blocks.find((b) => b.type === 'gap' && b.reason === 'figure_not_captured');
+    assert.match(gap.detail, /something else on the page was drawn over it/);
+  },
+);
+
 check(
   'figures: when the account window draws nothing, every figure stays a recorded gap, as before',
   async () => {
@@ -914,12 +1091,159 @@ check(
 const headings = (tree) => tree.blocks.filter((b) => b.type === 'heading').map((b) => b.marker);
 
 check('harvest: a whole chapter is read as one unit, every section in order, and verifies', async () => {
-  const { tree, result } = await pull(site.mech1, '1', { scope: { kind: 'chapter' } });
+  const { tree, result, capture } = await pull(site.mech1, '1', { scope: { kind: 'chapter' } });
   assert.equal(tree.meta.scope.kind, 'chapter');
   assert.deepEqual(headings(tree), ['Chapter 1', '101.1', '101.2']);
   assert.equal(result.report.checks.V2.ok && result.report.checks.V3.ok, true);
   assert.equal(reservedChapter(tree), false);
+  // The page was scrolled to its end and loaded nothing more: its end is the end of the chapter.
+  assert.equal(capture.boundaryConfirmed, true);
+  assert.ok(!tree.blocks.some((b) => b.type === 'gap'), 'no gap closes the chapter');
+  assert.ok(!result.report.warnings.some((w) => w.code === 'boundary_unconfirmed'));
 });
+
+// ───────── 4a. Pages that load as they are read ─────────
+
+/** A context that records what the site module logs, and starts from a freshly loaded page. */
+function fresh() {
+  ctx.driver.invalidate(ctx.accountId);
+  const events = [];
+  return { events, context: { ...ctx, log: (event, data) => events.push([event, data]) } };
+}
+const scrolled = (events) => events.filter(([e]) => e === 'page.scrolled').map(([, d]) => d);
+
+check(
+  'whole page: a chapter that loads its sections as it is scrolled is read whole, and its end is the end of the page',
+  async () => {
+    const { events, context } = fresh();
+    const { tree, result, capture } = await pull(
+      site.mech7,
+      '7',
+      { scope: { kind: 'chapter' } },
+      context,
+    );
+    assert.deepEqual(headings(tree), [
+      'Chapter 7',
+      ...Array.from({ length: 12 }, (_, i) => '701.' + (i + 1)),
+    ]);
+    const [scroll] = scrolled(events);
+    assert.equal(scroll.complete && scroll.grew, true, 'the page loaded more while it was scrolled');
+    assert.equal(capture.boundaryConfirmed, true);
+    assert.ok(!tree.blocks.some((b) => b.type === 'gap'), 'nothing is missing, and no gap closes it');
+    assert.equal(tree.blocks.filter((b) => b.type === 'image').length, 1, 'its picture is kept');
+    assert.equal(result.report.checks.V2.ok && result.report.checks.V3.ok, true);
+  },
+);
+
+check(
+  'whole page: a section further down a page that is still loading is found after one scroll through it',
+  async () => {
+    const { events, context } = fresh();
+    const { tree, capture } = await pull(site.mech7, '701.11', {}, context);
+    assert.deepEqual(headings(tree), ['701.11']);
+    assert.equal(capture.boundaryConfirmed, true, 'its end is the next heading, 701.12');
+    assert.deepEqual(
+      scrolled(events).map((d) => [d.scope, d.complete]),
+      [['section', true]],
+    );
+    // The page is now whole: another section of it is read without scrolling again.
+    const again = [];
+    const next = await pull(site.mech7, '701.12', {}, { ...ctx, log: (e, d) => again.push([e, d]) });
+    assert.deepEqual(headings(next.tree), ['701.12']);
+    assert.deepEqual(scrolled(again), [], 'no second scroll through the same page');
+  },
+);
+
+check(
+  'whole page: a picture that loads only when it comes into view is kept, never set aside as an icon',
+  async () => {
+    // The app keeps an account window hidden between pulls. Here it may still show from an
+    // earlier capture, and a showing window would have loaded the picture already.
+    for (const w of BrowserWindow.getAllWindows()) if (w.getTitle().startsWith('CodePull · ')) w.hide();
+    const { events, context } = fresh();
+    const { tree, pdf, docx } = await pull(site.mech7, '701.2', {}, context);
+    // In a hidden window the picture has not loaded and has no size: it is not taken for an icon.
+    assert.deepEqual(
+      scrolled(events).map((d) => d.scope),
+      ['section'],
+    );
+    const images = tree.blocks.filter((b) => b.type === 'image');
+    assert.equal(images.length, 1, 'the picture is kept');
+    assert.deepEqual([Math.round(images[0].width), Math.round(images[0].height)], [260, 120]);
+    assert.ok(!tree.blocks.some((b) => b.type === 'gap'));
+    assert.equal(
+      pdf.reduce((n, p) => n + p.images, 0),
+      1,
+    );
+    assert.equal((docx.xml.match(/<w:drawing>/g) ?? []).length, 1);
+  },
+);
+
+check(
+  'whole page: a pause, a site-wide stop or the user taking the window ends a scroll through the page at once',
+  async () => {
+    for (const w of BrowserWindow.getAllWindows()) if (w.getTitle().startsWith('CodePull · ')) w.hide();
+    // A pause arrives after a few steps: the scroll stops there with the pause's reason.
+    ctx.driver.invalidate(ctx.accountId);
+    let asked = 0;
+    const paused = pacedDriver(
+      views,
+      pacer,
+      () => 'Fixture',
+      () => (++asked > 4 ? 'Paused by the user.' : undefined),
+    );
+    const chapter = site.origin + site.mech7;
+    const opened = await paused.open(ctx.accountId, chapter);
+    assert.equal(opened.status, 200);
+    await assert.rejects(
+      paused.loadWholePage(ctx.accountId, { budgetMs: 60_000 }),
+      (error) => error.name === 'Halted' && /Paused by the user/.test(error.message),
+    );
+    assert.equal(paused.pageComplete(ctx.accountId), false, 'a page stopped part-way is not whole');
+    // The user takes the window: the pull's signal is aborted, and scrolling ends there.
+    const taken = new AbortController();
+    setTimeout(() => taken.abort(), 300);
+    await assert.rejects(
+      ctx.driver.loadWholePage(ctx.accountId, { budgetMs: 60_000, signal: taken.signal }),
+      /Cancelled/,
+    );
+    assert.equal(ctx.driver.pageComplete(ctx.accountId), false);
+  },
+);
+
+check(
+  'whole page: a page that takes text away as it is scrolled is refused, never read in pieces',
+  async () => {
+    const { context } = fresh();
+    await assert.rejects(
+      pull(site.mech8, '8', { scope: { kind: 'chapter' } }, context),
+      (error) =>
+        error.name === 'BlockedError' &&
+        error.reason === 'layout_changed' &&
+        /took text away/.test(error.message),
+    );
+  },
+);
+
+check(
+  'whole page: a page that offers the rest behind a button is pulled, marked for review, its end unconfirmed',
+  async () => {
+    const { events, context } = fresh();
+    const { tree, capture, result } = await pull(
+      site.mech9,
+      '9',
+      { scope: { kind: 'chapter' } },
+      context,
+    );
+    assert.deepEqual(
+      scrolled(events).map((d) => [d.complete, d.more]),
+      [[false, true]],
+    );
+    assert.equal(capture.boundaryConfirmed, false);
+    assert.ok(tree.meta.heuristicsUsed.includes('page_not_fully_loaded'));
+    assert.equal(result.report.status, 'verified_with_warnings');
+  },
+);
 
 check('harvest: an appendix is pulled whole, like a chapter', async () => {
   const { tree, result } = await pull(site.mechA, 'A', { scope: { kind: 'chapter' } });
@@ -1312,6 +1636,8 @@ app
       .fromPartition('persist:acct-fidelity')
       .protocol.handle('https', (request) => fixtureSite.handle(request));
     ctx = { driver: pacedDriver(driver, pacing, () => 'Fixture'), accountId: 'fidelity', log: () => {} };
+    views = driver;
+    pacer = pacing;
     let failed = 0;
     for (const { name, fn } of checks) {
       try {

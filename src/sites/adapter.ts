@@ -50,6 +50,21 @@ export interface CapturedImage {
   pixelWidth: number;
   pixelHeight: number;
 }
+/** What scrolling through an open page found. */
+export interface WholePage {
+  /** The end was reached and stayed the end: nothing more loaded there, and nothing offers more. */
+  complete: boolean;
+  /** The page loaded more text while it was scrolled. */
+  grew: boolean;
+  /** The page took text away while it was scrolled: it holds only part of itself at a time. */
+  shrank: boolean;
+  /** A control at the end offers text that scrolling did not load. */
+  more: boolean;
+  steps: number;
+  ms: number;
+  /** This page was already scrolled through since it loaded: this is what that found. */
+  again?: boolean;
+}
 export interface ViewerIdentity {
   jurisdiction: string;
   codeId: string;
@@ -145,6 +160,11 @@ export interface TocChapter {
   n: string;
   slug: string;
   title: string;
+  /**
+   * Listed in the contents with no page link, as a chapter the site does not host. It has no page:
+   * nothing ever loads it, and it is kept only so that a whole code can record it as a gap.
+   */
+  unlinked?: boolean;
 }
 export interface ChapterOutline {
   chapter: TocChapter;
@@ -232,6 +252,14 @@ export interface SiteDriver {
     targets: CaptureRequest[],
     signal?: AbortSignal,
   ): Promise<Map<string, CapturedImage>>;
+  /** True when the open page was scrolled to its end, with nothing more loading, since it loaded. */
+  pageComplete(accountId: string): boolean;
+  /**
+   * Scroll through the open page, a step at a time, so that a page which loads its text as it is
+   * read holds all of it. Loads no page itself. Stopped by a pause or a site-wide stop like any
+   * automated browsing, and at once by `signal`. Gives up after `budgetMs`.
+   */
+  loadWholePage(accountId: string, opts: { signal?: AbortSignal; budgetMs: number }): Promise<WholePage>;
   /** A short settle between two extractions from the same loaded page. */
   settle(accountId: string, signal?: AbortSignal): Promise<void>;
   /** What is showing is not a readable page. The next read of it must load it afresh. */
@@ -306,6 +334,11 @@ export interface SiteAdapter {
     opts?: { reuseLoadedChapter?: boolean; wholeChapter?: boolean },
   ): Promise<OpenedPage>;
   extractPageMeta(ctx: PageCtx, opened: OpenedPage, edition: string): Promise<PageMeta>;
+  /**
+   * Bring the open page to hold all of its text, for a page that loads more as it is read. Returns
+   * whether it now does. Optional: a site whose pages arrive whole needs none.
+   */
+  loadWholePage?(ctx: PageCtx, scope: 'chapter' | 'section'): Promise<boolean>;
   /** DOM to verified-ready tree. Throws SectionNotFound when the heading is not on the page. */
   extractSection(ctx: PageCtx, opened: OpenedPage, target: CaptureTarget): Promise<SourceCapture>;
   /** Capture by hand: read what the user highlighted in the visible account window. */

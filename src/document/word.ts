@@ -37,11 +37,17 @@ function marked(marks: readonly Mark[] = [], style: IRunOptions = {}): IRunOptio
 function rich(text: string, spans: Span[], style: IRunOptions = {}): TextRun[] {
   return printedRuns(text, spans).map((r) => run(r.text, marked(r.marks, style)));
 }
-function wordBlock(b: Block, layout?: DocumentLayout, images?: TreeImages): (Paragraph | Table)[] {
+function wordBlock(
+  b: Block,
+  layout?: DocumentLayout,
+  images?: TreeImages,
+  next?: Block,
+): (Paragraph | Table)[] {
   const left = b.depth * 270;
   const indent = { left };
-  // A lead-in such as "Exceptions:" stays on the page of what follows it.
-  const keepNext = keepsWithNext(b);
+  // A lead-in such as "Exceptions:" stays on the page of what follows it, and an equation with
+  // its "For SI:" form and its "where".
+  const keepNext = keepsWithNext(b, next);
   switch (b.type) {
     case 'heading': {
       const style = { bold: true, size: b.depth === 0 ? 25 : b.depth === 1 ? 22 : 21 };
@@ -142,6 +148,7 @@ function wordBlock(b: Block, layout?: DocumentLayout, images?: TreeImages): (Par
         new Paragraph({
           indent,
           keepLines: true,
+          keepNext,
           spacing: { before: 90, after: 180 },
           children: [
             new ImageRun({
@@ -179,6 +186,13 @@ function wordBlock(b: Block, layout?: DocumentLayout, images?: TreeImages): (Par
                   new Paragraph({
                     spacing: { after: 60 },
                     keepNext,
+                    // Set across the cell as the page sets it: centred or to the right.
+                    alignment:
+                      c.align === 'center'
+                        ? AlignmentType.CENTER
+                        : c.align === 'right'
+                          ? AlignmentType.RIGHT
+                          : undefined,
                     children: rich(c.text, c.spans ?? [], { bold: header, size }),
                   }),
                 ],
@@ -224,11 +238,13 @@ export async function renderDocx(
   const groups: { landscape: boolean; children: (Paragraph | Table)[] }[] = [
     { landscape: false, children: [header] },
   ];
-  for (const b of exportBlocks(tree, includeAdoptionTable)) {
+  const blocks = exportBlocks(tree, includeAdoptionTable);
+  for (const [i, b] of blocks.entries()) {
     const landscape = b.type === 'table' && !!layout?.tables[b.id]?.landscape;
     const last = groups[groups.length - 1]!;
-    if (last.landscape === landscape) last.children.push(...wordBlock(b, layout, images));
-    else groups.push({ landscape, children: wordBlock(b, layout, images) });
+    const made = wordBlock(b, layout, images, blocks[i + 1]);
+    if (last.landscape === landscape) last.children.push(...made);
+    else groups.push({ landscape, children: made });
   }
   const doc = new Document({
     title: tree.meta.headerLine,

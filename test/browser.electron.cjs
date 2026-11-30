@@ -8,7 +8,7 @@ const os = require('node:os');
 const { pageScript } = require('../dist/browser/isolated.js');
 const { ElectronViewDriver, pacedDriver } = require('../dist/browser/driver.js');
 const { Pacing } = require('../dist/browser/pacing.js');
-const { readLocated, readSelection } = require('../dist/extract/page.js');
+const { contentsEntries, readLocated, readSelection } = require('../dist/extract/page.js');
 const { buildCapture } = require('../dist/extract/build-tree.js');
 const { getSiteAdapter, listSiteAdapters } = require('../dist/sites/registry.js');
 const fixture = require('./fixtures/browser-source.cjs');
@@ -400,6 +400,63 @@ app
           ['6', 'special-equipment', 'Chapter 6 Special Equipment'],
           ['7', 'special-conditions', 'Chapter 7 Special Conditions'],
           ['8', 'communications', 'Chapter 8 Communications'],
+        ],
+      );
+      // A code whose contents list an annex with no link: it is kept, in its place, marked as a
+      // chapter with no page. It never becomes an address.
+      const listed = await adapter.readToc(ctx('catalog'), {
+        jurisdiction: 'nevada',
+        codeId: 'example-mechanical-code-2024',
+      });
+      assert.deepEqual(
+        listed.slice(-2).map((c) => [c.n, c.slug, c.title, !!c.unlinked]),
+        [
+          ['appendix-a', 'sample-appendix', 'Appendix A Sample Appendix', false],
+          ['B', '', 'Informative Annex B Sample Guidance', true],
+        ],
+      );
+      assert.equal(listed.filter((c) => c.unlinked).length, 1);
+      // How an entry without a link is told apart from a chapter's own number beside its link,
+      // from a hidden entry, and from a heading printed outside the contents.
+      // Served from the site's own origin: contents links are links to the same site.
+      const contentsWindow = new BrowserWindow({
+        show: false,
+        webPreferences: { partition: 'persist:contents-markup', sandbox: true, contextIsolation: true },
+      });
+      session
+        .fromPartition('persist:contents-markup')
+        .protocol.handle(
+          'https',
+          () => new Response(markup, { headers: { 'Content-Type': 'text/html' } }),
+        );
+      let markup = '';
+      const readServed = async (body, main, args) => {
+        markup = `<!doctype html><meta charset="utf-8"><title>Contents</title>${body}`;
+        await contentsWindow.loadURL('https://up.codes/viewer/x/y');
+        const result = await contentsWindow.webContents.executeJavaScriptInIsolatedWorld(1007, [
+          { code: pageScript(main, args) },
+        ]);
+        if (result.error) throw new Error(result.error);
+        return result.value;
+      };
+      const entries = await readServed(
+        `<h1>Chapter 9 Not In The Contents</h1>
+        <ol><li><span>Chapter 3</span> <a href="/viewer/x/y/chapter/3/planning">Sample Planning</a></li>
+          <li><a href="/viewer/x/y/chapter/4/fire">Chapter 4 Sample Fire</a></li>
+          <li><span title="Not hosted"><b>Annex C</b> Sample Notes</span></li>
+          <li style="display:none">Annex D Hidden Sample</li>
+          <li><a href="/viewer/x/y/chapter/appendix-e/e">Appendix E Sample</a></li></ol>`,
+        contentsEntries,
+        ['^/viewer/x/y/chapter/([\\w.-]+)/([\\w%-]+)/?$'],
+      );
+      contentsWindow.destroy();
+      assert.deepEqual(
+        entries.map((e) => [e.path ?? '', e.label]),
+        [
+          ['/viewer/x/y/chapter/3/planning', 'Sample Planning'],
+          ['/viewer/x/y/chapter/4/fire', 'Chapter 4 Sample Fire'],
+          ['', 'Annex C Sample Notes'],
+          ['/viewer/x/y/chapter/appendix-e/e', 'Appendix E Sample'],
         ],
       );
       assert.ok(!pages.state.requests.some((p) => /pricing/.test(p)));
