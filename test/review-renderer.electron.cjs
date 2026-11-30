@@ -1812,7 +1812,7 @@ async function exercise() {
         ids.partLabel + ' is already inside § 695.4',
         'Its text would print twice.',
         '§ 903.4 was pulled more than 30 days ago.',
-        'california · Example Electrical Code 2022',
+        'CALIFORNIA · Example Electrical Code 2022',
         ids.partLabel + ' Connection Through Sample Means',
         'Contents page, as it will print',
         /Bookmarks 5/,

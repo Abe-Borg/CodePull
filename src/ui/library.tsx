@@ -45,6 +45,9 @@ import {
   sectionLabel,
 } from './format';
 
+/** A jurisdiction as the library shows it: in capitals. The stored short name is unchanged. */
+const place = (jurisdiction: string) => jurisdiction.toUpperCase();
+
 function isStale(p: Pull, days: number) {
   return days > 0 && (Date.now() - Date.parse(p.pulledAt)) / 86400000 > days;
 }
@@ -229,7 +232,9 @@ export function LibraryPage() {
             {Array.from(new Set(state.pulls.map((p) => p.target.jurisdiction)))
               .sort()
               .map((j) => (
-                <option key={j}>{j}</option>
+                <option key={j} value={j}>
+                  {place(j)}
+                </option>
               ))}
           </select>
           <select
@@ -351,7 +356,7 @@ export function LibraryPage() {
                         {sectionLabel(p.target)} · {p.target.edition}
                       </small>
                     </td>
-                    <td>{p.target.jurisdiction}</td>
+                    <td>{place(p.target.jurisdiction)}</td>
                     <td>{dateTime(p.pulledAt)}</td>
                     <td>
                       <PullBadges pull={p} days={days} />
@@ -481,7 +486,7 @@ export function Viewer({ pull, back }: { pull: PullDetail; back: () => void }) {
   // A remark from the pull that made this version. It is never printed in a document.
   const note = state.jobs.find((j) => j.pullId === pull.id && j.note)?.note;
   const metadataRows: [string, string][] = [
-    ['Jurisdiction', pull.target.jurisdiction],
+    ['Jurisdiction', place(pull.target.jurisdiction)],
     ['Code', pull.target.codeId],
     ['Edition', pull.target.edition],
     ['Section', sectionLabel(pull.target)],
@@ -1024,7 +1029,7 @@ function CombineDialog({
   const days = state.settings.stalenessDays;
   const review = ordered.filter((p) => p.needsReview && !p.reviewedAt);
   const old = ordered.filter((p) => isStale(p, days));
-  const jurisdictions = [...new Set(ordered.map((p) => p.target.jurisdiction))];
+  const jurisdictions = [...new Set(ordered.map((p) => place(p.target.jurisdiction)))];
   const named = (list: Pull[]) => list.map((p) => sectionLabel(p.target)).join(', ');
   const heading = (p: Pull) => entries.get(p.id)?.heading || sectionLabel(p.target);
   const save = () =>
@@ -1130,7 +1135,7 @@ function CombineDialog({
               <ol className="combine-list" aria-label="Order in the PDF">
                 {ordered.map((p, i) => {
                   const label = sectionLabel(p.target);
-                  const code = p.target.jurisdiction + ' · ' + (p.title || p.target.codeId);
+                  const code = place(p.target.jurisdiction) + ' · ' + (p.title || p.target.codeId);
                   const head =
                     order === 'code' && code !== group ? (
                       <li className="combine-group" key={'group:' + p.id}>

@@ -476,7 +476,7 @@ at the top stays until you choose **Resume**.
 
 ## The library
 
-**Library** lists every pull with its code, section, jurisdiction, pull date and state.
+**Library** lists every pull with its code, section, jurisdiction (shown in capitals, such as WYOMING), pull date and state.
 
 - **Search** looks in code names, section numbers and the text itself.
 - **Filters** narrow by jurisdiction and by status.
