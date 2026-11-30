@@ -93,6 +93,14 @@ original plan and any signed-in notes stay out of the repository (see `.gitignor
 - **"Delete all content" must know every content table.** A new table that holds the user's pulls,
   plans, jobs, requests or log lines is emptied in `Store.clearContent`; one that holds accounts,
   sign-ins, settings or the catalog is not. `test/store.test.ts` lists what must be empty afterwards.
+- **What the user types is checked for credentials before it is stored**, not only before it is
+  sent: `Runtime.start` and `answer`, and `Workspace.savePlan` and `approve`. A new place that
+  stores typed text needs the same check (`holdsSecret`).
+- **A capture far shorter than the saved pull is refused in `Library.commit`** (`ShorterCapture`).
+  Only a capture by hand passes `byHand`. Do not add another bypass.
+- **A folder written and then renamed uses `renameRetrying`** (`src/main/replace.ts`). On Windows
+  another program may hold a file for a moment. File and folder names go through `safeName` or
+  `folderName` (`src/shared/file-names.ts`), which never give a device name.
 - **Validate at the boundary.** Everything arriving from the screens or from Claude's tool arguments
   is parsed with zod before use.
 - **Models are discovered from the user's key.** Do not hard-code a model id in `src`. First
