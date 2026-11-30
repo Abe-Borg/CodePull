@@ -935,7 +935,7 @@ function CombineDialog({
   saved: (result: CombineResult) => void;
 }) {
   const { state, busy, run, error } = useWorkspace();
-  const [preview, setPreview] = useState<CombinePreview | null>(null);
+  const [preview, setPreview] = useState<(CombinePreview & { order: string }) | null>(null);
   const [problem, setProblem] = useState('');
   const [order, setOrder] = useState<CombineOrder>('code');
   const [custom, setCustom] = useState<string[]>([]);
@@ -944,24 +944,6 @@ function CombineDialog({
   const [dragging, setDragging] = useState('');
   const [dropAt, setDropAt] = useState('');
   const ids = pulls.map((p) => p.id);
-  const set = [...ids].sort().join(',');
-  // What the contents page will say, and how long it is, for the pulls still ticked.
-  useEffect(() => {
-    if (ids.length < 2) return;
-    let active = true;
-    void window.codepull.combinePreview(ids).then(
-      (result) => {
-        if (!active) return;
-        setPreview(result);
-        setProblem('');
-      },
-      (e: unknown) => active && setProblem(readable(e)),
-    );
-    return () => {
-      active = false;
-    };
-    // Only the set of pulls changes what the main process reports, not their order.
-  }, [set]);
   const entries = new Map(preview?.entries.map((e) => [e.pullId, e]));
   const parts = pulls.map((p) => ({ ...p, chapter: entries.get(p.id)?.chapter }));
   const byId = new Map(parts.map((p) => [p.id, p]));
@@ -973,7 +955,30 @@ function CombineDialog({
         : [...custom.filter((id) => byId.has(id)), ...ids.filter((id) => !custom.includes(id))].map(
             (id) => byId.get(id)!,
           );
+  const shown = ordered.map((p) => p.id).join(',');
+  // What the contents page will say, and how many pages it takes in the order shown. Its rows are
+  // never split across pages, so another order can fill them differently: count again on a change.
+  useEffect(() => {
+    const list = shown.split(',').filter(Boolean);
+    if (list.length < 2) return;
+    let active = true;
+    const timer = setTimeout(() => {
+      void window.codepull.combinePreview(list).then(
+        (result) => {
+          if (!active) return;
+          setPreview({ ...result, order: shown });
+          setProblem('');
+        },
+        (e: unknown) => active && setProblem(readable(e)),
+      );
+    }, 200);
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
+  }, [shown]);
   const ready = !!preview && ordered.every((p) => entries.has(p.id));
+  const counted = preview?.order === shown;
   const contentsPages = preview?.contentsPages ?? 1;
   let next = contentsPages + 1;
   const starts = ordered.map((p) => {
@@ -1290,8 +1295,10 @@ function CombineDialog({
                 </div>
               </dl>
             )}
-            <p className="hint">
-              After saving, every page is compared with the section’s own verified PDF.
+            <p className="hint" role="status">
+              {ready && !counted
+                ? 'Counting the pages in this order…'
+                : 'After saving, every page is compared with the section’s own verified PDF.'}
             </p>
           </aside>
         </div>

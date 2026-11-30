@@ -209,9 +209,10 @@ print twice; the rules are pure functions in `src/shared/combine.ts`, shared by 
   section. A partial pull never holds another.
 
 `Workspace.combinePreview` returns each pull's contents entry (its number and printed heading, its
-header line, its verified PDF's page count, its chapter) and lays the contents page out once to count
-its pages (`contentsPageCount`), so the dialog shows the page each section starts on. The order does
-not change the contents page's length.
+header line, its verified PDF's page count, its chapter) and lays the contents page out in the order
+shown to count its pages (`contentsPageCount`), so the dialog shows the page each section starts on.
+Rows are never split across contents pages, so a long list in another order can take another page:
+the dialog asks again whenever the order changes.
 
 `Workspace.combine` takes the pull IDs in the order chosen, asks where to save, and calls
 `Library.combine`, which runs the bundle's own path (`combineChecked`): the verified bytes of each
@@ -219,7 +220,9 @@ section's PDF, `combinePdfs`, then `verifyCombined` page for page. One PDF gets 
 it with the combined checksum, the order and each section's full record. A folder is laid out like a
 bundle (`COMBINED-with-contents.pdf`, `pdf/`, `docx/`, `INDEX.md`, `manifest.json`), written to a
 temporary folder and renamed, never over an existing one. The name the user types names the file or
-folder only: it passes `safeName` and is never printed. Nothing is stored in the database; the last
+folder only: it passes `safeName` and is never printed. One PDF and its `.pull.json` replace an earlier
+pair together or not at all (`replaceTogether`), so a new PDF never sits beside the record of the old
+one. Nothing is stored in the database; the last
 path is kept in memory for **Show in folder** (`revealCombined`). See
 [decision 10](adr/0010-combining-library-pulls.md).
 

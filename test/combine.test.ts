@@ -125,7 +125,7 @@ test('the same sections in the same order give the same combined bytes', async (
   assert.ok(!/CreationDate|ModDate/.test(first.bytes.toString('latin1')));
 });
 
-test('the contents page length is counted from one printing, whatever the order', async () => {
+test('the contents page length is counted from one printing of it', async () => {
   const parts = [
     { heading: '§ 1.1 One', code: 'Code' },
     { heading: '§ 1.2 Two', code: 'Code' },

@@ -87,7 +87,10 @@ function addOutline(doc: PDFDocument, entries: { title: string; page: number }[]
   doc.catalog.set(PDFName.of('PageMode'), PDFName.of('UseOutlines'));
 }
 
-/** How many pages the contents page takes for these sections. The order does not change it. */
+/**
+ * How many pages the contents page takes for these sections in this order. Its rows are never
+ * split across pages, so the same sections in another order can take a different number.
+ */
 export async function contentsPageCount(
   parts: Pick<CombinedPart, 'heading' | 'code'>[],
   print: (html: string) => Promise<Buffer>,

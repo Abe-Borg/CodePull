@@ -8,6 +8,10 @@ import {
   type Orderable,
 } from '../src/shared/combine';
 import { combineRequest } from '../src/shared/validation';
+import { replaceTogether } from '../src/main/replace';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 
 const pull = (
   section: string,
@@ -150,4 +154,46 @@ test('a combine request is checked before anything is read', () => {
     { ...ok, extra: true },
   ])
     assert.throws(() => combineRequest.parse(bad), JSON.stringify(bad).slice(0, 80));
+});
+
+test('a combined PDF and its record replace the earlier pair together, or not at all', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'codepull-replace-'));
+  try {
+    const pdf = path.join(dir, 'Sections.pdf'),
+      record = path.join(dir, 'Sections.pull.json');
+    await replaceTogether([
+      [pdf, 'first pdf'],
+      [record, 'first record'],
+    ]);
+    const read = () => [fs.readFileSync(pdf, 'utf8'), fs.readFileSync(record, 'utf8')];
+    assert.deepEqual(read(), ['first pdf', 'first record']);
+    // The record is held open by another program: the new PDF is put back to the earlier one.
+    const locked = async (from: string, to: string) => {
+      if (to === record && !from.endsWith('.old')) {
+        const error = Object.assign(new Error('busy'), { code: 'EBUSY' });
+        throw error;
+      }
+      await fs.promises.rename(from, to);
+    };
+    await assert.rejects(
+      replaceTogether(
+        [
+          [pdf, 'second pdf'],
+          [record, 'second record'],
+        ],
+        locked,
+      ),
+      /could not be replaced, so both were left as they were/,
+    );
+    assert.deepEqual(read(), ['first pdf', 'first record']);
+    assert.deepEqual(fs.readdirSync(dir).sort(), ['Sections.pdf', 'Sections.pull.json']);
+    await replaceTogether([
+      [pdf, 'second pdf'],
+      [record, 'second record'],
+    ]);
+    assert.deepEqual(read(), ['second pdf', 'second record']);
+    assert.deepEqual(fs.readdirSync(dir).sort(), ['Sections.pdf', 'Sections.pull.json']);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });

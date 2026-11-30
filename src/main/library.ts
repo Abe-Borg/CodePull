@@ -18,6 +18,7 @@ import {
 } from '../document';
 import type { Plan, PlanItem, PullDetail, Target } from '../shared/bridge';
 import type { BundleIndex } from './zip-bundle';
+import { replaceTogether } from './replace';
 import { describeVerification } from '../document/review';
 import {
   combinePdfs,
@@ -56,22 +57,6 @@ const exists = (file: string) =>
     () => true,
     () => false,
   );
-/** Write a whole file, or leave the earlier one as it was. The user agreed to replace it. */
-async function replaceFile(file: string, data: string | Buffer) {
-  const temp = path.join(path.dirname(file), '.' + path.basename(file) + '.' + randomUUID() + '.tmp');
-  await fs.writeFile(temp, data, { flag: 'wx' });
-  try {
-    await fs.rename(temp, file);
-  } catch (e) {
-    await fs.rm(temp, { force: true });
-    const code = (e as NodeJS.ErrnoException).code;
-    if (code === 'EBUSY' || code === 'EPERM' || code === 'EACCES')
-      throw Error(
-        path.basename(file) + ' could not be replaced. Close it if another program has it open.',
-      );
-    throw e;
-  }
-}
 const md = (s: unknown) =>
   String(s ?? '')
     .replace(/[\r\n]+/g, ' ')
@@ -748,11 +733,13 @@ export class Library {
     const result = { sections: parts.length, pages: combined.pages };
     if (options.format === 'pdf') {
       const file = /\.pdf$/i.test(dest) ? dest : dest + '.pdf';
-      await replaceFile(file, combined.bytes);
-      await replaceFile(
-        file.replace(/\.pdf$/i, '') + '.pull.json',
-        JSON.stringify(record(path.basename(file)), null, 2),
-      );
+      await replaceTogether([
+        [file, combined.bytes],
+        [
+          file.replace(/\.pdf$/i, '') + '.pull.json',
+          JSON.stringify(record(path.basename(file)), null, 2),
+        ],
+      ]);
       return { path: file, ...result };
     }
     const base = safeName(options.name).replace(/^[.-]+/, '') || 'Combined';

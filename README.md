@@ -418,7 +418,8 @@ and the page each section starts on:
 The combined PDF is made exactly as a bundle's: a contents page, then each section's verified pages
 unchanged, bookmarked by section, and every page compared with the same page of the section's own PDF
 before it is saved. Nothing is loaded from the site. Saving over an existing PDF needs your
-confirmation in the save window. **Show in folder** on the notice that follows opens where it went.
+confirmation in the save window; the PDF and its `.pull.json` are then replaced together, or, if
+either is open in another program, both are left as they were. **Show in folder** on the notice that follows opens where it went.
 
 There is no combined Word file: a section's Word document is in the folder, one per section.
 
