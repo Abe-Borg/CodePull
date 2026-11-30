@@ -15,14 +15,15 @@ import {
   WidthType,
   type IRunOptions,
 } from 'docx';
-import { type Block, type Mark, type SectionTree, type Span, exportBlocks } from './tree';
-import { keepsWithNext, printedRuns, type TreeImages } from './html';
+import { type Block, type Mark, type SectionTree, type Span, exportBlocks, printed } from './tree';
+import { keepsWithNext, pictureScale, printedRuns, type TreeImages } from './html';
 import type { DocumentLayout } from './verify';
 import { stableDocx } from './stable';
 
 const color = '2B2F36';
+/** A run of code text, without the characters that print nothing (see `UNPRINTED`). */
 function run(text: string, style: IRunOptions = {}): TextRun {
-  return new TextRun({ text, ...style });
+  return new TextRun({ text: printed(text), ...style });
 }
 /** Run options for formatting marks, on top of the block's own style. */
 function marked(marks: readonly Mark[] = [], style: IRunOptions = {}): IRunOptions {
@@ -141,9 +142,10 @@ function wordBlock(
       // As in the PDF: without its picture the block prints as a gap and the Word check refuses it.
       if (!bytes)
         return wordBlock({ id: b.id, depth: b.depth, type: 'gap', reason: 'figure_not_captured' });
-      // Printed at the size the page shows it, narrowed only to fit between the margins.
+      // Printed at the size the page shows it, made smaller only to fit between the margins and,
+      // like the PDF, on one page.
       const room = 624 - left / 15;
-      const scale = Math.min(1, room / b.width);
+      const scale = Math.min(1, room / b.width, pictureScale(b.height));
       return [
         new Paragraph({
           indent,

@@ -433,12 +433,21 @@ A pull that stops shows a reason and the buttons that deal with it.
 | Asked to slow down | Wait. Then **Resume account**, and **Resume** on the banner |
 | Section not found | Check the number. Or start a new request with the page address. With **Let Claude look at the page** on, Claude has already tried to find it on a screenshot |
 | Page not recognised | **Capture by hand**. Consider saving a page outline and exporting diagnostics. The stop says when turning on **Let Claude look at the page** could help; then choose **Retry** |
-| Check failed | **Retry** |
+| Check failed | The page was read, but the PDF or Word document made from it did not read back the same, so nothing was saved. The pull names the document, the page, the block and the character that differ, never the text. **Retry** reads the same page and ends the same way: it helps only after an update. Export diagnostics from **Settings → Advanced** and send them with the message |
 | Network problem | **Retry** |
 
 If three pulls in a row on one account cannot be read, the account itself is stopped, so the queue
 does not keep loading pages from a site that has changed or is failing. Look at the site in the
-account window, then choose **Resume account**.
+account window, then choose **Resume account**. A pull that ends **Check failed** does not count
+toward this: its page was read, so the account's other pulls carry on.
+
+A pull marked **Needs review** says why under it. Two reasons are about where a chapter ends:
+
+- "The page prints no numbered sections under this heading": the chapter lists its text under names
+  instead of numbers, as a chapter of referenced standards does. Everything after the heading in the
+  same part of the page was kept. Check where it ends.
+- "Only the heading of this chapter was found": the rest may not have loaded. Open the page in the
+  account window, look, and pull it again.
 
 A stopped pull is never retried by itself, and never moves to another account by itself.
 **Re-assign to…** lets you move it to another of your accounts. **Cancel** drops it.

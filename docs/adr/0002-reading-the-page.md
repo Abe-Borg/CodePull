@@ -39,6 +39,7 @@ The tree is built only when the two agree letter for letter.
 | Video, frames, embedded objects | Gap |
 | Promotion boxes, product carousels, badges, cards of related pages inside a section | Never read (see below) |
 | List markers drawn by CSS counters | Resolved from the laid-out page, with their italics or bold |
+| Characters that print nothing: a soft hyphen, zero-width spaces and joiners, a left-to-right mark, a word joiner, invisible operators, a byte-order mark | Left out of every text that is kept, table cells and captions included ([decision 3](0003-documents.md#characters-that-print-nothing)). Chromium's own reading is compared without them too |
 
 ## Formatting
 
@@ -224,6 +225,30 @@ prints only a chapter heading is readable when a whole chapter is asked for, so 
 "Chapter 6 [Reserved]" is recognised as reserved rather than as an unknown layout. Reading a whole
 chapter may take up to 90 seconds instead of 20, and its block and size limits are larger. The
 comparison with Chromium's own reading is the same.
+
+### A chapter with no numbered sections
+
+When no later heading bounds a unit, the reader takes the box around the page's numbered headings
+for the box around the code and leaves out what follows it. A chapter of referenced standards has
+one numbered heading, its own; everything else is listed under the names of those who publish the
+standards. The box around "all the numbered headings" was then the heading's own element, every
+line after it was left out, and, the page having been scrolled to its end, the chapter was saved as
+one line marked verified (seen on a live whole-code pull, 30 November 2026).
+
+The box now counts only when it holds some text that is not a heading. When it holds headings and
+nothing else, the unit is what shares a box with its heading and the text that follows, and the
+capture carries `end_without_numbered_headings`, so the pull is marked for review with a sentence
+that says its end came from the page's layout, not from a heading. A heading that itself prints
+"Reserved" is left alone. A last heading with no text of its own, on a page whose box does hold
+text, still takes nothing from outside that box.
+
+A whole chapter that reads as its heading and nothing else, without saying it is reserved, may be a
+page whose text never arrived. The site module marks it `chapter_heading_only`, leaves its end
+unconfirmed, so the document ends with a gap mark, and has the page loaded afresh for the next read.
+It is never a clean pull.
+
+Rejected: refusing such a chapter outright. A chapter that really prints only a heading exists, and
+a marked pull that a person looks at loses nothing.
 
 ## The contents
 

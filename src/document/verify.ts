@@ -62,10 +62,120 @@ export class VerificationError extends Error {
           .filter(([, v]) => !v.ok)
           .map(([k]) => k)
           .join(', ') +
-        ').',
+        '). ' +
+        explainFailure(report),
     );
     this.name = 'VerificationError';
   }
+}
+
+/** The checks that failed, with what each found. Numbers, block IDs and character codes only. */
+export function failedChecks(report: VerifyReport): Record<string, unknown> {
+  return Object.fromEntries(
+    Object.entries(report.checks)
+      .filter(([, check]) => !check.ok)
+      .map(([id, check]) => [id, check.details ?? {}]),
+  );
+}
+
+const blockNames: Record<string, string> = {
+  heading: 'a heading',
+  paragraph: 'a paragraph',
+  list_item: 'a list item',
+  note: 'a note or exception',
+  table: 'a table',
+  figure: 'a figure caption',
+  gap: 'a gap mark',
+  header: 'the header line',
+};
+/** One character of a difference, named so that no text is repeated: a kind, or a code point. */
+function named(code: unknown): string {
+  if (code === 'end') return 'nothing more';
+  if (code === 'letter' || code === 'digit') return 'a ' + code;
+  if (code === 'space') return 'a space';
+  if (code === 'U+00AD') return 'a soft hyphen (U+00AD)';
+  if (code === 'U+002D') return 'a hyphen (U+002D)';
+  return typeof code === 'string' ? 'the character ' + code : 'something else';
+}
+function textDifference(document: string, details: Record<string, unknown>): string {
+  const where = [
+    typeof details.page === 'number' ? 'on page ' + details.page + ' of the PDF' : '',
+    typeof details.blockId === 'string'
+      ? 'in block ' + details.blockId + ' (' + (blockNames[String(details.blockType)] ?? 'text') + ')'
+      : '',
+  ]
+    .filter(Boolean)
+    .join(', ');
+  return (
+    'The ' +
+    document +
+    ' does not read back as the text read from the page. The first difference is ' +
+    (where || 'at character ' + details.firstDifferentCharacter) +
+    ': the page has ' +
+    named(details.expected) +
+    ' where the ' +
+    document +
+    ' has ' +
+    named(details.printed) +
+    '.'
+  );
+}
+/**
+ * What a failed report found, in a sentence or two for the person looking at a blocked pull. It
+ * names blocks, pages and character codes, never the text.
+ */
+export function explainFailure(report: VerifyReport): string {
+  const out: string[] = [];
+  const details = (id: CheckId) => (report.checks[id].details ?? {}) as Record<string, unknown>;
+  const failed = (id: CheckId) => !report.checks[id].ok;
+  if (failed('V1'))
+    out.push(
+      'The lines read from the page and the blocks made from them disagree' +
+        (details('V1').blockId ? ' at block ' + details('V1').blockId : '') +
+        '.',
+    );
+  if (failed('V2')) {
+    const d = details('V2');
+    if (typeof d.firstDifferentCharacter === 'number') out.push(textDifference('PDF', d));
+    if (d.footerOk === false)
+      out.push(
+        'Page ' +
+          (d.footerPage ?? '?') +
+          ' of the PDF does not carry its page number alone in the bottom margin.',
+      );
+    if (typeof d.imagesPrinted === 'number' && d.imagesPrinted !== d.images)
+      out.push(
+        'The PDF draws ' +
+          d.imagesPrinted +
+          ' picture(s) where the section holds ' +
+          (d.images ?? 0) +
+          '.',
+      );
+  }
+  if (failed('V3')) {
+    const d = details('V3');
+    if (typeof d.firstDifferentCharacter === 'number') out.push(textDifference('Word document', d));
+    if (typeof d.imagesPlaced === 'number' && d.imagesPlaced !== d.images)
+      out.push(
+        'The Word document holds ' +
+          d.imagesPlaced +
+          ' picture(s) where the section holds ' +
+          (d.images ?? 0) +
+          '.',
+      );
+  }
+  if (failed('V5')) out.push('The page read is not the code, edition, section or text basis asked for.');
+  if (failed('V6')) out.push('A record of where the text came from is missing.');
+  if (failed('V7')) {
+    const missing = details('V7').missingImages;
+    out.push(
+      'The file of a picture is missing or altered' +
+        (Array.isArray(missing) ? ' (' + missing.slice(0, 5).join(', ') + ')' : '') +
+        '.',
+    );
+  }
+  if (failed('V8')) out.push('The label of a site control was read as a line of code text.');
+  return out.join(' ');
 }
 
 function ordinal(marker: string): { kind: string; value: number } | undefined {
@@ -232,30 +342,69 @@ export function verifySource({
   };
 }
 
+/** What a document prints, piece by piece: the header line, then each block's lines. */
+function expectedParts(tree: SectionTree, includeAdoptionTable: boolean) {
+  return [
+    { id: undefined as string | undefined, type: 'header', text: tree.meta.headerLine },
+    ...exportBlocks(tree, includeAdoptionTable).flatMap((b: Block) =>
+      (b.type === 'gap' ? ['· · ·'] : flattenBlock(b)).map((text) => ({
+        id: b.id as string | undefined,
+        type: b.type as string,
+        text,
+      })),
+    ),
+  ];
+}
 function expectedDocument(tree: SectionTree, includeAdoptionTable: boolean): string {
   return normalizeForCompare(
-    [
-      tree.meta.headerLine,
-      ...exportBlocks(tree, includeAdoptionTable).flatMap((b: Block) =>
-        b.type === 'gap' ? ['· · ·'] : flattenBlock(b),
-      ),
-    ].join(' '),
+    expectedParts(tree, includeAdoptionTable)
+      .map((part) => part.text)
+      .join(' '),
   );
+}
+/** The block whose text holds a place in the expected document. */
+function blockAt(tree: SectionTree, includeAdoptionTable: boolean, offset: number) {
+  let end = -1;
+  for (const part of expectedParts(tree, includeAdoptionTable)) {
+    const length = normalizeForCompare(part.text).length;
+    if (!length) continue;
+    end += length + 1;
+    if (offset <= end)
+      return part.id ? { blockId: part.id, blockType: part.type } : { blockType: part.type };
+  }
+  return {};
 }
 const pictures = (tree: SectionTree, includeAdoptionTable: boolean) =>
   exportBlocks(tree, includeAdoptionTable).filter((b) => b.type === 'image').length;
+/**
+ * One character of a difference without repeating the text: a letter or a digit is only called
+ * that, anything else is given by its code point, which is what tells a soft hyphen from a
+ * hyphen or shows a character that prints nothing.
+ */
+function charClass(text: string, offset: number): string {
+  const code = text.codePointAt(offset);
+  if (code === undefined) return 'end';
+  const ch = String.fromCodePoint(code);
+  if (/\p{L}/u.test(ch)) return 'letter';
+  if (/\p{N}/u.test(ch)) return 'digit';
+  if (ch === ' ') return 'space';
+  return 'U+' + code.toString(16).toUpperCase().padStart(4, '0');
+}
 function checkText(actual: string, expected: string) {
   const normalized = normalizeForCompare(actual);
   if (normalized === expected) return { ok: true };
   let offset = 0;
   while (offset < normalized.length && normalized[offset] === expected[offset]) offset++;
-  // Keep source text out of logs/reports. The mismatch points back into the source by offset.
+  // Keep source text out of logs/reports. The mismatch points back into the source by offset,
+  // and names the two characters by kind or code point only.
   return {
     ok: false,
     details: {
       firstDifferentCharacter: offset,
       actualCharacters: normalized.length,
       expectedCharacters: expected.length,
+      expected: charClass(expected, offset),
+      printed: charClass(normalized, offset),
     },
   };
 }
@@ -284,7 +433,7 @@ export async function verifyPdf(bytes: Buffer, tree: SectionTree, includeAdoptio
   const task = pdfjs.getDocument({ data: new Uint8Array(bytes), useSystemFonts: false, verbosity: 0 });
   const pdf = await task.promise;
   const pages: string[][] = [];
-  let footerOk = true,
+  let footerPage = 0,
     painted = 0;
   try {
     for (let number = 1; number <= pdf.numPages; number++) {
@@ -312,7 +461,7 @@ export async function verifyPdf(bytes: Buffer, tree: SectionTree, includeAdoptio
           }
         }
       }
-      if (normalizeForCompare(footer) !== String(number)) footerOk = false;
+      if (normalizeForCompare(footer) !== String(number)) footerPage ||= number;
       if (line) lines.push(line);
       pages.push(lines.map(normalizeForCompare).filter(Boolean));
     }
@@ -323,7 +472,10 @@ export async function verifyPdf(bytes: Buffer, tree: SectionTree, includeAdoptio
         : [],
     );
     let actual = '';
+    /** Where each page's text begins in what was read, to say which page a difference is on. */
+    const pageStarts: number[] = [];
     for (const [index, lines] of pages.entries()) {
+      pageStarts.push(actual.length);
       // A table that runs onto this page repeats its header rows at the top. They are printed
       // once more than the tree holds them, so they are set aside, and only there.
       const skip = index ? repeatedHead(lines, heads, expected.slice(actual.length)) : 0;
@@ -337,11 +489,18 @@ export async function verifyPdf(bytes: Buffer, tree: SectionTree, includeAdoptio
     const result = checkText(actual, expected);
     const images = pictures(tree, includeAdoptionTable);
     const imagesOk = painted === images;
+    const footerOk = !footerPage;
+    const at = result.details?.firstDifferentCharacter;
     return {
       ok: footerOk && result.ok && imagesOk,
       details: {
         ...result.details,
+        ...(at !== undefined && {
+          page: Math.max(1, pageStarts.filter((start) => start <= at).length),
+          ...blockAt(tree, includeAdoptionTable, at),
+        }),
         footerOk,
+        ...(footerPage && { footerPage }),
         ...((images || !imagesOk) && { images, imagesPrinted: painted }),
       },
       pageCount: pdf.numPages,
@@ -367,10 +526,15 @@ export async function verifyDocx(bytes: Buffer, tree: SectionTree, includeAdopti
   const text = checkText(paragraphs.join(' '), expectedDocument(tree, includeAdoptionTable));
   const images = pictures(tree, includeAdoptionTable);
   const drawn = doc.getElementsByTagNameNS(ns, 'drawing').length;
+  const at = text.details?.firstDifferentCharacter;
   return {
     ok: text.ok && drawn === images,
     ...((!text.ok || drawn !== images) && {
-      details: { ...text.details, ...((images || drawn) && { images, imagesPlaced: drawn }) },
+      details: {
+        ...text.details,
+        ...(at !== undefined && blockAt(tree, includeAdoptionTable, at)),
+        ...((images || drawn) && { images, imagesPlaced: drawn }),
+      },
     }),
     paragraphCount: paragraphs.length,
   };

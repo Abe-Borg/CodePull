@@ -157,10 +157,25 @@ export type Span = z.infer<typeof span>;
 export type Mark = z.infer<typeof mark>;
 export type Cell = z.infer<typeof cell>;
 
+/**
+ * Characters that print nothing: a soft hyphen, zero-width spaces and joiners, a left-to-right
+ * mark, a word joiner, the invisible operators equation markup puts between its terms, and a
+ * byte-order mark. They are left out of what is read, of what is printed and of every comparison.
+ * A soft hyphen left in a document prints as a hyphen wherever a line happens to break at it, a
+ * hyphen the code does not have; the others print nothing, so a PDF read back never holds them.
+ * Marks that turn text from right to left are not here: they change what is printed.
+ *
+ * The page reader repeats this class (`UNPRINTED` in `src/extract/page.ts`): a page program
+ * cannot import. `test/document.test.ts` checks the two are the same.
+ */
+export const UNPRINTED = /[\u00AD\u200B-\u200E\u2060-\u2064\uFEFF]/g;
+/** The text without the characters that print nothing. */
+export function printed(s: string): string {
+  return s.replace(UNPRINTED, '');
+}
+
 export function normalizeStored(s: string): string {
-  return s
-    .normalize('NFC')
-    .replace(/[\u200B-\u200D\uFEFF\u00AD]/g, '')
+  return printed(s.normalize('NFC'))
     .replace(/[ \u00A0\u202F\u2000-\u200A\t\r\n]+/g, ' ')
     .trim();
 }

@@ -6,9 +6,14 @@ import { z } from 'zod';
 import JSZip from 'jszip';
 import { describeVerification } from '../src/document/review';
 import {
+  UNPRINTED,
+  VerificationError,
+  explainFailure,
+  failedChecks,
   loadReference,
   normalizeForCompare,
   normalizeStored,
+  printed,
   renderDocx,
   segments,
   treeSchema,
@@ -212,6 +217,104 @@ test('normalization preserves punctuation, case and overlapping emphasis', () =>
       { text: 'd', marks: ['b'] },
     ],
   );
+});
+test('characters that print nothing are left out of comparisons and of both documents', async () => {
+  // Soft hyphen, zero-width space and joiners, left-to-right mark, word joiner, the invisible
+  // operators of equation markup, byte-order mark.
+  const hidden = '\u00AD\u200B\u200C\u200D\u200E\u2060\u2061\u2062\u2063\u2064\uFEFF';
+  assert.equal(printed('sepa\u00ADrated' + hidden), 'separated');
+  assert.equal(normalizeStored('place' + hidden + 'holder'), 'placeholder');
+  assert.equal(normalizeForCompare('x\u2062y'), 'xy');
+  // A mark that turns text from right to left changes what is printed, so it is kept.
+  for (const kept of ['\u200F', '\u202E', '\u2067', '-', '\u2010', '\u2011', '\u00A0'])
+    assert.equal(printed(kept), kept);
+  // The page reader cannot import: it repeats the class, and the two must be the same.
+  const reader = await readFile(path.resolve('src/extract/page.ts'), 'utf8');
+  const repeated = /const UNPRINTED = (\/\[[^\]]+\]\/g);/.exec(reader)?.[1];
+  assert.equal(repeated, String(UNPRINTED));
+
+  const { tree } = await reference;
+  const doc: SectionTree = {
+    ...tree,
+    blocks: [
+      tree.blocks[0]!,
+      {
+        id: 'p',
+        depth: 0,
+        type: 'paragraph',
+        variant: 'body',
+        text: 'Sepa\u00ADrated place\u2060holder.',
+        spans: [{ start: 0, end: 10, marks: ['i'] }],
+      },
+      {
+        id: 't',
+        depth: 0,
+        type: 'table',
+        caption: 'Table 1 Classi\u00ADfications',
+        header: [[{ text: 'Occu\u00ADpancy' }]],
+        rows: [[{ text: 'Assem\u00ADbly\u200E' }]],
+      },
+    ],
+  };
+  const html = treeToHtml(doc, { embedFonts: false });
+  assert.ok(!UNPRINTED.test(html), 'the print page holds none');
+  UNPRINTED.lastIndex = 0;
+  assert.ok(html.includes('<i>Separated</i> placeholder.') && html.includes('Classifications'));
+  const word = await renderDocx(doc);
+  const xml = await (await JSZip.loadAsync(word)).file('word/document.xml')!.async('string');
+  assert.ok(!UNPRINTED.test(xml), 'the Word document holds none');
+  UNPRINTED.lastIndex = 0;
+  assert.ok(xml.includes('Occupancy') && xml.includes('Assembly'));
+  assert.equal((await verifyDocx(word, doc)).ok, true);
+});
+test('a failed check says which document, which block, which page and which character, never the text', async () => {
+  const { tree, rawLines } = await reference;
+  const report = verifySource({ tree, rawLines, ...provenance });
+  report.status = 'failed';
+  report.checks.V2 = {
+    ok: false,
+    details: {
+      firstDifferentCharacter: 4120,
+      actualCharacters: 9001,
+      expectedCharacters: 9000,
+      expected: 'letter',
+      printed: 'U+002D',
+      page: 7,
+      blockId: 'b0412',
+      blockType: 'table',
+      footerOk: true,
+    },
+  };
+  const error = new VerificationError(report);
+  assert.equal(
+    error.message,
+    'Document verification failed (V2). The PDF does not read back as the text read from the page. ' +
+      'The first difference is on page 7 of the PDF, in block b0412 (a table): the page has a letter ' +
+      'where the PDF has a hyphen (U+002D).',
+  );
+  assert.deepEqual(Object.keys(failedChecks(report)), ['V2']);
+  // Pictures and page numbers are named the same way.
+  report.checks.V2 = {
+    ok: false,
+    details: { footerOk: false, footerPage: 3, images: 2, imagesPrinted: 3 },
+  };
+  assert.equal(
+    explainFailure(report),
+    'Page 3 of the PDF does not carry its page number alone in the bottom margin. ' +
+      'The PDF draws 3 picture(s) where the section holds 2.',
+  );
+  // The Word check places its difference in a block too, and repeats no text.
+  const changed = structuredClone(tree);
+  const last = changed.blocks.findLast((b) => b.type === 'paragraph')!;
+  const word = await renderDocx(tree);
+  if (last.type === 'paragraph') last.text = last.text + ' Zzz';
+  const check = await verifyDocx(word, changed);
+  assert.equal(check.ok, false);
+  assert.deepEqual(
+    [check.details?.blockId, check.details?.blockType, check.details?.expected, check.details?.printed],
+    [last.id, 'paragraph', 'space', 'end'],
+  );
+  assert.ok(!JSON.stringify(check.details).includes('Zzz'));
 });
 test('DOCX roundtrip uses literal markers, source cells and exact runs, detects residual text', async () => {
   const { tree } = await reference;

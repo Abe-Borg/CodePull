@@ -1844,6 +1844,233 @@ check(
   },
 );
 
+// ───────── Characters that print nothing, tall pictures, chapters without numbered sections ─────────
+
+/** Soft hyphens, zero-width spaces, a word joiner and a left-to-right mark. */
+const UNPRINTED = /[­​-‎⁠-⁤﻿]/;
+
+check(
+  'hidden characters: soft hyphens and other characters that print nothing reach no tree and no document',
+  async () => {
+    const { tree, capture, pdf, docx, result } = await pull(site.mech2, '201.13');
+    const table = tree.blocks.find((b) => b.type === 'table');
+    const cells = [...table.header, ...table.rows].flat().map((c) => c.text);
+    const kept = [
+      ...tree.blocks.flatMap((b) => ('text' in b ? [b.text] : [])),
+      table.caption,
+      ...cells,
+      ...capture.rawLines,
+    ];
+    for (const text of kept) assert.ok(!UNPRINTED.test(text), 'kept without hidden characters: ' + text);
+    // The words are whole: nothing was put in place of what was left out.
+    assert.equal(
+      blockWith(tree, 'Sample zones').text,
+      'Sample zones are separated by placeholder partitions.',
+    );
+    assert.equal(table.caption, 'Table 201.13 Sample Classifications');
+    assert.deepEqual(cells.slice(0, 2), [
+      'Sample occupancy classification',
+      'Nonsprinklered sample buildings',
+    ]);
+    assert.ok(cells.includes('Unseparatedsamplerooms') && cells.includes('Unprotected'));
+    assert.equal(result.report.checks.V2.ok && result.report.checks.V3.ok, true);
+    // No hyphen is printed where a line breaks inside a word.
+    const pdfText = allText(pdf);
+    const wordText = docx.runs.map((r) => r.text).join('');
+    for (const [name, text] of [
+      ['PDF', pdfText],
+      ['Word document', wordText],
+    ]) {
+      assert.ok(!/-/.test(text.replace(/SSI|PTA/g, '')), 'the ' + name + ' prints no hyphen');
+      assert.ok(!UNPRINTED.test(text), 'the ' + name + ' holds no hidden character');
+    }
+  },
+);
+
+check(
+  'hidden characters: a tree read before they were left out still prints and verifies, with no hyphen at a line end',
+  async () => {
+    // Five narrow columns: every long word must break, and each may break at its soft hyphens.
+    const soft = (word) => word.replace(/\|/g, '­');
+    const header = [
+      'Occu|pancy classi|fi|ca|tion',
+      'Non|sprin|klered',
+      'Sprin|klered',
+      'Sepa|ra|tion',
+      'Pro|tec|tion',
+    ];
+    const row = [
+      'Place|holder assem|bly',
+      'Unsepa|rated',
+      'Compart|mented',
+      'Incom|bus|ti|ble',
+      'Unpro|tected',
+    ];
+    const table = {
+      id: 't1',
+      depth: 3,
+      type: 'table',
+      caption: soft('Table 9 Sample classi|fi|ca|tions') + '⁠',
+      header: [header.map((text) => ({ text: soft(text) }))],
+      rows: Array.from({ length: 6 }, () => row.map((text) => ({ text: soft(text) + '‎' }))),
+    };
+    const tree = {
+      schemaVersion: 1,
+      meta: longMeta(),
+      blocks: [
+        heading401(),
+        para(soft('Sample zones are sepa|rated⁡ by place|holder par|ti|tions.')),
+        table,
+      ],
+    };
+    const rawLines = [
+      '401.1 Long Samples',
+      tree.blocks[1].text,
+      table.caption,
+      ...[...table.header, ...table.rows].map((cells) => cells.map((c) => c.text).join(' ')),
+    ];
+    const result = await writeVerifiedArtifacts({
+      tree,
+      rawLines,
+      accountLabel: 'Fixture account',
+      appVersion: 'test',
+      boundaryConfirmed: true,
+      outputDir: path.join(work, 'out', 'old-tree-' + Date.now()),
+    });
+    assert.equal(result.report.checks.V2.ok && result.report.checks.V3.ok, true);
+    const pdf = await readPdf(result.pdfPath);
+    const docx = await readDocx(result.docxPath);
+    for (const text of [allText(pdf), docx.runs.map((r) => r.text).join('')]) {
+      assert.ok(!/-/.test(text), 'no hyphen is printed');
+      assert.ok(!UNPRINTED.test(text), 'no hidden character is printed');
+    }
+  },
+);
+
+check('pictures: a picture taller than a page is printed whole on one page, smaller', async () => {
+  // Taller than the 9.2 inches between a page's margins at the size the page showed it.
+  const size = { width: 500, height: 1500 };
+  const image = nativeImage.createFromBitmap(Buffer.alloc(size.width * size.height * 4, 0x66), size);
+  const png = image.toPNG();
+  const sha256 = crypto.createHash('sha256').update(png).digest('hex');
+  const tree = {
+    schemaVersion: 1,
+    meta: longMeta(),
+    blocks: [
+      heading401(),
+      para('Sample ducts shall be laid out as shown.'),
+      {
+        id: 'tall',
+        depth: 0,
+        type: 'image',
+        kind: 'figure',
+        sha256,
+        mime: 'image/png',
+        ...size,
+        pixelWidth: size.width,
+        pixelHeight: size.height,
+      },
+      para('Sample text after the tall figure.'),
+    ],
+  };
+  const result = await writeVerifiedArtifacts({
+    tree,
+    rawLines: ['401.1 Long Samples', tree.blocks[1].text, tree.blocks[3].text],
+    images: { [sha256]: png },
+    accountLabel: 'Fixture account',
+    appVersion: 'test',
+    boundaryConfirmed: true,
+    outputDir: path.join(work, 'out', 'tall-' + Date.now()),
+  });
+  assert.equal(result.report.checks.V2.ok && result.report.checks.V3.ok, true);
+  const pdf = await readPdf(result.pdfPath);
+  const pictures = pdf.flatMap((p) => p.pictures);
+  assert.equal(pictures.length, 1, 'drawn once, on one page');
+  // 860 CSS pixels at most, in points; and its proportions are kept.
+  assert.ok(pictures[0].height <= 860 * 0.75 + 0.5, 'no taller than a page: ' + pictures[0].height);
+  assert.ok(Math.abs(pictures[0].height / pictures[0].width - 3) < 0.02, 'in proportion');
+  const { xml } = await readDocx(result.docxPath);
+  const [, cx, cy] = /<wp:extent cx="(\d+)" cy="(\d+)"/.exec(xml);
+  assert.ok(Number(cy) <= 860 * 9525 + 9525, 'no taller than a page in Word');
+  assert.ok(Math.abs(Number(cy) / Number(cx) - 3) < 0.02, 'in proportion in Word');
+});
+
+check(
+  'harvest: a chapter with no numbered sections under its heading is read to its end, and says so',
+  async () => {
+    const { tree, result, capture } = await pull(site.mech14, '14', { scope: { kind: 'chapter' } });
+    const texts = tree.blocks.flatMap((b) => ('text' in b ? [b.text] : []));
+    assert.deepEqual(headings(tree), ['Chapter 14']);
+    for (const words of [
+      'lists the sample standards',
+      'Sample Standards Institute',
+      'Placeholder Testing Association',
+      'PTA 7—23: Sample Method',
+      'closes this placeholder chapter',
+    ])
+      assert.ok(
+        texts.some((t) => t.includes(words)),
+        words + ' was kept',
+      );
+    const table = tree.blocks.find((b) => b.type === 'table');
+    assert.deepEqual(
+      table.rows.map((r) => r[0].text),
+      ['SSI 10—24', 'SSI 12—23'],
+    );
+    assert.equal(reservedChapter(tree), false);
+    assert.equal(result.report.checks.V2.ok && result.report.checks.V3.ok, true);
+    // Its end came from the page, not from a heading: a person is asked to check it.
+    assert.equal(capture.boundaryConfirmed, true);
+    assert.deepEqual(tree.meta.heuristicsUsed, ['end_without_numbered_headings']);
+    assert.equal(result.report.status, 'verified_with_warnings');
+    // A chapter that numbers its sections is unchanged: no such note.
+    const usual = await pull(site.mech1, '1', { scope: { kind: 'chapter' } });
+    assert.deepEqual(usual.tree.meta.heuristicsUsed, []);
+  },
+);
+
+check(
+  'harvest: a chapter that reads as its heading alone, and is not reserved, is never a clean pull',
+  async () => {
+    const { tree, result, capture } = await pull(site.mech16, '16', { scope: { kind: 'chapter' } });
+    assert.deepEqual(
+      tree.blocks.map((b) => b.type),
+      ['heading', 'gap'],
+    );
+    assert.equal(reservedChapter(tree), false);
+    assert.equal(capture.boundaryConfirmed, false);
+    assert.deepEqual(tree.meta.heuristicsUsed, ['chapter_heading_only']);
+    assert.equal(result.report.status, 'verified_with_warnings');
+    // The page is not kept for the next pull: it is loaded afresh.
+    assert.equal(ctx.driver.pageAge(ctx.accountId), Infinity);
+    // A chapter the page prints as reserved is still that, with no such note.
+    const reserved = await pull(site.mech6, '6', { scope: { kind: 'chapter' } });
+    assert.equal(reservedChapter(reserved.tree), true);
+    assert.deepEqual(reserved.tree.meta.heuristicsUsed, []);
+  },
+);
+
+check(
+  'network: a request a page made that failed is recorded by host and kind, never by its address',
+  async () => {
+    views.requestFailures(ctx.accountId);
+    const { tree } = await pull(site.mech15, '1501.1');
+    // The picture never arrived: it is a gap, never an image and never a reason to fail.
+    assert.deepEqual(
+      tree.blocks.map((b) => b.type),
+      ['heading', 'paragraph', 'gap', 'paragraph', 'gap'],
+    );
+    const failures = views.requestFailures(ctx.accountId);
+    assert.equal(failures.length, 1);
+    assert.deepEqual(
+      { ...failures[0], error: /^net::ERR_/.test(failures[0].error) },
+      { host: 'up.codes', error: true, type: 'image', count: 1 },
+    );
+    assert.ok(!JSON.stringify(failures).includes('sample'), 'no path and no query');
+    assert.deepEqual(views.requestFailures(ctx.accountId), [], 'told once');
+  },
+);
+
 // ───────── Running the checks ─────────
 
 app

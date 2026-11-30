@@ -23,7 +23,7 @@ import { partitionFor } from '../browser/policy';
 import { expandReferences, knownReferences } from '../db/xrefs';
 import { Store, exactKey, now } from '../db/store';
 import { derivePartialSection } from '../document/partial';
-import { loadReference, sampleFile, validateTree, VerificationError } from '../document';
+import { failedChecks, loadReference, sampleFile, validateTree, VerificationError } from '../document';
 import { readOutline } from '../extract/page';
 import { captureTarget, PullService } from '../pull/pull-service';
 import { Scheduler } from '../queue/scheduler';
@@ -174,7 +174,7 @@ export class Workspace implements Omit<Bridge, 'subscribe'> {
       driver: pacedDriver(this.driver, this.pacing, label, () => this.halted()),
       pacing: this.pacing,
       adapter: getSiteAdapter,
-      log: (component, event, data, refs) => this.log(component, event, data, refs),
+      log: (component, event, data, refs, level) => this.log(component, event, data, refs, level),
       userBrowsing: (accountId) => this.browsing.has(accountId),
       now: () => clock.now(),
     });
@@ -800,6 +800,30 @@ export class Workspace implements Omit<Bridge, 'subscribe'> {
     };
   }
   /**
+   * Read a code's contents for a whole-code draft: one page load, on the same terms as the queue's.
+   * An account that is stopped or signed out loads nothing until the user has dealt with it, and a
+   * stop met on the way is a stop on the account, as it is for a pull.
+   */
+  private async readContentsFor(
+    account: { id: string; label: string; status: string },
+    jurisdiction: string,
+    codeId: string,
+  ) {
+    if (['needs_login', 'expired', 'blocked'].includes(account.status))
+      throw Error(
+        account.label +
+          ' is stopped or signed out, so CodePull did not read the contents with it. Sign in or resume it in Accounts, then try again.',
+      );
+    try {
+      return await this.pulls.readContents(account.id, jurisdiction, codeId);
+    } catch (e) {
+      if (e instanceof BlockedError) this.applyBlock(account.id, e);
+      throw e;
+    } finally {
+      this.changed();
+    }
+  }
+  /**
    * Draft a plan for a whole code: its contents (the saved list when it is less than a week old,
    * otherwise one paced page load), then one item per chapter and appendix, in order. A chapter
    * the contents print as reserved gets no item and no page load. Nothing is pulled until the user
@@ -807,14 +831,14 @@ export class Workspace implements Omit<Bridge, 'subscribe'> {
    */
   async harvest(input: HarvestRequest): Promise<Plan> {
     const req = harvestRequest.parse(input);
-    this.store.account(req.accountId);
+    const account = this.store.account(req.accountId);
     const saved = this.siteCatalog.facts('upcodes', req.jurisdiction, req.codeId);
     // The whole listing, entries without a page included. One saved before CodePull kept that is
     // read again.
     const toc =
       saved?.complete && !saved.stale && saved.listing?.length
         ? saved.listing
-        : await this.pulls.readContents(req.accountId, req.jurisdiction, req.codeId);
+        : await this.readContentsFor(account, req.jurisdiction, req.codeId);
     if (!toc.some((c) => !c.unlinked))
       throw Error('The contents of this code list no chapters. Check the code and the jurisdiction.');
     const chapters: HarvestChapter[] = [];
@@ -1230,8 +1254,10 @@ export class Workspace implements Omit<Bridge, 'subscribe'> {
         this.store.session(a.id, 'unknown', 'Browser data cleared. Sign in again.');
         break;
       case 'remove':
-        this.sitePasswords.remove(a.id);
+        // The database first: it refuses while the account has open pulls, and then nothing of
+        // the account, its saved password included, may be gone.
         this.store.removeAccount(a.id);
+        this.sitePasswords.remove(a.id);
         this.browsing.delete(a.id);
         this.pacing.forget(a.id);
         await this.driver.closeAccount(a.id, true);
@@ -1256,6 +1282,7 @@ export class Workspace implements Omit<Bridge, 'subscribe'> {
         throw Error('This job is already finished.');
       this.store.tx(() => this.store.finish(j.id, 'cancelled', 'Cancelled by user.'));
       this.scheduler.cancel(j.id);
+      this.log('queue', 'job.cancelled', { was: j.status }, { jobId: j.id, accountId: j.accountId });
       this.changed();
       return;
     }
@@ -1272,6 +1299,12 @@ export class Workspace implements Omit<Bridge, 'subscribe'> {
       if (!['blocked', 'failed'].includes(j.status))
         throw Error('Only blocked or failed jobs can be retried.');
       this.store.retryJob(j.id);
+      this.log(
+        'queue',
+        'job.retried',
+        { was: j.status, ...(j.blockedReason && { reason: j.blockedReason }) },
+        { jobId: j.id, accountId: j.accountId },
+      );
       this.scheduler.wake();
       this.changed();
       return;
@@ -1355,13 +1388,26 @@ export class Workspace implements Omit<Bridge, 'subscribe'> {
       const effective: Target = capture.narrowedSection
         ? { ...j.target, section: capture.narrowedSection }
         : j.target;
-      await this.libraryService.publish(capture, effective, a.id, a.label, false, (pullId) => {
-        if (this.store.job(j.id).status === 'cancelled') throw Error('Capture cancelled.');
-        this.store.finish(j.id, 'complete', 'Capture saved.', null, pullId);
-        if (capture.note) this.store.jobNote(j.id, capture.note);
-        for (const linked of this.store.all('SELECT item_id FROM job_items WHERE job_id=?', j.id))
-          expandReferences(this.store, String(linked.item_id), capture.tree);
-      });
+      const saved = await this.libraryService.publish(
+        capture,
+        effective,
+        a.id,
+        a.label,
+        false,
+        (pullId) => {
+          if (this.store.job(j.id).status === 'cancelled') throw Error('Capture cancelled.');
+          this.store.finish(j.id, 'complete', 'Capture saved.', null, pullId);
+          if (capture.note) this.store.jobNote(j.id, capture.note);
+          for (const linked of this.store.all('SELECT item_id FROM job_items WHERE job_id=?', j.id))
+            expandReferences(this.store, String(linked.item_id), capture.tree);
+        },
+      );
+      this.log(
+        'queue',
+        'job.complete',
+        { via: 'by_hand', lines: capture.rawLines.length },
+        { accountId: a.id, jobId: j.id, pullId: saved },
+      );
       this.scheduler.wake();
     } catch (e) {
       if (this.store.job(j.id).status === 'cancelled') return;
@@ -1373,6 +1419,17 @@ export class Workspace implements Omit<Bridge, 'subscribe'> {
             : null;
       const msg = sanitizeError(e);
       this.store.tx(() => this.store.finish(j.id, reason ? 'blocked' : 'failed', msg, reason));
+      // A capture by hand leaves the same trail as a queued pull: what stopped it, and where.
+      this.log(
+        'queue',
+        reason ? 'job.blocked' : 'job.error',
+        {
+          via: 'by_hand',
+          ...(reason ? { reason } : { message: msg }),
+          ...(e instanceof VerificationError && { checks: failedChecks(e.report) }),
+        },
+        { accountId: a.id, jobId: j.id },
+      );
       if (e instanceof BlockedError) this.applyBlock(a.id, e);
       throw Error(msg);
     } finally {
@@ -1780,11 +1837,15 @@ export class Workspace implements Omit<Bridge, 'subscribe'> {
       'queue.json',
       JSON.stringify(
         state.jobs.map((j) => ({
+          // The same IDs the log lines carry, so a line can be tied to its entry.
+          id: j.id,
+          planId: j.planId,
+          pullId: j.pullId,
           status: j.status,
           blockedReason: j.blockedReason,
           attempt: j.attempt,
           target: j.target,
-          detail: scrubText(j.detail, 200),
+          detail: scrubText(j.detail, 700),
           updatedAt: j.updatedAt,
         })),
         null,

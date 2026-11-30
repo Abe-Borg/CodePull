@@ -124,6 +124,19 @@ original plan and any signed-in notes stay out of the repository (see `.gitignor
   first (`loadWholePage`, `captureElements`, `look`). A page counts as whole only when
   `loadWholePage` says `complete`: the end stayed the end, frames were drawn, nothing offered more.
   Never read a page that took text away while it scrolled, and never join pieces of one.
+- **Characters that print nothing are one class in two places.** `UNPRINTED` in
+  `src/document/tree.ts` is repeated in `src/extract/page.ts`, because a page program cannot import;
+  `test/document.test.ts` checks they match. Every text the reader keeps goes through it, table
+  cells and captions included, and so does every text a renderer prints. Never add a visible
+  character to it, or a mark that turns text from right to left.
+- **A failed check says where, never what.** Verification details hold block IDs, page numbers,
+  counts and character codes (`charClass`: a letter or digit only as its kind). Never put a piece
+  of code text into a report, an error message or a log line.
+- **A document that fails its check is not trouble with the site.** It never counts toward stopping
+  an account (`pageTrouble` in `src/queue/scheduler.ts`).
+- **The end of a unit with no next heading** comes from the box around the numbered headings, and
+  only when that box holds text. Otherwise the reader says so (`end_without_numbered_headings`). A
+  whole chapter that reads as its heading alone is never a clean pull (`chapter_heading_only`).
 - **A contents entry with no link has no page.** `TocChapter.unlinked` entries live only in the
   catalog's `listing` and in a whole code's record as gaps. Never turn one into an address.
 - **Screenshot fallback:** Claude's tools there are pointing tools only (`src/agent/visual.ts`). Any
