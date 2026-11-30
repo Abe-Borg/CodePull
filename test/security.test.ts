@@ -84,6 +84,48 @@ test('the bridge exposes named operations only, each on the allowlist', () => {
   assert.match(main, /senderFrame|event\.sender/);
 });
 
+test("the site view's preload gives the page nothing and runs app programs only in the app's world", () => {
+  const relay = read('src/browser/page-relay.ts');
+  const isolated = read('src/browser/isolated.ts');
+  const constant = (name: string) =>
+    new RegExp('export const ' + name + " = '?([\\w:-]+)'?;").exec(isolated)?.[1];
+  // A sandboxed preload loads no file of its own: the world and channels are repeated, and must match.
+  assert.equal(/^const WORLD = (\d+);$/m.exec(relay)?.[1], constant('WORLD'));
+  assert.equal(constant('WORLD'), '1007');
+  const code = relay.replace(/^\s*\/\/.*$/gm, '');
+  assert.deepEqual(
+    [...code.matchAll(/require\(|from '([^']+)'/g)].map((m) => m[1]),
+    ['electron'],
+    'electron only',
+  );
+  assert.ok(!/contextBridge|exposeIn|window\.|globalThis|document\./.test(code), 'nothing for the page');
+  assert.deepEqual(
+    [...code.matchAll(/ipcRenderer\.(\w+)\('([\w:-]+)'/g)].map((m) => m[1] + ' ' + m[2]),
+    [
+      'on ' + constant('PAGE_PROGRAM'),
+      'send ' + constant('PAGE_ANSWER'),
+      'send ' + constant('PAGE_ANSWER'),
+    ],
+  );
+  // Only the app's isolated world, never the page's own.
+  assert.deepEqual(
+    [...code.matchAll(/(?:webFrame|ipcRenderer)\.(\w+)/g)].map((m) => m[1]),
+    ['on', 'send', 'send', 'executeJavaScriptInIsolatedWorld'],
+  );
+  assert.match(code, /executeJavaScriptInIsolatedWorld\(WORLD, /);
+  // The driver gives the preload to the site view only, and hears answers from its top document only.
+  const driver = read('src/browser/driver.ts');
+  assert.deepEqual(
+    driver.match(/^\s*preload: .*$/gm)?.map((l) => l.trim()),
+    ['preload: PAGE_RELAY,'],
+  );
+  assert.match(driver, /event\.senderFrame !== wc\.mainFrame/);
+  // No app code runs in a site page's own world.
+  for (const dir of ['src/browser', 'src/sites', 'src/extract', 'src/agent'])
+    for (const file of sources(dir))
+      assert.ok(!/\.executeJavaScript\(/.test(read(file)), file + ' runs code in the page’s own world');
+});
+
 test('no code is built from strings, and only the download button opens an external program', () => {
   const opens: string[] = [];
   for (const file of sources('src')) {

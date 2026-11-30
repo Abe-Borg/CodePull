@@ -11,6 +11,7 @@ import {
   readLocated,
   readSelection,
   renderProbe,
+  stillArriving,
   type DomCapture,
   type LocateSpec,
   type PageError,
@@ -75,6 +76,8 @@ const UNHOSTED =
   /^(?:(?:Informative|Normative)\s+)?(?:Chapter|Appendix|Annex)\s+([A-Z]?\d+[A-Z]?|[A-Z]{1,2})(?=[\s.:—–-]|$)/i;
 /** The most time one page may take to scroll through. A whole chapter can be very long. */
 const WHOLE_PAGE_MS = { chapter: 6 * 60_000, section: 3 * 60_000 } as const;
+/** The most time a section waits for its own pictures that the page is still loading. */
+const PICTURES_MS = 60_000;
 
 /**
  * Bring the open page to hold all of its text. A chapter page may load its sections as it is read,
@@ -110,6 +113,36 @@ async function loadWhole(ctx: PageCtx, scope: 'chapter' | 'section'): Promise<bo
         ' took text away from this page while CodePull scrolled down it, so the page never holds all of it at once. CodePull does not read a page in pieces. Pull a smaller part, or capture it by hand.',
     );
   return whole.complete;
+}
+/**
+ * Pictures of the section that the page is still fetching as part of its own load, such as slow
+ * ordinary pictures in its first HTML. The page is read while they arrive; a section that holds one
+ * waits for those pictures, and only those, at most `PICTURES_MS`, then is read again. Nothing is
+ * loaded meanwhile. A section without one never waits for the rest of the page.
+ */
+async function awaitPictures<T extends DomCapture | PageError>(
+  ctx: PageCtx,
+  data: T,
+  read: () => Promise<T>,
+): Promise<T> {
+  if ('error' in data) return data;
+  const paths = data.lines.flatMap((l) => (l.kind === 'gap' && l.pendingPath ? [l.pendingPath] : []));
+  if (!paths.length || !ctx.driver.isLoading(ctx.accountId)) return data;
+  const started = Date.now();
+  const left = await ctx.driver.waitFor<number>(
+    ctx.accountId,
+    stillArriving,
+    [paths],
+    // A page that has finished loading brings nothing more by itself.
+    (arriving) => arriving === 0 || !ctx.driver.isLoading(ctx.accountId),
+    { timeoutMs: PICTURES_MS, pollMs: 500, signal: ctx.signal },
+  );
+  ctx.log('page.pictures', {
+    pictures: paths.length,
+    arrived: left === 0,
+    seconds: Math.round((Date.now() - started) / 1000),
+  });
+  return read();
 }
 /** The section, its end or one of its pictures may lie further down a page that is still loading. */
 const unfinished = (data: DomCapture | PageError) =>
@@ -160,7 +193,7 @@ const withImages = <T extends { tree: { blocks: { type: string }[] } }>(
  * For review: a picture of the source region of each block a check will flag, taken now, while the
  * page is open. An empty capture just means no picture. The page must not have changed meanwhile.
  */
-async function cropFlagged(ctx: PageCtx, capture: SourceCapture, url: string): Promise<SourceCapture> {
+async function cropFlagged(ctx: PageCtx, capture: SourceCapture, page: string): Promise<SourceCapture> {
   const { anchors, ...rest } = capture;
   const flagged = flaggedBlocks(capture.tree, capture.rawLines, capture.boundaryConfirmed);
   if (!flagged.length) return rest;
@@ -169,7 +202,7 @@ async function cropFlagged(ctx: PageCtx, capture: SourceCapture, url: string): P
     ? await ctx.driver.captureElements(ctx.accountId, targets, ctx.signal).catch(() => new Map())
     : new Map();
   const crops: Record<string, Buffer> = {};
-  if (ctx.driver.currentUrl(ctx.accountId) === url) for (const [id, shot] of shots) crops[id] = shot.png;
+  if (ctx.driver.pageKey(ctx.accountId) === page) for (const [id, shot] of shots) crops[id] = shot.png;
   return { ...rest, review: { flagged: flagged.length, crops } };
 }
 type Link = { path: string; label: string };
@@ -274,7 +307,9 @@ async function signIn(ctx: PageCtx, type: TypeSaved): Promise<void> {
     if (h && 'blocked' in h && h.blocked) throw new BlockedError(h.blocked, h.reason);
   };
   const fill = async (field: 'username' | 'password') => {
-    if (!(await driver.evaluate<boolean>(accountId, focusSignInField, [field])))
+    // A saved password is typed only into a page that has finished loading (`typeInto`): the field
+    // is focused once it has, so nothing the page loads late takes the focus first.
+    if (!(await driver.evaluate<boolean>(accountId, focusSignInField, [field], { afterLoad: true })))
       throw new BlockedError('session_expired', NAME + "'s sign-in form changed. Sign in by hand.");
     await type(field);
   };
@@ -483,7 +518,8 @@ export const upcodes: SiteAdapter = Object.freeze({
       parseViewerURL(driver.currentUrl(accountId))?.chapterUrl === resolved.chapterUrl &&
       status >= 200 &&
       status < 400 &&
-      !driver.isLoading(accountId) &&
+      // Read in, with no other page on its way. Its pictures may still be arriving.
+      driver.pageReady(accountId) &&
       driver.pageAge(accountId) < 10 * 60_000
     );
   },
@@ -563,6 +599,8 @@ export const upcodes: SiteAdapter = Object.freeze({
   async extractSection(ctx: PageCtx, opened: OpenedPage, target: CaptureTarget) {
     const { driver, accountId } = ctx;
     const url = driver.currentUrl(accountId);
+    // Everything below must come from this page: this load, at this address, whatever fragment.
+    const page = driver.pageKey(accountId);
     const identity = parseViewerURL(url);
     // A whole chapter can be long. Reading it may take longer than a section, and its capture is
     // larger; the comparison with Chromium's own reading is the same.
@@ -580,20 +618,23 @@ export const upcodes: SiteAdapter = Object.freeze({
         [locateSpec(target), target.edition, complete],
         whole ? { timeoutMs: 90_000 } : undefined,
       );
-    let data = await read();
+    // The page may still be loading its pictures: it is read now, and waits only for its own.
+    let data = await awaitPictures(ctx, await read(), read);
     // A section, its end or one of its pictures may lie further down a page that loads its text as
     // it is read. Then the page is scrolled through once and read again.
     if (!complete && !whole && unfinished(data)) {
       scrolled = true;
       complete = await loadWhole(ctx, 'section');
-      data = await read();
+      data = await awaitPictures(ctx, await read(), read);
     }
     if ('error' in data) pageFailure(data);
     // Scrolled, yet the end never came: the page kept loading, or offered more behind a control.
     if (scrolled && !complete) data.signals = [...(data.signals ?? []), 'page_not_fully_loaded'];
     await driver.renderedMarkers(accountId, data);
     const images = await captureFigures(ctx, data);
-    if (driver.currentUrl(accountId) !== url || driver.isLoading(accountId))
+    // A new load or another page shown by a route stops the pull. Pictures still arriving, or a new
+    // fragment, leave the page what it was.
+    if (driver.pageKey(accountId) !== page)
       throw new BlockedError('layout_changed', 'The page changed during capture. The pull was stopped.');
     if (Buffer.byteLength(JSON.stringify(data)) > (whole ? 60_000_000 : 5_000_000))
       throw new BlockedError('layout_changed', 'The section exceeds the capture size limit.');
@@ -612,13 +653,14 @@ export const upcodes: SiteAdapter = Object.freeze({
     return cropFlagged(
       ctx,
       withImages(buildCapture(source, target, data, ADAPTER_VERSION), images),
-      url,
+      page,
     );
   },
 
   async captureSelection(ctx: PageCtx, target: CaptureTarget, confirmedBanner?: string) {
     const { driver, accountId } = ctx;
     const url = driver.currentUrl(accountId);
+    const page = driver.pageKey(accountId);
     const stop = blockedByStatus(driver.status(accountId), NAME);
     if (stop) throw stop;
     await stopIfBlocked(ctx);
@@ -627,30 +669,33 @@ export const upcodes: SiteAdapter = Object.freeze({
         'user_action_required',
         'Open the codebook viewer and select the requested section.',
       );
-    if (driver.isLoading(accountId))
+    // A page still bringing in its pictures can be read; one about to be replaced cannot.
+    if (!driver.pageReady(accountId))
       throw new BlockedError(
         'user_action_required',
         'Wait for the selected viewer page to finish loading.',
       );
-    let data: DomCapture | PageError;
-    try {
-      data = await driver.evaluate<DomCapture | PageError>(accountId, readSelection, [
-        target.edition,
-        confirmedBanner,
-      ]);
-    } catch (error) {
-      throw new BlockedError(
-        'user_action_required',
-        error instanceof Error ? error.message : 'The viewer could not read the selection.',
-      );
-    }
+    const read = async () => {
+      try {
+        return await driver.evaluate<DomCapture | PageError>(accountId, readSelection, [
+          target.edition,
+          confirmedBanner,
+        ]);
+      } catch (error) {
+        throw new BlockedError(
+          'user_action_required',
+          error instanceof Error ? error.message : 'The viewer could not read the selection.',
+        );
+      }
+    };
+    const data = await awaitPictures(ctx, await read(), read);
     if ('error' in data) {
       if (data.error === 'no_selection') throw new NoSelection(data.message);
       throw new BlockedError('user_action_required', data.message);
     }
     await driver.renderedMarkers(accountId, data);
     const images = await captureFigures(ctx, data);
-    if (driver.currentUrl(accountId) !== url || driver.isLoading(accountId))
+    if (driver.pageKey(accountId) !== page)
       throw new BlockedError(
         'layout_changed',
         'The page changed during capture. Select the section again.',
@@ -660,7 +705,7 @@ export const upcodes: SiteAdapter = Object.freeze({
     return cropFlagged(
       ctx,
       withImages(buildCapture(parseViewerURL(url), target, data, ADAPTER_VERSION), images),
-      url,
+      page,
     );
   },
 } satisfies SiteAdapter & { isViewer(url: string): boolean; adoptionLabel(text: string): boolean });

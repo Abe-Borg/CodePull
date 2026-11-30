@@ -2,7 +2,7 @@
 // through the real driver and site module, writes the verified PDF and Word documents, and reads
 // both back: the PDF with pdf.js (fonts, sizes and positions), the Word file as its XML.
 // Run after compiling: node test/run-electron.cjs test/fidelity.electron.cjs
-const { app, BrowserWindow, nativeImage, session } = require('electron');
+const { app, BrowserWindow, nativeImage, session, webContents } = require('electron');
 const assert = require('node:assert/strict');
 const path = require('node:path');
 const fs = require('node:fs');
@@ -182,6 +182,8 @@ async function readDocx(file) {
 let ctx;
 /** The driver and pacing under `ctx`, for a check that needs its own paced driver. */
 let views, pacer;
+/** The synthetic site, for a check that looks at what it was asked and when. */
+let pages;
 async function pull(chapter, section, extra = {}, context = ctx) {
   const chapterUrl = site.origin + chapter;
   const opened = await adapter.openSection(
@@ -197,6 +199,7 @@ async function pull(chapter, section, extra = {}, context = ctx) {
     ...extra,
   };
   const capture = await adapter.extractSection(context, opened, target);
+  const capturedAt = Date.now();
   const result = await writeVerifiedArtifacts({
     ...capture,
     review: capture.review && {
@@ -210,6 +213,7 @@ async function pull(chapter, section, extra = {}, context = ctx) {
   });
   return {
     capture,
+    capturedAt,
     tree: capture.tree,
     result,
     pdf: await readPdf(result.pdfPath),
@@ -1302,6 +1306,177 @@ check(
   },
 );
 
+// ───────── 4b. Pages whose own load takes long ─────────
+
+/** When the slow picture of chapter 13 was asked for and answered, for the first page served after `since`. */
+function loadingFigure(since) {
+  const events = pages.state.loadingFigure;
+  const asked = events.find(([e, t]) => e === 'asked' && t >= since);
+  const answered = asked && events.find(([e, , n]) => e === 'answered' && n === asked[2]);
+  return { asked: asked?.[1], answered: answered?.[1] };
+}
+/** A context whose driver runs `then` right after the page has been read, before the checks after it. */
+const afterReading = (context, then) => ({
+  ...context,
+  driver: {
+    ...context.driver,
+    renderedMarkers: async (id, capture) => {
+      await context.driver.renderedMarkers(id, capture);
+      await then(id);
+    },
+  },
+});
+
+check(
+  'still loading: a section is read while the page is still loading a slow picture, not after it',
+  async () => {
+    const { events, context } = fresh();
+    const since = Date.now();
+    let during;
+    const { tree, result, capturedAt } = await pull(
+      site.mech13,
+      '1301.1',
+      {},
+      afterReading(context, async (id) => {
+        during = {
+          loading: views.isLoading(id),
+          // App code's page programs run in their own world: the page's own values are not there.
+          own: await ctx.driver.evaluate(id, () => typeof window.sampleOwnValue),
+          page: await webContents
+            .getAllWebContents()
+            .find((wc) => wc.getURL().includes(site.mech13))
+            ?.mainFrame.executeJavaScript('window.sampleOwnValue'),
+        };
+      }),
+    );
+    const figure = loadingFigure(since);
+    assert.ok(figure.asked, 'the page asked for its picture');
+    assert.ok(
+      !figure.answered || figure.answered > capturedAt,
+      'the section was read only ' +
+        Math.round((capturedAt - figure.answered) / 1000) +
+        ' s after the picture arrived',
+    );
+    assert.deepEqual(during, { loading: true, own: 'undefined', page: 'the page keeps this' });
+    assert.deepEqual(headings(tree), ['1301.1']);
+    assert.ok(!tree.blocks.some((b) => b.type === 'gap'));
+    assert.equal(result.report.checks.V2.ok && result.report.checks.V3.ok, true);
+    assert.deepEqual(scrolled(events), [], 'nothing needed a scroll');
+  },
+);
+
+check(
+  'still loading: a picture of the section that the page is still loading is waited for, then kept',
+  async () => {
+    const { events, context } = fresh();
+    const since = Date.now();
+    const { tree, pdf, docx, capturedAt } = await pull(site.mech13, '1301.3', {}, context);
+    const figure = loadingFigure(since);
+    assert.ok(figure.answered && figure.answered <= capturedAt, 'the picture arrived first');
+    const images = tree.blocks.filter((b) => b.type === 'image');
+    assert.equal(images.length, 1, 'the picture is kept');
+    assert.deepEqual([Math.round(images[0].width), Math.round(images[0].height)], [260, 120]);
+    assert.ok(!tree.blocks.some((b) => b.type === 'gap'));
+    assert.equal(
+      pdf.reduce((n, p) => n + p.images, 0),
+      1,
+    );
+    assert.equal((docx.xml.match(/<w:drawing>/g) ?? []).length, 1);
+    const waits = events.filter(([e]) => e === 'page.pictures').map(([, d]) => d);
+    assert.deepEqual(
+      waits.map((d) => [d.pictures, d.arrived]),
+      [[1, true]],
+    );
+    // Waiting for its own picture is enough: the page is not scrolled through for it.
+    assert.deepEqual(scrolled(events), []);
+  },
+);
+
+check(
+  'still loading: while another page is on its way in, a page program waits for it and never reads the page being left',
+  async () => {
+    ctx.driver.invalidate(ctx.accountId);
+    await ctx.driver.open(ctx.accountId, site.origin + site.mech13);
+    assert.equal(views.isLoading(ctx.accountId), true, 'its picture is still arriving');
+    assert.equal(views.pageReady(ctx.accountId), true, 'and it is read in');
+    pages.state.pageDelayMs = 3000;
+    try {
+      // The page follows a link of its own to another chapter, which the server is slow to answer.
+      await ctx.driver.evaluate(
+        ctx.accountId,
+        (_kit, path) => {
+          location.href = path;
+          return true;
+        },
+        [site.mech1],
+      );
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      assert.equal(views.pageReady(ctx.accountId), false, 'another page is on its way');
+      const title = await ctx.driver.evaluate(ctx.accountId, () => document.title);
+      assert.match(title, /^Chapter 1 Administration Samples/);
+      assert.equal(views.pageReady(ctx.accountId), true);
+    } finally {
+      pages.state.pageDelayMs = 0;
+      ctx.driver.invalidate(ctx.accountId);
+    }
+  },
+);
+
+check(
+  'still loading: a new load or another page during capture stops the pull, a new fragment does not',
+  async () => {
+    ctx.driver.invalidate(ctx.accountId);
+    const chapter = site.origin + site.mech1;
+    const stopped = (error) =>
+      error.name === 'BlockedError' &&
+      error.reason === 'layout_changed' &&
+      /changed during capture/.test(error.message);
+    // The site's own script moves the address to another section of the same page.
+    const moved = await pull(
+      site.mech1,
+      '101.1',
+      {},
+      afterReading(ctx, (id) =>
+        ctx.driver.evaluate(id, () => {
+          history.replaceState(null, '', '#101.2');
+          return true;
+        }),
+      ),
+    );
+    assert.deepEqual(headings(moved.tree), ['101.1']);
+    // The same address loaded again: another page, however alike.
+    await assert.rejects(
+      pull(
+        site.mech1,
+        '101.2',
+        {},
+        afterReading(ctx, (id) => views.open(id, chapter)),
+      ),
+      stopped,
+    );
+    // The site's router shows another chapter without a load.
+    await assert.rejects(
+      pull(
+        site.mech1,
+        '101.2',
+        {},
+        afterReading(ctx, (id) =>
+          ctx.driver.evaluate(
+            id,
+            (_kit, path) => {
+              history.pushState(null, '', path);
+              return true;
+            },
+            [site.mech2],
+          ),
+        ),
+      ),
+      stopped,
+    );
+    ctx.driver.invalidate(ctx.accountId);
+  },
+);
+
 check('harvest: an appendix is pulled whole, like a chapter', async () => {
   const { tree, result } = await pull(site.mechA, 'A', { scope: { kind: 'chapter' } });
   assert.deepEqual(headings(tree), ['Appendix A', 'A101.1']);
@@ -1688,7 +1863,7 @@ app
       }),
       { now: () => Date.now(), random: () => 0, sleep: async () => {} },
     );
-    const fixtureSite = site.createSite();
+    const fixtureSite = (pages = site.createSite());
     session
       .fromPartition('persist:acct-fidelity')
       .protocol.handle('https', (request) => fixtureSite.handle(request));
@@ -1696,7 +1871,10 @@ app
     views = driver;
     pacer = pacing;
     let failed = 0;
-    for (const { name, fn } of checks) {
+    // CODEPULL_CHECKS=words runs only the checks whose name holds those words.
+    const only = process.env.CODEPULL_CHECKS;
+    const chosen = checks.filter((c) => !only || c.name.includes(only));
+    for (const { name, fn } of chosen) {
       try {
         await fn();
         console.log('ok  ' + name);
@@ -1710,8 +1888,8 @@ app
       'no purchase page was requested',
     );
     await driver.closeAll();
-    if (failed) throw new Error(failed + ' of ' + checks.length + ' fidelity checks failed.');
-    console.log('Passed ' + checks.length + ' fidelity checks.');
+    if (failed) throw new Error(failed + ' of ' + chosen.length + ' fidelity checks failed.');
+    console.log('Passed ' + chosen.length + ' fidelity checks.');
   })
   .then(
     () => app.exit(0),

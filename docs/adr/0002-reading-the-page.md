@@ -117,10 +117,10 @@ scrolled through once (`loadWholePage`):
   as a site's own router may show another chapter, is a page of its own and is scrolled again. A
   page whose pictures are still arriving is still the same page.
 
-Electron runs a page program only once the page's own load has finished, so a picture that is slow
-from the start has arrived before any program reads the page. A picture that starts loading as it
-comes into view, after the load, can still be arriving at the end of a scroll; that is the case the
-wait for pictures is for.
+A picture that is slow from the start is part of the page's own load: the section that holds it
+waits for it (see "Pages still loading" below). A picture that starts loading as it comes into view,
+after the load, can still be arriving at the end of a scroll; that is the case the wait for pictures
+at the end of a scroll is for.
 
 A whole chapter is the whole of its page. When its page was scrolled through to a complete end, the
 end of the page confirms the end of the chapter (`boundary.pageEnd`), and the document ends with no
@@ -134,6 +134,60 @@ holds the section, its end and its pictures is read at once.
 
 These behaviours come from the owner's notes on the live site and from invented fixtures that load
 as they are scrolled; they have not been checked against the live site by an agent.
+
+## Pages still loading
+
+Added 30 November 2026. **Context.** Every page program ran through Electron's
+`webContents.executeJavaScriptInIsolatedWorld`, which holds a program until the page has stopped
+loading (Electron documents the same for `executeJavaScript`). Chromium counts a page as loading until
+every ordinary picture in its first HTML has arrived, and anything else it asked for while loading,
+such as a tracker that never settles. Measured with an invented page whose one ordinary picture takes
+25 seconds: the page's text was there at once, `open` returned after its usual grace, and no program
+ran until the picture arrived. A page whose load outlasts the reader's 30-second wait could stop as
+"finished loading without any numbered section headings", and the checks after reading took a page
+still loading for a page that had changed.
+
+**Decision.**
+
+- A page program runs as soon as the page is read in (its DOM is ready), while its pictures are still
+  arriving. The account view has a small preload (`src/browser/page-relay.ts`) that runs the program
+  in the same isolated world, through the renderer's `webFrame.executeJavaScriptInIsolatedWorld`,
+  which does not wait. Measured: the same world (state a program keeps between calls is shared with
+  the usual way) and the same answers, down to `undefined`, `NaN` and `-0`. The preload gives the
+  page nothing, loads no other file, and answers only the main process, from the top document only.
+  It is used only while the page is still loading; a page that has finished goes the usual way.
+- While another page is on its way in (a navigation has started and has not yet replaced the page,
+  failed or been cancelled), or the new page is not yet read in, programs wait as before. Nothing
+  reads a page about to be replaced: a submitted sign-in form, for instance, is read again only once
+  the site's answer is there.
+- A page is the same page while its load and its address without the fragment are the same
+  (`pageKey`). The checks after reading compare that, instead of asking whether the page is still
+  loading. A new load, or another page shown by a route inside it, stops the pull; pictures still
+  arriving, or the site moving the address to another fragment, do not.
+- A chapter page that is read in, with no other page on its way, is reused by the next pull from it
+  even while its pictures are arriving (`pageReady`), and counts as complete after its scroll.
+- A section that holds a picture the page is still fetching with its own load waits for that picture,
+  and only for its own, at most a minute, then is read again (`stillArriving`, logged as
+  `page.pictures`). A lazy picture, which waits to be seen, and a broken one are not waited for here:
+  the scroll and the capture step deal with those. A section without such a picture never waits for
+  the rest of the page.
+- Signing in with a saved password keeps the old wait. The field is focused only once the page has
+  finished loading (`evaluate` with `afterLoad`, within the usual 20 seconds), and `typeInto` still
+  refuses a page that is loading, so the password is typed only into a page that has finished.
+  Reading the form to see what it asks for runs at once, like any other read.
+
+**Rejected.**
+
+- Running programs through `webContents.mainFrame.executeJavaScript`. It does not wait, but it runs
+  in the page's own world, where the site's scripts could see the program and change what it calls.
+- The DevTools protocol (`Runtime.evaluate` in a world it creates). A second way into the page
+  (decision 5), and a new world for each call, which would lose what the reader keeps between calls.
+- Stopping the load (`webContents.stop()`). It would cut off pictures the pull needs.
+- Waiting for the whole page's load before reading a section with a picture still arriving. A page
+  with many pictures, or a tracker that never settles, would hold every such section to the limit.
+
+Proven with an invented page (`test/fixtures/site.cjs`, chapter 13 of the sample mechanical code);
+not yet checked against the live site.
 
 ## Pictures
 

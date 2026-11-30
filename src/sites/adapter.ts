@@ -222,16 +222,31 @@ export interface SiteDriver {
   status(accountId: string): number;
   /** Milliseconds since the account's page loaded, or Infinity when no page is open. */
   pageAge(accountId: string): number;
+  /**
+   * True until the page and everything it asked for while loading, such as its pictures, have
+   * arrived. A page still loading can be read: page programs run in it at once.
+   */
   isLoading(accountId: string): boolean;
   /**
+   * Which page is open: its load and its address without the fragment. Equal keys are the same page,
+   * whatever its pictures are doing. A new load, or another page shown by a route inside it, gives
+   * another key.
+   */
+  pageKey(accountId: string): string;
+  /** The open page is read in and no other page is on its way. Its pictures may still be arriving. */
+  pageReady(accountId: string): boolean;
+  /**
    * Run an app-owned function in the page's isolated world with the shared DOM reader. It must
-   * answer within 20 seconds, or `timeoutMs` (at most two minutes) for reading a whole chapter.
+   * answer within 20 seconds, or `timeoutMs` (at most two minutes) for reading a whole chapter. A
+   * page that is read in runs it at once, even while its pictures are still arriving; while another
+   * page is on its way in, it waits for that page. With `afterLoad` it waits, within the same limit,
+   * until the page has finished loading, as before a saved password is typed.
    */
   evaluate<T>(
     accountId: string,
     main: Function,
     args?: unknown[],
-    opts?: { timeoutMs?: number },
+    opts?: { timeoutMs?: number; afterLoad?: boolean },
   ): Promise<T>;
   waitFor<T>(
     accountId: string,
@@ -252,7 +267,10 @@ export interface SiteDriver {
     targets: CaptureRequest[],
     signal?: AbortSignal,
   ): Promise<Map<string, CapturedImage>>;
-  /** True when the open page was scrolled to its end, with nothing more loading, since it loaded. */
+  /**
+   * True when the open page was scrolled to its end, with nothing more loading, since it loaded, and
+   * no other page is on its way.
+   */
   pageComplete(accountId: string): boolean;
   /**
    * Scroll through the open page, a step at a time, so that a page which loads its text as it is

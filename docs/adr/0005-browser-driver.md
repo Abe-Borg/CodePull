@@ -10,6 +10,13 @@ sign-in with a saved password, and the screenshot fallback. App code reaches the
 app-owned functions in an isolated world, and, for a saved password only, by typing into the focused
 field after checking it (`typeInto`).
 
+Added 30 November 2026. Electron's own call into that world waits until the page has stopped
+loading. While a page that is read in is still loading what it holds, such as slow pictures, the
+functions go through the view's preload (`src/browser/page-relay.ts`) instead, into the same world,
+at once ([decision 2](0002-reading-the-page.md#pages-still-loading)). The preload itself runs in
+Electron's own preload world, which the page cannot reach either; it gives the page nothing and runs
+only what the main process sends.
+
 A hidden window paints nothing, so a screenshot is taken with the window shown without focus
 (`look`), then hidden again (`stopLooking`).
 
@@ -28,6 +35,8 @@ A hidden window paints nothing, so a screenshot is taken with the window shown w
 - Purchase, trial and sign-up addresses are refused before any request leaves, for typed addresses,
   links, redirects and form posts alike.
 - Downloads, permission prompts, pop-ups and embedded web views are refused.
+- The account view's preload exposes nothing to the page and runs app-owned functions only in the
+  app's isolated world, never in the page's own. Its answers are taken from the top document only.
 - One page load at a time per account. Every load passes through pacing.
 
 ## Consequences

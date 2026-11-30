@@ -425,6 +425,17 @@ async function exercise() {
     assert.deepEqual(a.state.signIns, ['accepted', 'refused', 'code']);
     a.state.askCode = false;
     await signBackIn(coded);
+    // A sign-in form still loading a slow picture when the pull meets it: the page is read at once,
+    // and the password is typed once the page has finished loading, as before. The picture outlasts
+    // the load's grace and the reader's wait for a page without headings. The same chapter is loaded
+    // again, so the next step finds the page it expects.
+    a.state.signInPictureMs = 22_000;
+    a.state.expired = true;
+    ws.driver.invalidate(A.id);
+    const slowForm = await quick(A.id, target(E, '695.5'), { forceRefresh: true });
+    await finished(slowForm);
+    assert.deepEqual(a.state.signIns, ['accepted', 'refused', 'code', 'accepted']);
+    a.state.signInPictureMs = 0;
     // The password is nowhere but in its encrypted file: not in the database, the log, or any
     // other file CodePull or its browser wrote.
     const holders = [];
@@ -896,7 +907,7 @@ async function exercise() {
     console.log(
       'Passed automated pulls: exact address, learned and conventional chapter lookup, contents read, chapter reuse, pacing limits, ' +
         'run-in and semantic headings, lists, titled paragraphs, amendments, narrowed subsection, model-text banner, library reuse, ' +
-        'expired session without account switching, signing in again with a saved password (and stopping on a refused password, a verification code or a repeat sign-out), a site-wide stop that holds for every automated load, handing an account to the user, ' +
+        'expired session without account switching, signing in again with a saved password (also on a sign-in page still loading a slow picture, and stopping on a refused password, a verification code or a repeat sign-out), a site-wide stop that holds for every automated load, handing an account to the user, ' +
         'reuse of a loaded chapter at the page-load limit, a stop that only Resume clears, a human check served as "denied", ' +
         'a server fault retried, an account stopped after three unreadable pulls, a watch window that loads nothing, ' +
         'network retry, not-found stop, manual reassignment, ' +

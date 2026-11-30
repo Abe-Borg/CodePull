@@ -50,6 +50,8 @@ export interface VisibleGap {
   table?: boolean;
   /** A picture that had not finished loading when the page was read: it has no size to keep yet. */
   pending?: boolean;
+  /** Where that picture is, so the main process can wait for it to arrive (`stillArriving`). */
+  pendingPath?: string;
   /** A picture the main process may capture: where it is, its tag and its printed size. */
   capture?: { path: string; tag: string; width: number; height: number; equation: boolean };
   anchor?: Anchor;
@@ -184,6 +186,7 @@ export function domKit() {
     figure: boolean;
     table?: boolean;
     pending?: boolean;
+    pendingPath?: string;
     capture?: VisibleGap['capture'];
     cov: number;
   }
@@ -728,6 +731,7 @@ export function domKit() {
           el,
           figure: true,
           pending: true,
+          pendingPath: elementPath(el),
           detail:
             'A picture on the page had not finished loading when the section was read. Compare it with the source.',
           cov: coverage.length,
@@ -1274,7 +1278,7 @@ export function domKit() {
               detail: b.detail,
               figure: b.figure,
               table: b.table,
-              ...(b.pending && { pending: true }),
+              ...(b.pending && { pending: true, pendingPath: b.pendingPath }),
               capture: b.capture,
               anchor: anchorOf(b.el),
             },
@@ -1785,6 +1789,27 @@ export function elementBox(kit: DomKit, path: string, block: 'center' | 'start' 
     ready: !img || (img.complete && img.naturalWidth > 0),
     covered,
   };
+}
+
+/**
+ * How many of the pictures at `paths` the page is still fetching as part of its own load. A lazy
+ * picture waits to be seen and a broken one will not arrive, so neither is counted; nor is one that
+ * is no longer there. Reads only.
+ */
+export function stillArriving(_kit: DomKit, paths: string[]) {
+  let arriving = 0;
+  for (const path of paths.slice(0, 200)) {
+    const el = document.querySelector(path);
+    const img =
+      el?.localName === 'img'
+        ? (el as HTMLImageElement)
+        : el?.localName === 'picture'
+          ? el.querySelector('img')
+          : null;
+    if (img && !img.complete && img.loading !== 'lazy' && (img.currentSrc || img.getAttribute('src')))
+      arriving++;
+  }
+  return arriving;
 }
 
 /**
