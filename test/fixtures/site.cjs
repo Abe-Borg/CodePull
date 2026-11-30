@@ -57,6 +57,14 @@ const refusedFigure = '/images/sample-refused-figure.svg';
 // A chapter page that holds its heading and nothing else, and does not say it is reserved: what
 // a page looks like when its text never arrived.
 const mech16 = mechanical + '/chapter/16/heading-only-samples';
+// A chapter page that, a moment after it has loaded, sends itself to a purchase page, as a site
+// may when it decides the account may not read on.
+const mech17 = mechanical + '/chapter/17/late-redirect-samples';
+// A chapter page with more pictures in one section than a section pull keeps.
+const mech18 = mechanical + '/chapter/18/many-picture-samples';
+const MANY_PICTURES = 62;
+// A chapter address that answers "too many requests" with no page at all.
+const mech19 = mechanical + '/chapter/19/empty-limit-samples';
 
 const page = (title, body, head = '') =>
   `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>${title}</title>${head}</head><body>${body}</body></html>`;
@@ -400,6 +408,22 @@ const mechanicalSixteen = mechanicalPage(
   'Chapter 16 Heading Only Samples',
   `<h1>Chapter 16 Heading Only Samples</h1>`,
 );
+const mechanicalSeventeen = mechanicalPage(
+  'Chapter 17 Late Redirect Samples',
+  `<h1>Chapter 17 Late Redirect Samples</h1>
+   <h2 id="1701.1">1701.1 Sample Preview</h2><p>Only the start of this placeholder section is shown.</p>
+   <script>setTimeout(() => { location.href = '/pricing?from=sample'; }, 400);</script>`,
+);
+// Shapes only: a bar whose length differs from picture to picture, so no two are the same.
+const smallFigure = (n) =>
+  `<svg width="120" height="60" viewBox="0 0 120 60"><rect x="4" y="20" width="${10 + n}" height="20" fill="#d9e6f2" stroke="#245" stroke-width="2"/><circle cx="100" cy="30" r="12" fill="#245"/></svg>`;
+const mechanicalEighteen = mechanicalPage(
+  'Chapter 18 Many Picture Samples',
+  `<h1>Chapter 18 Many Picture Samples</h1>
+   <h2 id="1801.1">1801.1 Sample Relations</h2><p>The sample relations are drawn below.</p>
+   ${Array.from({ length: MANY_PICTURES }, (_, i) => `<p>Sample relation ${i + 1}:</p>${smallFigure(i)}`).join('')}
+   <p>Sample text after the sample relations.</p>`,
+);
 const mechanicalThree = mechanicalPage('Chapter 3 Reserved', `<h1>Chapter 3 [Reserved]</h1>`);
 const mechanicalSix = mechanicalPage('Chapter 6 Sample Plumbing', `<h1>Chapter 6 [Reserved]</h1>`);
 // A long chapter: sections of different lengths, so that exception labels, lead-ins, list numbers
@@ -615,6 +639,8 @@ function createSite() {
     [mech14]: mechanicalFourteen,
     [mech15]: mechanicalFifteen,
     [mech16]: mechanicalSixteen,
+    [mech17]: mechanicalSeventeen,
+    [mech18]: mechanicalEighteen,
     [mechA]: mechanicalAppendix,
     '/login': signIn,
   };
@@ -641,6 +667,7 @@ function createSite() {
     }
     if (state.limited) return html('Too many requests', 429);
     if (url.pathname === refusedFigure) return Response.error();
+    if (url.pathname === mech19) return new Response(null, { status: 429 });
     if (url.pathname === lazyFigure)
       return new Response(lazyFigureSvg, { headers: { 'Content-Type': 'image/svg+xml' } });
     if (url.pathname === slowFigure)
@@ -718,6 +745,10 @@ module.exports = {
   mech14,
   mech15,
   mech16,
+  mech17,
+  mech18,
+  mech19,
+  MANY_PICTURES,
   mechA,
   createSite,
 };

@@ -300,7 +300,10 @@ only the user can do that, one job at a time, and it is logged.
   limit pauses every account on the site until the user resumes. A sign-in needed is first answered
   once with the saved password, if there is one.
 - Only network faults and server errors are retried, after 30 seconds and then 2 minutes. After three
-  failed page loads in a row an account's waiting pulls rest for ten minutes.
+  failed page loads in a row an account's waiting pulls rest for ten minutes. A page that loaded
+  but did not answer a page program in time is not one of them (`PageTimeout`): the pull fails
+  once with those words and the page is loaded afresh next time. Waiting for something on a page
+  that never answers at all ends the same way, never as "the page does not hold it".
 - Three pulls in a row that could not be read stop the account. Only Resume starts it again. A
   pull whose documents failed their check is not one of them: its page was read.
 - Every line a queued pull logs carries its job (`PullRequest.jobId`), and so does a capture by
@@ -337,6 +340,12 @@ sits beside pacing, under every automated page load, and runs again after the pa
 for the queue, for Claude's tools and for catalog reads alike, and between the steps of a scroll
 through a page, which loads no page itself but may make the page fetch the rest of its text. Work that meets a stop goes back to the
 queue; it is not a fault and not a block on the account.
+
+A page that, after it has loaded, tries to send itself to a purchase, sign-up or sign-in address is
+refused as any such address is, and the refusal is kept for whoever reads the page next
+(`ElectronViewDriver.refused`): the site module's stop check throws it, and so does the end of a
+read, so a pull never keeps what such a page left behind. Only while app code has the page; a
+person browsing in the window is told in the toolbar, as before.
 
 Opening an account's window hands that account to the user. Whatever app code was doing with its page
 ends at once, and nothing else uses the page until they choose Done.

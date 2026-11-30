@@ -435,6 +435,7 @@ A pull that stops shows a reason and the buttons that deal with it.
 | Page not recognised | **Capture by hand**. Consider saving a page outline and exporting diagnostics. The stop says when turning on **Let Claude look at the page** could help; then choose **Retry** |
 | Check failed | The page was read, but the PDF or Word document made from it did not read back the same, so nothing was saved. The pull names the document, the page, the block and the character that differ, never the text. **Retry** reads the same page and ends the same way: it helps only after an update. Export diagnostics from **Settings → Advanced** and send them with the message |
 | Network problem | **Retry** |
+| Failed: "The page did not answer CodePull" | The page loaded but was too busy to be read, or never finished loading. **Retry** loads it afresh; if it repeats, look at the page in the account window |
 
 If three pulls in a row on one account cannot be read, the account itself is stopped, so the queue
 does not keep loading pages from a site that has changed or is failing. Look at the site in the

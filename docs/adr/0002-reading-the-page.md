@@ -113,7 +113,14 @@ scrolled through once (`loadWholePage`):
   stops (`layout_changed`) and says why.
 - It loads no page. A pause, a site-wide stop or the user taking the window ends it between steps,
   including while it waits for pictures at the end, and it never returns the page to where it was
-  after one of them. It has a time limit (six minutes for a chapter, three for a section).
+  after one of them. It has a time limit: six minutes for a chapter and three for a section, or,
+  for a page that is many windows high, the time its steps need at a second and a half each, up to
+  25 minutes (`scrollBudget` in `src/browser/pacing.ts`). The fixed limit alone could not be met by
+  a chapter much over 3,000 lines however well it loaded: on a live account a chapter of about
+  2,000 lines took 364 steps and 217 seconds. `page.scrolled` logs the page's height, the window's,
+  the steps that waited for more, the time allowed and whether it ran out.
+- A window closed or hidden while the page is scrolled is shown again, without focus, a few times
+  at most. A hidden window loads nothing more, and the page would pass for finished.
 - It runs once per page: per load and address. Another page shown by a route inside the open one,
   as a site's own router may show another chapter, is a page of its own and is scrolled again. A
   page whose pictures are still arriving is still the same page.
@@ -204,6 +211,12 @@ retyped and never read by a model or by character recognition.
 - A window that was never shown cannot be captured, so the account window is shown without focus for
   the capture and hidden again, as the screenshot fallback does. An empty or blank capture, or any
   failed check, leaves the block a recorded gap whose detail says why.
+- One pull keeps a bounded number of pictures, because each is brought into view and captured in
+  turn: 60 for a section, 600 for a whole chapter (`PICTURE_LIMIT`). One beyond the limit was never
+  tried, and its gap says exactly that. Until 30 November 2026 the limit was 60 for every pull and
+  the rest were labelled as pictures the window did not draw.
+- A capture cut short by a pause, a stop or the user taking the window ends the pull, which goes
+  back to the queue. The pictures not yet reached are not gaps.
 - Added 30 November 2026. A picture still loading is waited for, for up to three seconds, before it
   is measured: until it has arrived, what the window draws there is not the picture. And nothing
   else may be drawn over it. The page is asked what lies on top at 25 points across the rectangle;

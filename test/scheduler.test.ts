@@ -11,7 +11,7 @@ import { loadReference, VerificationError, verifySource } from '../src/document'
 import { createLog } from '../src/main/log';
 import { Scheduler, type SchedulerDeps } from '../src/queue/scheduler';
 import type { Plan, Target } from '../src/shared/bridge';
-import { BlockedError } from '../src/sites/adapter';
+import { BlockedError, NetworkError, PageTimeout } from '../src/sites/adapter';
 import { sanitizeError } from '../src/agent';
 
 const target: Target = {
@@ -173,4 +173,37 @@ test('three pulls in a row that cannot be read still stop the account', async (t
   assert.equal(jobs.filter((j) => j.blockedReason === 'layout_changed').length, 3);
   assert.equal(q.pulled.length, 3, 'the fourth pull was not started');
   assert.ok(q.notices.some((title) => /Account A was stopped/.test(title)));
+});
+
+test('a page that did not answer fails its pull once, with its own words, and is not retried as a network fault', async (t) => {
+  const q = setup(t, () => new PageTimeout('The page did not answer CodePull within 20 seconds.'));
+  const [plan] = ['9'].map(q.queue);
+  q.scheduler.wake();
+  let job = q.store.jobs().find((j) => j.planId === plan)!;
+  for (let i = 0; i < 400 && job.status !== 'failed'; i++) {
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    job = q.store.jobs().find((j) => j.planId === plan)!;
+  }
+  assert.equal(job.status, 'failed');
+  assert.equal(job.blockedReason ?? null, null);
+  assert.match(
+    job.detail ?? '',
+    /did not answer CodePull within 20 seconds\. Retry loads the page afresh/,
+  );
+  assert.ok(!/Unexpected problem|Network problem|Check the connection/.test(job.detail ?? ''));
+  assert.deepEqual(q.pulled, ['9'], 'tried once');
+  const line = q.store.logs().find((row) => row.event === 'job.error')!;
+  const data = JSON.parse(String(line.data_json));
+  assert.deepEqual([data.transient, data.kind], [false, 'PageTimeout']);
+  // A network fault is still what is tried again later.
+  const net = setup(t, () => new NetworkError('The account browser could not load this page.'));
+  const [again] = ['10'].map(net.queue);
+  net.scheduler.wake();
+  let waiting = net.store.jobs().find((j) => j.planId === again)!;
+  for (let i = 0; i < 400 && !/Network problem/.test(waiting.detail ?? ''); i++) {
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    waiting = net.store.jobs().find((j) => j.planId === again)!;
+  }
+  assert.equal(waiting.status, 'queued');
+  assert.match(waiting.detail ?? '', /Network problem\. Trying again shortly/);
 });

@@ -10,6 +10,7 @@ import {
   BlockedError,
   Halted,
   NetworkError,
+  PageTimeout,
   ReservedChapter,
   TakenByUser,
   type SiteAdapter,
@@ -537,10 +538,19 @@ export class Scheduler {
             'failed',
             transient
               ? message + ' ' + action.network
-              : 'Unexpected problem. ' + message + ' Retry it, or export diagnostics if it repeats.',
+              : error instanceof PageTimeout
+                ? // Not the connection and not a fault in the app: the page itself did not answer.
+                  message +
+                  ' Retry loads the page afresh. If it repeats, open the account window and look at the page.'
+                : 'Unexpected problem. ' + message + ' Retry it, or export diagnostics if it repeats.',
             transient ? 'network' : null,
           );
-        this.deps.log('queue', 'job.error', { transient, message }, { accountId, jobId: job.id });
+        this.deps.log(
+          'queue',
+          'job.error',
+          { transient, kind: error instanceof Error ? error.name : 'unknown', stage, message },
+          { accountId, jobId: job.id },
+        );
         this.deps.changed();
         if (transient ? this.faulted(accountId) : this.troubled(accountId, account.label)) return;
       } finally {

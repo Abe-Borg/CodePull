@@ -137,6 +137,12 @@ original plan and any signed-in notes stay out of the repository (see `.gitignor
 - **The end of a unit with no next heading** comes from the box around the numbered headings, and
   only when that box holds text. Otherwise the reader says so (`end_without_numbered_headings`). A
   whole chapter that reads as its heading alone is never a clean pull (`chapter_heading_only`).
+- **A page that does not answer is not a network fault.** `ElectronViewDriver.evaluate` throws
+  `PageTimeout`; only `NetworkError` is retried by the queue. `waitFor` returns nothing when the
+  page answered without what was waited for, and throws when it never answered at all.
+- **A refusal can come after the load.** `open()` reports a navigation the guard stops while it is
+  loading. One the page tries later is kept in `refused` and thrown by the site module's
+  `stopIfBlocked`. New code that reads a page for long should end with that check.
 - **A contents entry with no link has no page.** `TocChapter.unlinked` entries live only in the
   catalog's `listing` and in a whole code's record as gaps. Never turn one into an address.
 - **Screenshot fallback:** Claude's tools there are pointing tools only (`src/agent/visual.ts`). Any

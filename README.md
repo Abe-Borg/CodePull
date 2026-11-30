@@ -356,6 +356,7 @@ back to waiting and loses nothing. **Resume** carries on.
 | Page not recognised | The page did not look the way the reader expects, or it takes text away at the top as it is scrolled, so it never holds the whole chapter at once | With **Let Claude look at the page** on, Claude tries to find the section on a screenshot first. Otherwise **Capture by hand**, or export diagnostics (see below). The stop says when the screenshot fallback could have helped. A page that takes text away is never read in pieces: pull a smaller part, or capture it by hand |
 | Check failed | The page was read, but the PDF or Word document made from it did not read back the same, so nothing was saved. The pull says which document, which page of it, which block and which character differ: for example "the page has a letter where the PDF has a hyphen (U+002D)". It never repeats the text | **Retry** reads the same page and ends the same way, so it helps only after an update. Use **Settings → Advanced → Export diagnostics** and send it with the message; the log holds the same details. **Capture by hand** of a smaller part can get you the rest of the section meanwhile |
 | Network problem | No connection, or a server fault, after three tries | Check the connection, then **Retry** |
+| Failed: "The page did not answer CodePull" | The page loaded, but did not answer the app's reading code within its time limit: its own scripts were busy, or it never finished loading. This is not the connection, so it is not tried again by itself | **Retry** loads the page afresh. If it repeats, open the account window and look at the page |
 
 An account that is stopped stays stopped until you choose **Resume account**. Opening and closing its
 window, or checking its sign-in, does not clear a stop.
@@ -468,6 +469,11 @@ picture; the pull is otherwise the same. Before it captures a picture, the app c
 else is drawn over it, such as a bar fixed to the window, a chat button or a tooltip; it moves the
 figure higher or lower in the window to clear it, and otherwise leaves a gap that says why.
 
+A pull of one section keeps its first 60 pictures; a pull of a whole chapter keeps up to 600, since a
+chapter may hold many equations. Each picture is brought into view and captured in turn, so the
+number bounds how long a pull holds the account window. A picture beyond the limit is a gap that
+says so, and says to pull the part that holds it by itself.
+
 **Characters that print nothing.** A page can carry characters a reader never sees: soft hyphens
 (places where a long word may break), zero-width spaces and joiners, a left-to-right mark, a word
 joiner, the invisible operators of equation markup. The app leaves them out of everything it keeps,
@@ -510,7 +516,14 @@ page's own scripts fetch the rest of the chapter, as they do for a person readin
   is still made, marked **Needs review** with that reason, and ends with a gap mark.
 - A page that takes text away at the top while more arrives at the bottom never holds the whole
   chapter at once. The pull stops with that reason instead of being read in pieces.
-- A very long chapter can take a minute or two to scroll through, at most six minutes.
+- The time a scroll may take follows the page's height: six minutes for any chapter page (three
+  for a section's), more for a page that needs more steps at a second and a half each, and never
+  more than 25 minutes. A chapter of about 2,000 lines took three and a half minutes on a live
+  account. If the time does run out, the pull is made and marked **Needs review**, and the log line
+  `page.scrolled` says so (`outOfTime`) with the page's height and the time allowed.
+- If the page, a moment after it has loaded, sends itself to a purchase, sign-up or sign-in page,
+  the app refuses that address, as always, and stops the pull as if the load itself had been sent
+  there: what is left of the page is not the code. The page is loaded afresh next time.
 
 **Pages still loading.** A chapter page can take long to finish loading: many pictures, a slow
 picture, or something on the page that never finishes. The app reads the page as soon as its text is

@@ -4,6 +4,7 @@ import type { Library, Staged } from '../main/library';
 import type { Target } from '../shared/bridge';
 import {
   BlockedError,
+  PageTimeout,
   ReservedChapter,
   SectionNotFound,
   TakenByUser,
@@ -452,7 +453,13 @@ export class PullService {
         );
       },
       req.jobId,
-    ).finally(() => this.logFailedRequests(req.accountId, req.jobId));
+    )
+      .catch((error) => {
+        // A page that does not answer is not read again as it is: the next pull loads it afresh.
+        if (error instanceof PageTimeout) this.deps.driver.invalidate(req.accountId);
+        throw error;
+      })
+      .finally(() => this.logFailedRequests(req.accountId, req.jobId));
   }
   /**
    * Whatever a pull came to, record what its pages asked for and did not get, by host. A refused

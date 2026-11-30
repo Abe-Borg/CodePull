@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import { blockedByStatus, partitionFor } from '../src/browser/policy';
-import { Pacing, type Clock } from '../src/browser/pacing';
+import { Pacing, scrollBudget, type Clock } from '../src/browser/pacing';
 import { buildCapture, headerLine } from '../src/extract/build-tree';
 import type { DomCapture, VisibleLine } from '../src/extract/page';
 import { Store } from '../src/db/store';
@@ -594,4 +594,24 @@ test('a contents entry with no page is kept in the listing and never becomes an 
   } finally {
     db.db.close();
   }
+});
+
+test('a scroll through a page is allowed the time its height needs, between the base and the most', () => {
+  const base = 6 * 60_000,
+    most = 25 * 60_000;
+  // A page of a few windows: the base.
+  assert.equal(scrollBudget({ height: 3000, view: 780 }, base, most), base);
+  // The chapter that took 364 steps on a live account: more than the base, less than the most.
+  const long = scrollBudget({ height: 241_000, view: 780 }, base, most);
+  assert.ok(long > base && long < most, String(long));
+  assert.ok(long >= 364 * 1500, 'enough for its steps at a second and a half each');
+  // Twice the height, about twice the steps.
+  const longer = scrollBudget({ height: 482_000, view: 780 }, base, most);
+  assert.ok(longer > long * 1.8 && longer <= most);
+  // However tall, never more than the most; never less than the base.
+  assert.equal(scrollBudget({ height: 50_000_000, view: 780 }, base, most), most);
+  assert.equal(scrollBudget({ height: 0, view: 0 }, base, most), base);
+  assert.equal(scrollBudget({ height: NaN, view: NaN }, base, most), base);
+  // With no more allowed than the base, the base.
+  assert.equal(scrollBudget({ height: 482_000, view: 780 }, base, base), base);
 });
