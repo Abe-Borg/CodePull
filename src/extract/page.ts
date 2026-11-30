@@ -1790,12 +1790,15 @@ export function elementBox(kit: DomKit, path: string, block: 'center' | 'start' 
 /**
  * A code's contents in their printed order: each chapter link (`pattern` matches a chapter page's
  * path), and each entry printed like a chapter ("Chapter 12", "Appendix B", "Informative Annex C")
- * that has no link, as a chapter the site lists but does not host. Labels and paths only.
+ * that has no link, as a chapter the site lists but does not host. Such an entry is a list item, a
+ * row or a definition of its own, anywhere in the page, or a label beside the chapter links in the
+ * box that holds them. Labels and paths only.
  */
 export function contentsEntries(kit: DomKit, pattern: string) {
   const chapterPath = new RegExp(pattern, 'i');
   const LABEL =
     /^(?:(?:Informative|Normative)\s+)?(?:Chapter|Appendix|Annex)\s+(?:[A-Z]?\d+[A-Z]?|[A-Z]{1,2})(?=[\s.:—–-]|$)/i;
+  const ITEM = 'li,tr,dt,dd,[role=listitem],[role=treeitem],[role=row]';
   const address = (el: Element) => {
     if (el.localName !== 'a' || !el.hasAttribute('href')) return;
     try {
@@ -1809,38 +1812,64 @@ export function contentsEntries(kit: DomKit, pattern: string) {
   };
   const links = Array.from(document.querySelectorAll('a[href]')).filter((a) => address(a));
   if (!links.length) return [];
-  // The contents: the smallest box that holds every chapter link.
+  // The box that holds every chapter link. Beside them, an entry needs no list item of its own.
+  // When they are spread over the whole page, there is no such box.
   let box: Element | null = links[0]!.parentElement;
   while (box && !links.every((a) => box!.contains(a))) box = box.parentElement;
-  if (!box) return [];
-  const out: { path?: string; label: string }[] = [];
+  if (box === document.body || box === document.documentElement) box = null;
+  const shown = (el: Element) => kit.cs(el).visibility === 'visible' && el.getClientRects().length > 0;
+  /** An item's own text, and whether it holds a link of its own, leaving out the items inside it. */
+  const own = (item: Element) => {
+    let text = '';
+    const walker = document.createTreeWalker(item, NodeFilter.SHOW_TEXT);
+    while (walker.nextNode()) {
+      const node = walker.currentNode as Text;
+      if (node.parentElement?.closest(ITEM) === item) text += node.data;
+    }
+    const linked =
+      !!item.closest('a[href]') ||
+      Array.from(item.querySelectorAll('a[href]')).some((a) => a.closest(ITEM) === item);
+    return { text: kit.norm(text), linked };
+  };
   /** An element that prints one entry's label and holds no link. */
   const unlinked = (el: Element) => {
     if (el.closest('a[href]') || el.querySelector('a[href]')) return false;
     const text = kit.norm(el.textContent ?? '');
     return text.length <= 160 && LABEL.test(text);
   };
-  const visit = (el: Element) => {
-    if (out.length >= 1200 || kit.cs(el).display === 'none') return;
+  const out: { path?: string; label: string }[] = [];
+  /** `taken`: the item already kept as an entry, whose own parts are not entries again. */
+  const visit = (el: Element, taken?: Element) => {
+    if (out.length >= 1200 || el.matches('script,style,template,noscript')) return;
+    if (kit.cs(el).display === 'none') return;
     const path = address(el);
     if (path) {
       out.push({ path, label: kit.norm(el.textContent ?? '').slice(0, 160) });
       return;
     }
-    // The whole entry, as printed, unless it groups several entries: then each of them.
-    if (unlinked(el) && Array.from(el.children).filter(unlinked).length < 2) {
-      if (
-        kit.cs(el).visibility === 'visible' &&
-        el.getClientRects().length &&
-        // Printed in the same entry as a chapter link, it is that link's own number.
-        !el.closest('li,tr,dt,dd')?.querySelector('a[href]')
-      )
+    if (el.matches(ITEM)) {
+      const { text, linked } = own(el);
+      if (!linked && text.length <= 160 && LABEL.test(text) && shown(el)) {
+        out.push({ label: text });
+        taken = el;
+      }
+    } else if (
+      box &&
+      el !== box &&
+      box.contains(el) &&
+      (!taken || el.closest(ITEM) !== taken) &&
+      unlinked(el) &&
+      // The whole entry, as printed, unless it groups several entries: then each of them.
+      Array.from(el.children).filter(unlinked).length < 2
+    ) {
+      // Printed in the same entry as a chapter link, it is that link's own number.
+      if (shown(el) && !el.closest(ITEM)?.querySelector('a[href]'))
         out.push({ label: kit.norm(el.textContent ?? '') });
       return;
     }
-    for (const child of Array.from(el.children)) visit(child);
+    for (const child of Array.from(el.children)) visit(child, taken);
   };
-  visit(box);
+  if (document.body) visit(document.body);
   return out;
 }
 

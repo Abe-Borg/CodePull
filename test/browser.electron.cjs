@@ -449,16 +449,66 @@ app
         contentsEntries,
         ['^/viewer/x/y/chapter/([\\w.-]+)/([\\w%-]+)/?$'],
       );
-      contentsWindow.destroy();
+      const shownEntries = (found) => found.map((e) => [e.path ?? '', e.label]);
+      assert.deepEqual(shownEntries(entries), [
+        ['/viewer/x/y/chapter/3/planning', 'Sample Planning'],
+        ['/viewer/x/y/chapter/4/fire', 'Chapter 4 Sample Fire'],
+        ['', 'Annex C Sample Notes'],
+        ['/viewer/x/y/chapter/appendix-e/e', 'Appendix E Sample'],
+      ]);
+      const chapterPattern = ['^/viewer/x/y/chapter/([\\w.-]+)/([\\w%-]+)/?$'];
+      // One hosted chapter, its unlinked annexes in the entries beside it.
       assert.deepEqual(
-        entries.map((e) => [e.path ?? '', e.label]),
+        shownEntries(
+          await readServed(
+            `<ol><li><a href="/viewer/x/y/chapter/1/one">Chapter 1 Sample One</a></li>
+            <li><span>Informative Annex A Sample Guidance</span></li><li>Informative Annex B Sample Tables</li></ol>`,
+            contentsEntries,
+            chapterPattern,
+          ),
+        ),
         [
-          ['/viewer/x/y/chapter/3/planning', 'Sample Planning'],
-          ['/viewer/x/y/chapter/4/fire', 'Chapter 4 Sample Fire'],
-          ['', 'Annex C Sample Notes'],
-          ['/viewer/x/y/chapter/appendix-e/e', 'Appendix E Sample'],
+          ['/viewer/x/y/chapter/1/one', 'Chapter 1 Sample One'],
+          ['', 'Informative Annex A Sample Guidance'],
+          ['', 'Informative Annex B Sample Tables'],
         ],
       );
+      // Hosted chapters in one list, the annexes in a list of their own beside it.
+      assert.deepEqual(
+        shownEntries(
+          await readServed(
+            `<div><ol><li><a href="/viewer/x/y/chapter/1/one">Chapter 1 Sample One</a></li>
+              <li><a href="/viewer/x/y/chapter/2/two">Chapter 2 Sample Two</a></li></ol>
+            <ul><li>Informative Annexes<ul><li>Annex A Sample Guidance</li><li>Annex B Sample Tables</li></ul></li></ul></div>`,
+            contentsEntries,
+            chapterPattern,
+          ),
+        ),
+        [
+          ['/viewer/x/y/chapter/1/one', 'Chapter 1 Sample One'],
+          ['/viewer/x/y/chapter/2/two', 'Chapter 2 Sample Two'],
+          ['', 'Annex A Sample Guidance'],
+          ['', 'Annex B Sample Tables'],
+        ],
+      );
+      // A flat contents of links and labels, with no list items at all.
+      assert.deepEqual(
+        shownEntries(
+          await readServed(
+            `<p>Chapter 5 is described below.</p><div class="toc"><a href="/viewer/x/y/chapter/1/one">Chapter 1 Sample One</a>
+            <a href="/viewer/x/y/chapter/2/two">Chapter 2 Sample Two</a> <span class="muted">Annex C Sample Notes</span></div>`,
+            contentsEntries,
+            chapterPattern,
+          ),
+        ),
+        [
+          ['/viewer/x/y/chapter/1/one', 'Chapter 1 Sample One'],
+          ['/viewer/x/y/chapter/2/two', 'Chapter 2 Sample Two'],
+          ['', 'Annex C Sample Notes'],
+        ],
+        'a paragraph outside the contents is not an entry',
+      );
+      contentsWindow.destroy();
       assert.ok(!pages.state.requests.some((p) => /pricing/.test(p)));
 
       await driver.closeAccount('fixture', true);

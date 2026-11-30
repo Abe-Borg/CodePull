@@ -110,8 +110,17 @@ scrolled through once (`loadWholePage`):
 - A page that loses its first printed headings, or a fifth of its text, while it scrolls keeps only a
   window of itself. It is never read in pieces, because pieces can drop or repeat text: the pull
   stops (`layout_changed`) and says why.
-- It loads no page. A pause, a site-wide stop or the user taking the window ends it between steps.
-  It has a time limit (six minutes for a chapter, three for a section) and runs once per page load.
+- It loads no page. A pause, a site-wide stop or the user taking the window ends it between steps,
+  including while it waits for pictures at the end, and it never returns the page to where it was
+  after one of them. It has a time limit (six minutes for a chapter, three for a section).
+- It runs once per page: per load and address. Another page shown by a route inside the open one,
+  as a site's own router may show another chapter, is a page of its own and is scrolled again. A
+  page whose pictures are still arriving is still the same page.
+
+Electron runs a page program only once the page's own load has finished, so a picture that is slow
+from the start has arrived before any program reads the page. A picture that starts loading as it
+comes into view, after the load, can still be arriving at the end of a scroll; that is the case the
+wait for pictures is for.
 
 A whole chapter is the whole of its page. When its page was scrolled through to a complete end, the
 end of the page confirms the end of the chapter (`boundary.pageEnd`), and the document ends with no
@@ -169,9 +178,12 @@ as one the site does not host; the owner's notes give NFPA 70's informative anne
 reader that collected only links would leave such an entry out of a whole code without trace.
 
 `contentsEntries` reads the contents in their printed order: each chapter link, and each entry printed
-like a chapter ("Chapter 12", "Appendix B", "Informative Annex C") inside the box that holds the
-chapter links, with no link of its own and not beside one in the same list item. Such an entry is
-kept as `TocChapter.unlinked`, with its printed designation and label. It has no page, so it never
+like a chapter ("Chapter 12", "Appendix B", "Informative Annex C") with no link of its own. Such an
+entry is a list item, a row or a definition anywhere on the page (its own text, without the items
+nested in it), or a label beside the chapter links inside the box that holds them all, but never a
+label printed in the same entry as a chapter link. So a lone hosted chapter beside its unlinked
+annexes, and annexes listed apart from the chapters, are both kept. Such an entry is kept as
+`TocChapter.unlinked`, with its printed designation and label. It has no page, so it never
 becomes an address: the catalog keeps it only in its ordered `listing`, and a whole code records it
 as a gap that is never loaded.
 

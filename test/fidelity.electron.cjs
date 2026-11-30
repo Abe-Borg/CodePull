@@ -1212,6 +1212,63 @@ check(
 );
 
 check(
+  'whole page: another page shown by a route inside the open one is never taken for the page already scrolled',
+  async () => {
+    const { context } = fresh();
+    await pull(site.mech7, '7', { scope: { kind: 'chapter' } }, context);
+    assert.equal(ctx.driver.pageComplete(ctx.accountId), true, 'the chapter was scrolled whole');
+    // The site's own router shows another chapter without loading a page.
+    await ctx.driver.evaluate(
+      ctx.accountId,
+      (_kit, path) => {
+        history.pushState(null, '', path);
+        return true;
+      },
+      [site.mech1],
+    );
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    assert.equal(ctx.driver.pageComplete(ctx.accountId), false, 'the new page is scrolled again');
+    ctx.driver.invalidate(ctx.accountId);
+  },
+);
+
+check(
+  'whole page: a pause while pictures are still arriving stops there, and the page is not scrolled back',
+  async () => {
+    for (const w of BrowserWindow.getAllWindows()) if (w.getTitle().startsWith('CodePull · ')) w.hide();
+    ctx.driver.invalidate(ctx.accountId);
+    let paused = false;
+    const pausing = pacedDriver(
+      views,
+      pacer,
+      () => 'Fixture',
+      () => (paused ? 'Paused by the user.' : undefined),
+    );
+    await pausing.open(ctx.accountId, site.origin + site.mech12);
+    const where = () =>
+      ctx.driver.evaluate(ctx.accountId, () => {
+        const page = document.scrollingElement;
+        return { y: page.scrollTop, end: page.scrollTop + innerHeight >= page.scrollHeight - 2 };
+      });
+    const run = pausing.loadWholePage(ctx.accountId, { budgetMs: 60_000 });
+    const outcome = run.then(
+      () => 'finished',
+      (error) => error,
+    );
+    // Once the page reaches its end, the scroll waits for the picture, which takes 20 seconds.
+    for (let i = 0; i < 200 && !(await where()).end; i++)
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    await new Promise((resolve) => setTimeout(resolve, 2500));
+    paused = true;
+    const error = await outcome;
+    assert.ok(error instanceof Error && error.name === 'Halted', 'the pause ends it: ' + error);
+    assert.ok((await where()).y > 0, 'the page was not scrolled back after the pause');
+    assert.equal(pausing.pageComplete(ctx.accountId), false);
+    ctx.driver.invalidate(ctx.accountId);
+  },
+);
+
+check(
   'whole page: a page that takes text away as it is scrolled is refused, never read in pieces',
   async () => {
     const { context } = fresh();

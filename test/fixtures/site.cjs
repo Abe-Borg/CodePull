@@ -38,6 +38,9 @@ const lazyFigure = '/images/sample-lazy-figure.svg';
 // below the middle, which a tall figure is never clear of.
 const mech10 = mechanical + '/chapter/10/overlay-samples';
 const mech11 = mechanical + '/chapter/11/covered-samples';
+// A chapter page whose last picture takes twenty seconds to arrive once it is asked for.
+const mech12 = mechanical + '/chapter/12/slow-picture-samples';
+const slowFigure = '/images/sample-slow-figure.svg';
 
 const page = (title, body, head = '') =>
   `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>${title}</title>${head}</head><body>${body}</body></html>`;
@@ -441,6 +444,16 @@ const overlayPage = (n, title, figureHeight, bars) =>
      ${longSection(n + '01.2', title + ' 2')}${bars}`,
   );
 const mechanicalTen = overlayPage(10, 'Overlay Samples', 140, bar(42, 16));
+// The picture is far down the page and loads only as it comes into view, after the page has
+// loaded, so it is still arriving when a scroll reaches the end.
+const mechanicalTwelve = mechanicalPage(
+  'Chapter 12 Slow Picture Samples',
+  `<h1>Chapter 12 Slow Picture Samples</h1>${[1, 2, 3, 4, 5, 6, 7]
+    .map((n) => longSection('1201.' + n, 'Slow Sample ' + n))
+    .join(
+      '',
+    )}${longSection('1201.8', 'Slow Sample 8', `<img loading="lazy" src="${slowFigure}" alt="">`)}`,
+);
 const mechanicalEleven = overlayPage(11, 'Covered Samples', 300, bar(0, 40) + bar(60, 40));
 const lazyFigureSvg =
   '<svg xmlns="http://www.w3.org/2000/svg" width="260" height="120" viewBox="0 0 260 120">' +
@@ -524,6 +537,7 @@ function createSite() {
     [mech9]: mechanicalNine,
     [mech10]: mechanicalTen,
     [mech11]: mechanicalEleven,
+    [mech12]: mechanicalTwelve,
     [mechA]: mechanicalAppendix,
     '/login': signIn,
   };
@@ -551,6 +565,13 @@ function createSite() {
     if (state.limited) return html('Too many requests', 429);
     if (url.pathname === lazyFigure)
       return new Response(lazyFigureSvg, { headers: { 'Content-Type': 'image/svg+xml' } });
+    if (url.pathname === slowFigure)
+      return new Promise((resolve) =>
+        setTimeout(
+          () => resolve(new Response(lazyFigureSvg, { headers: { 'Content-Type': 'image/svg+xml' } })),
+          20_000,
+        ),
+      );
     if (url.pathname.startsWith('/viewer/')) {
       if (state.serverErrors > 0) {
         state.serverErrors--;
@@ -592,6 +613,7 @@ module.exports = {
   mech9,
   mech10,
   mech11,
+  mech12,
   mechA,
   createSite,
 };

@@ -97,8 +97,11 @@ interface AccountView {
   closing?: boolean;
   /** Shown, without focus, only so that a screenshot could be taken. Hidden again afterwards. */
   shownToLook?: boolean;
-  /** What the last scroll through the open document found, so the same page is not scrolled twice. */
-  scrolled?: { loadedAt: number; result: WholePage };
+  /**
+   * What the last scroll through the open page found, so the same page is not scrolled twice. A
+   * page is its load and its address: a route change inside the page shows another page.
+   */
+  scrolled?: { loadedAt: number; url: string; result: WholePage };
 }
 function publicAddress(value: string) {
   try {
@@ -293,6 +296,9 @@ export class ElectronViewDriver {
     });
     wc.on('did-navigate-in-page', (_e, url, isMain) => {
       if (!isMain) return;
+      // Another page shown without a load, such as a chapter opened by the site's own router: what
+      // was found by scrolling the last one says nothing about it.
+      if (a.scrolled && a.scrolled.url !== withoutHash(url)) a.scrolled = undefined;
       if (!site.permittedNavigation(url, this.interactive(a))) {
         // A route change inside the page cannot be cancelled like a navigation. Undo it.
         if (wc.navigationHistory.canGoBack()) wc.navigationHistory.goBack();
@@ -649,12 +655,15 @@ export class ElectronViewDriver {
   /** True when the open document was scrolled to its end, with nothing more loading, since it loaded. */
   pageComplete(accountId: string): boolean {
     const a = this.views.get(accountId);
+    return !!a && this.scrolledHere(a) && a.scrolled!.result.complete && !this.isLoading(accountId);
+  }
+  /** The last scroll through was of the page that is open now: the same load and the same address. */
+  private scrolledHere(a: AccountView): boolean {
     return (
-      !!a &&
       a.loadedAt > 0 &&
       a.scrolled?.loadedAt === a.loadedAt &&
-      a.scrolled.result.complete &&
-      !this.isLoading(accountId)
+      !a.view.webContents.isDestroyed() &&
+      a.scrolled.url === withoutHash(a.view.webContents.getURL())
     );
   }
   /**
@@ -672,8 +681,9 @@ export class ElectronViewDriver {
     const a = this.require(accountId);
     const wc = a.view.webContents;
     const loadedAt = a.loadedAt;
+    const url = withoutHash(wc.getURL()) ?? '';
     // Scrolling the same page again from the top would find the same thing.
-    if (a.scrolled?.loadedAt === loadedAt && loadedAt > 0) return { ...a.scrolled.result, again: true };
+    if (this.scrolledHere(a)) return { ...a.scrolled!.result, again: true };
     const started = Date.now();
     const deadline = started + opts.budgetMs;
     const step = (action: 'top' | 'next' | 'restore' | 'probe', y = 0) =>
@@ -682,7 +692,9 @@ export class ElectronViewDriver {
       if (opts.signal?.aborted) throw new Error('Cancelled.');
       const why = opts.halted?.();
       if (why) throw new Halted(why);
-      if (wc.isDestroyed() || a.loadedAt !== loadedAt || wc.isLoadingMainFrame())
+      // Another load or another address. A page whose pictures are still arriving counts as
+      // loading in Chromium until they have, and is still this page.
+      if (wc.isDestroyed() || a.loadedAt !== loadedAt || withoutHash(wc.getURL()) !== url)
         throw new BlockedError(
           'layout_changed',
           'The page changed while CodePull was scrolling through it. The pull was stopped.',
@@ -721,13 +733,18 @@ export class ElectronViewDriver {
           steps,
           ms: Date.now() - started,
         };
-        a.scrolled = { loadedAt, result: found };
+        a.scrolled = { loadedAt, url, result: found };
         return found;
+      };
+      /** Back to where the page was. Never after a pause, a stop or the user taking the window. */
+      const restore = async () => {
+        check();
+        await step('restore', start.y);
       };
       for (;;) {
         check();
         if (Date.now() >= deadline || steps >= MAX_SCROLL_STEPS) {
-          await step('restore', start.y);
+          await restore();
           return result(false);
         }
         let report = await step('next');
@@ -765,9 +782,10 @@ export class ElectronViewDriver {
         // Pictures passed on the way may still be arriving. They are given a moment, no more.
         for (let i = 0; i < 20 && last.loading > 0 && Date.now() < deadline; i++) {
           await pause(250);
+          check();
           last = await step('probe');
         }
-        await step('restore', start.y);
+        await restore();
         // A control at the end that offers the rest: scrolling did not load all of it.
         if (last.more) return result(false, true);
         // No frame was drawn: the page's own loader never ran, so an unchanged page proves nothing.
