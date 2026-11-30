@@ -16,7 +16,13 @@ export interface CatalogStore {
   ): { key: string; value: unknown; fetchedAt: string }[];
 }
 export interface CodeFacts {
+  /** Chapters with a page. Only these are ever turned into an address. */
   chapters: TocChapter[];
+  /**
+   * Everything the contents page lists, in its order, including entries with no page link. Read
+   * for a whole code; absent when the contents were read before CodePull kept it.
+   */
+  listing?: TocChapter[];
   /** Whether the site's own contents page has been read, as opposed to chapters learned in passing. */
   complete: boolean;
   title?: string;
@@ -80,6 +86,7 @@ export class Catalog {
     const current = this.facts(siteId, jurisdiction, codeId);
     const facts: CodeFacts = {
       chapters: current?.chapters ?? [],
+      listing: current?.listing,
       complete: current?.complete ?? false,
       title: current?.title,
       adoption: current?.adoption,
@@ -87,9 +94,14 @@ export class Catalog {
     change(facts);
     this.store.catalogSet(siteId, 'toc', jurisdiction + '/' + codeId, facts);
   }
+  /**
+   * The contents as read: chapters with a page become the chapters addresses are made from; the
+   * whole list, entries without a page included, is kept in order for a whole code.
+   */
   saveToc(siteId: string, jurisdiction: string, codeId: string, chapters: TocChapter[]) {
     this.writeFacts(siteId, jurisdiction, codeId, (facts) => {
-      facts.chapters = chapters;
+      facts.chapters = chapters.filter((c) => !c.unlinked);
+      facts.listing = chapters;
       facts.complete = true;
     });
   }

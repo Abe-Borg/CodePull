@@ -542,3 +542,56 @@ test('exact requests resolve without a model, and ambiguous ones do not', () => 
     db.db.close();
   }
 });
+test('a contents entry with no page is kept in the listing and never becomes an address', () => {
+  const db = new Store(':memory:', path.resolve('src/db/migrations'));
+  try {
+    const catalog = new Catalog(db);
+    catalog.saveToc('upcodes', 'nevada', 'example-mechanical-code-2024', [
+      { n: '1', slug: 'administration-samples', title: 'Chapter 1 Administration Samples' },
+      { n: 'B', slug: '', title: 'Informative Annex B Sample Guidance', unlinked: true },
+      { n: 'appendix-a', slug: 'sample-appendix', title: 'Appendix A Sample Appendix' },
+    ]);
+    const facts = catalog.facts('upcodes', 'nevada', 'example-mechanical-code-2024')!;
+    assert.deepEqual(
+      facts.chapters.map((c) => c.n),
+      ['1', 'appendix-a'],
+      'only chapters with a page are chapters addresses are made from',
+    );
+    assert.deepEqual(
+      facts.listing?.map((c) => [c.n, !!c.unlinked]),
+      [
+        ['1', false],
+        ['B', true],
+        ['appendix-a', false],
+      ],
+      'the listing keeps every entry, in the contents order',
+    );
+    const target = {
+      jurisdiction: 'nevada',
+      codeId: 'example-mechanical-code-2024',
+      edition: '2024',
+      section: 'B',
+      scope: { kind: 'chapter' as const },
+    };
+    assert.deepEqual(
+      upcodes.resolveUrl(target, catalog.view('upcodes', 'nevada', 'example-mechanical-code-2024')),
+      [],
+      'no page is guessed for it',
+    );
+    assert.ok(
+      !catalog.search('upcodes', 'Informative Annex B Sample Guidance').some((h) => h.chapter?.unlinked),
+      'searches never offer it as a page',
+    );
+    // A later outline of a real chapter leaves the listing as it was read.
+    catalog.saveOutline(
+      'upcodes',
+      'nevada',
+      'example-mechanical-code-2024',
+      { n: '4', slug: 'long-samples', title: 'Chapter 4 Long Samples' },
+      [],
+    );
+    assert.equal(catalog.facts('upcodes', 'nevada', 'example-mechanical-code-2024')!.listing?.length, 3);
+  } finally {
+    db.db.close();
+  }
+});

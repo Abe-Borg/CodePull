@@ -4,7 +4,8 @@ This version was built and tested without loading a page from the live site. Eve
 with a page is proven in real Chromium against a synthetic site that reproduces two page structures.
 Before you rely on the app, confirm the points below on your own machine with your own subscription.
 It takes about forty minutes, and about an hour more for the checks added in 0.2 (sections 10 to 15),
-most of it waiting for a whole code to pull.
+most of it waiting for a whole code to pull. The checks added on 30 November 2026 (section 17, and new
+rows in sections 10, 12 and 14) take about twenty minutes more.
 
 **This checklist is for a person, running the app on their own machine with their own account.**
 UpCodes asks automated agents not to access its site (see
@@ -136,6 +137,8 @@ the page.
 | ® or ™ after a standard's name, including inside italic amendment text | Small and raised, upright where the page shows it upright |
 | An amended (italic) subsection title, list number or CSS-counter marker | Italic as on the page |
 | A heading or titled paragraph whose period sits inside the italics | The period is italic too |
+| A table whose columns the page centres or sets to the right, including its header row | The same alignment in both documents. A column set from the left stays from the left |
+| An equation followed by "For SI:" and "where" lines | In the PDF, the equation is never the last thing on a page with its "For SI:" or "where" on the next |
 
 If the site sets superscripts by a means other than `sup` or `vertical-align`, note it: the reader
 would then miss them.
@@ -161,6 +164,7 @@ Pull a section with a figure and, if you can find one, an equation.
 | Nothing from inside a figure appears as text | Yes |
 | On Windows, with another window over the account window, the pictures are still captured | Note what happens. If they come out as gaps, watch the pull with **Show the account window** ticked |
 | A pull marked **Needs review** shows a picture of the source beside each flagged block in the viewer | Yes, outlined, captioned *On the source page*. The picture shows the same place on the page |
+| A figure near a chat button, a bar fixed to the window, or a term whose tooltip opens on hover | The picture has none of them in it. If one could not be avoided, the figure is a gap that says something was drawn over it. Note which control it was |
 | An exported PDF, Word file, `.pull.json` and bundle hold none of those review pictures | Yes |
 
 ## 13. Long pages and wide tables
@@ -184,7 +188,9 @@ Pick a short code (a few dozen chapters at most). On **New request**, choose **W
 | Appendices are named by letter and pulled | Note the appendix address form the site uses |
 | The estimate before approval is about right for your pacing | Note how long the whole code took |
 | The plan's Claude line before approval, and the queue's **Claude cost** panel while it runs | Note how many chapters Claude was asked about, and the final **Spent so far** |
-| Each chapter's PDF holds the whole chapter, start to end, in order | Spot-check two chapters against the site |
+| Each chapter's PDF holds the whole chapter, start to end, in order | Spot-check two chapters against the site, one of them long: compare its last section with the page's last section |
+| A chapter's PDF ends without a gap mark, and the chapter is **Verified** unless something else needs review | Yes, once its page was scrolled to a complete end. "CodePull scrolled through the page but could not confirm…" means it was not: note what the page showed at its end |
+| A chapter or annex the site's contents show greyed out, with no link (NFPA 70's informative annexes, for example) | Listed as **Not hosted** in the plan, never loaded, GAP in `INDEX.md` and under "Chapters the site does not host" in `GAPS.md` |
 | A chapter whose page prints only "[Reserved]" finishes with no document | Yes, marked reserved in the bundle |
 | A very long chapter reads without "The page did not answer" | Note the longest chapter that worked |
 | The bundle's `INDEX.md` lists every chapter as TEXT, RESERVED or GAP with pages and checksum | Yes, and the checksums match the files |
@@ -217,6 +223,27 @@ one, so run it once on the network you work from.
 | On an older release, once a newer one is out | The panel names the newer version, its date and its installer; **What is new** shows its notes as plain text |
 | **Open download page** | Your browser opens that version's release page on GitHub, and the installer named in the panel is on it |
 
+## 17. Pages that load as they are read
+
+Added 30 November 2026. The owner's notes from pulling by hand say a chapter page must be scrolled to
+its end before all of it is there. These checks confirm what the app does about it.
+
+Tick **Show the account window while CodePull is pulling** for the first two.
+
+| Check | Expected |
+|---|---|
+| Pull a whole long chapter (NFPA 13 or NFPA 70 has several) | The window scrolls from the top of the page to its end once, a screen at a time, then returns. Note how long it took |
+| Does the page grow as it scrolls? | **Settings → Advanced → Export diagnostics**: the activity log's `page.scrolled` line says `grew: true` if the page loaded more as it scrolled, and `complete: true` if the end stayed the end. Note both |
+| Pull a section near the end of a long chapter, by number, after the app restarts | It is found. If the page loads as it is read, the log shows one `page.scrolled` for it, with `scope: section` |
+| Pull another section from the same chapter page | No second scroll: the log shows no new `page.scrolled` |
+| Choose **Pause all** while a chapter page is scrolling | The scrolling stops at once and the pull goes back to waiting |
+| Open the account's window yourself while it is scrolling | The scrolling stops at once; nothing else is done to the page |
+| On Windows, untick **Show the account window**, and let a long chapter pull while another window covers the account window | Note whether the pull is **Verified**, or marked "could not confirm that all of it had loaded". The second means Windows stopped drawing the covered window, and the chapter should be pulled again with the window in view |
+
+If a pull stops with "took text away from this page while CodePull scrolled down it", the site keeps only
+a window of each chapter at a time. Export diagnostics and note the chapter: CodePull will not read
+such a page in pieces.
+
 ## When something is wrong
 
 **Settings → Advanced → Export diagnostics** saves a zip with the app's version, settings, queue
@@ -236,7 +263,9 @@ The usual causes, and where the fix goes:
 | Signed in, but the app says "unknown" | The site's signed-in page changed | `src/sites/upcodes/session.ts` |
 | Wrong chapter opened first | The numbering convention does not hold for this code | Nothing to fix: the app reads the contents and remembers. Or paste the address once |
 | Site clutter in a pull, or code text missing near a shaded box | The in-section chrome rules matched too little or too much | `chromeBox` in `src/extract/page.ts` |
-| A figure is a gap although the window showed it | It moved or changed size between reading and capture, or does not fit the window | `captureElements` in `src/browser/driver.ts` |
+| A figure is a gap although the window showed it | It moved or changed size between reading and capture, does not fit the window, or something else was drawn over it | `captureElements` in `src/browser/driver.ts`, `elementBox` in `src/extract/page.ts` |
+| A whole chapter ends early, or a section near the end of a chapter is "not found" | The page loads as it is read and the scroll did not bring in the rest | `loadWholePage` in `src/browser/driver.ts`, `scrollStep` in `src/extract/page.ts` |
+| A whole code leaves out an annex the contents show | Its entry is printed in a way `contentsEntries` does not take for a chapter | `contentsEntries` in `src/extract/page.ts` |
 | A whole code lists no chapters, or chapters without numbers | The contents page or its labels differ from the fixtures | `readToc` in `src/sites/upcodes/adapter.ts`, `chapterDesignation` in `src/shared/harvest.ts` |
 
 After any change to the reader, bump `ADAPTER_VERSION` in `src/sites/upcodes/urls.ts`, add the

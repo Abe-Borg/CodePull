@@ -133,13 +133,21 @@ draft plan. The **Whole code** panel lists every chapter and appendix in the con
 | To pull | One job, one PDF |
 | Reserved | The contents print it as reserved. No job, no page load, no document |
 | Cannot place | The contents give it no number to pull it by. It is listed as a gap in the bundle |
+| Not hosted | The contents list it with no link to a page, as a site does for a chapter or annex it does not host (NFPA 70's informative annexes, for example). No job, no page load. It is listed as a gap in the bundle and in `GAPS.md` |
 
 The bar at the bottom says how many chapters will be read, one page load each, and about how long that
 takes at your pacing. A whole code is often a few dozen page loads; at 40 an hour that can be most of
 an hour or more, and the bar says when the hourly or daily limit sets the pace. Nothing is pulled
 until you choose **Approve & run**.
 
-Each chapter then runs through the queue like any pull, with the same pacing and stops. A chapter
+Each chapter then runs through the queue like any pull, with the same pacing and stops. Before a
+chapter is read, the app scrolls through its page once, from the top to the end, because a long page
+may load the rest of its text only as it is scrolled (see [The pull queue](#the-pull-queue)). The
+chapter's PDF then ends where the page ends. If the page kept loading, offered the rest behind a
+button, or the account window did not draw while it scrolled, the chapter is still pulled, marked
+**Needs review** with that reason, and ends with a gap mark. A page that takes text away at the top
+while more arrives at the bottom never holds the whole chapter at once: that chapter stops with a
+reason instead of being read in pieces. A chapter
 whose page turns out to print it as reserved finishes with no document and says so. A chapter that
 cannot be pulled stops with a reason, like any pull. When the jobs are done, **Export bundle**: its
 `INDEX.md` has a **Chapters** table listing every chapter as TEXT, RESERVED or GAP, with its page count,
@@ -180,7 +188,16 @@ pulls and its cost. A request still working, or waiting for your answer, stays l
 Opening a pull shows the section as it will print, with its details beside it.
 
 Figures, diagrams and equations appear as the pictures the page drew, at the size the page printed
-them. If a picture could not be captured, a gap mark stands in its place and the pull says why.
+them. If a picture could not be captured, a gap mark stands in its place and the pull says why. A
+picture is never kept with something else drawn over it, such as a bar fixed to the top of the
+window, a chat button or a tooltip: the app moves the figure clear of it in the window, and if it
+cannot, the figure stays a gap. A picture that loads only when it comes into view is waited for; it
+is never taken for a small icon and left out.
+
+Tables keep the alignment the page gives each cell: a column the page centres, or sets to the right,
+is centred or set to the right in the PDF and in Word. An equation stays on the same page as its
+"For SI:" line and the "where" that explains its terms, as a label such as "Exceptions:" stays with
+what follows it.
 
 For a pull marked **Needs review**, each flagged block (a gap, or a block a check points at, such as a
 heading with no text under it) has a picture of the source page beside it, outlined, captioned *On the
@@ -309,11 +326,12 @@ folder. Read `GAPS.md` first. It lists, in this order:
 2. Pulls that failed.
 3. Sections that were not pulled.
 4. Chapters printed as reserved (for a whole code).
-5. Pulls that need review.
-6. Gaps inside pulls.
-7. Notes, such as a subsection that was pulled as part of its parent.
-8. Sections reused from the library, with their dates.
-9. Cross-references that were not followed, and why.
+5. Chapters the site does not host: listed in the contents with no page (for a whole code).
+6. Pulls that need review.
+7. Gaps inside pulls.
+8. Notes, such as a subsection that was pulled as part of its parent.
+9. Sections reused from the library, with their dates.
+10. Cross-references that were not followed, and why.
 
 `INDEX.md` lists every section with its reason, its page count and its PDF's checksum; for a whole
 code it also has the **Chapters** table. `FACTS.md` holds the facts and your notes.
@@ -353,6 +371,15 @@ When a section has a figure, a diagram or an equation, its account window appear
 without taking the focus, while the app captures the picture, and hides again. A hidden window draws
 nothing, so this is the only way to keep the picture. The same happens to keep a picture of the source
 beside a flagged block.
+
+The window also appears while the app scrolls through a page once, from the top to the end, before
+it reads a whole chapter, and before it reads a section when the section, its end or one of its
+pictures is not on the part of the page loaded so far. A long page may load the rest of its text only
+as it is scrolled, and a hidden window runs nothing that would load it. Scrolling loads no page
+itself and is not counted against the page-load limits; the page's own scripts fetch the rest of the
+chapter, as they do for a person reading down it. A page is scrolled through once per load, so other
+sections of it are read at once. **Pause all**, a site-wide stop, or opening the account window
+yourself ends the scrolling at once. A very long chapter can take a minute or two.
 
 **Pacing** shows, for each account, the page loads this hour and today against the limits. When an
 account reaches a limit, its pulls wait until the limit allows another page. A section on a chapter

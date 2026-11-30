@@ -23,6 +23,24 @@ const mechA = mechanical + '/chapter/appendix-a/sample-appendix';
 const mech5 = mechanical + '/chapter/5/sample-hydronics';
 // Listed as an ordinary chapter, but its page prints it as reserved.
 const mech6 = mechanical + '/chapter/6/sample-plumbing';
+// Reached only by address. A chapter page that loads its sections as it is read: the first part
+// arrives with the page, the rest each time the reader nears the end, as a long page may.
+const mech7 = mechanical + '/chapter/7/progressive-samples';
+// A chapter page that keeps only a window of itself: it takes sections away from the top as it
+// loads more at the bottom, so it never holds the whole chapter at once.
+const mech8 = mechanical + '/chapter/8/windowed-samples';
+// A chapter page that offers the rest of itself behind a button, which scrolling never loads.
+const mech9 = mechanical + '/chapter/9/button-samples';
+// A picture the progressive page shows. Shapes only.
+const lazyFigure = '/images/sample-lazy-figure.svg';
+// Chapter pages with something fixed to the window over the text, such as a chat button or a bar:
+// one across the middle of the window, which a figure can be moved clear of, and one above and one
+// below the middle, which a tall figure is never clear of.
+const mech10 = mechanical + '/chapter/10/overlay-samples';
+const mech11 = mechanical + '/chapter/11/covered-samples';
+// A chapter page whose last picture takes twenty seconds to arrive once it is asked for.
+const mech12 = mechanical + '/chapter/12/slow-picture-samples';
+const slowFigure = '/images/sample-slow-figure.svg';
 
 const page = (title, body, head = '') =>
   `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>${title}</title>${head}</head><body>${body}</body></html>`;
@@ -72,6 +90,7 @@ const listStyles = `<style>
   .amend{font-style:italic}
   .sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
   .term{color:#667;cursor:pointer}
+  th{text-align:left}
 </style>`;
 // Semantic headings, sections that wrap subsections, CSS-counter list markers, italic amendments.
 const chapterSix = page(
@@ -174,6 +193,7 @@ const chapterNine = page(
   </div><div class="foot">Terms of Service</div>`,
   '<style>.group{text-transform:uppercase}.sub{margin-left:18px}.item{margin-left:24px}</style>',
 );
+// The contents list an annex with no link, as a site lists a chapter it does not host.
 const mechanicalRoot = page(
   'Example Mechanical Code 2024 | UpCodes',
   `${chrome('Example Mechanical Code 2024')}<main><h1>Example Mechanical Code 2024</h1><nav><ol>
@@ -183,7 +203,8 @@ const mechanicalRoot = page(
    <li><a href="${mech4}">Chapter 4 Long Samples</a></li>
    <li><a href="${mech5}">Chapter 5 Sample Hydronics</a></li>
    <li><a href="${mech6}">Chapter 6 Sample Plumbing</a></li>
-   <li><a href="${mechA}">Appendix A Sample Appendix</a></li></ol></nav></main>${footer}`,
+   <li><a href="${mechA}">Appendix A Sample Appendix</a></li>
+   <li><span class="muted" title="Not on this sample site">Informative Annex B Sample Guidance</span></li></ol></nav></main>${footer}`,
 );
 const mechanicalPage = (title, body, style = '') =>
   page(
@@ -309,11 +330,20 @@ const reviewSection = `
   <section><h3>(B) Sample Following Heading</h3><p>Sample text under the following heading.</p></section>
   <iframe width="260" height="90" srcdoc="<p>Sample embedded viewer</p>"></iframe>
   <p>Sample closing text for the review samples.</p>`;
+// Cells set across their column as the page sets them: from the left, centred, to the right, by
+// style, by the old align attribute, by a block inside the cell, and a header cell left to the
+// browser's own style, which centres it.
+const alignSection = `
+  <h2 id="201.12">201.12 Sample Alignment</h2>
+  <table><caption>Table 201.12 Sample Alignment</caption>
+    <thead><tr><th>Sample fitting</th><th class="mid">Sample size</th><th style="text-align:right">Sample rating</th></tr></thead>
+    <tbody><tr><td>Sample elbow</td><td style="text-align:center">8</td><td align="right">125</td></tr>
+      <tr><td>Sample tee</td><td><p style="text-align:center;margin:0">10</p></td><td style="text-align:end">2500</td></tr></tbody></table>`;
 const mechanicalTwo = mechanicalPage(
   'Chapter 2 Formatting Samples',
-  `<h1>Chapter 2 Formatting Samples</h1>${formattingSections}${chromeSection}${tableSection}${figureSection}${reviewSection}
+  `<h1>Chapter 2 Formatting Samples</h1>${formattingSections}${chromeSection}${tableSection}${figureSection}${reviewSection}${alignSection}
    <h2 id="201.99">201.99 Sample Closing</h2><p>This placeholder section closes the samples.</p>`,
-  formattingStyles,
+  formattingStyles + 'th.mid{text-align:revert}',
 );
 const mechanicalThree = mechanicalPage('Chapter 3 Reserved', `<h1>Chapter 3 [Reserved]</h1>`);
 const mechanicalSix = mechanicalPage('Chapter 6 Sample Plumbing', `<h1>Chapter 6 [Reserved]</h1>`);
@@ -341,6 +371,94 @@ const mechanicalFour = mechanicalPage(
   'Chapter 4 Long Samples',
   `<h1>Chapter 4 Long Samples</h1>${longSections}`,
 );
+// Long placeholder sections for the pages that load as they are read: each is taller than a
+// window, so the marker that asks for more is out of sight until the reader scrolls.
+const longSection = (s, title, extra = '') =>
+  `<h2 id="${s}">${s} ${title}</h2>` +
+  Array.from(
+    { length: 8 },
+    (_, i) =>
+      `<p>Progressive placeholder rule ${i + 1} of section ${s} applies to sample equipment in sample rooms.</p>`,
+  ).join('') +
+  extra;
+// Its address changes each time the page is served, so the picture never comes from a cache and
+// has always to load once it comes into view.
+const lazyPicture = `<figure><img loading="lazy" src="${lazyFigure}?n=__SERVED__" alt=""><figcaption>Figure 701.2 Sample Lazy Figure</figcaption></figure>`;
+/**
+ * The page's own loader, as a site might write it: when the marker at the end comes near the
+ * window, the next part arrives a moment later above it. `keep` is how many parts the page holds at
+ * once; a page with a window of itself takes the oldest away from the top.
+ */
+const loader = (parts, keep) => `<div id="more" style="height:1px"></div>
+  <script>(() => {
+    const parts = ${JSON.stringify(parts)};
+    const more = document.getElementById('more');
+    let busy = false;
+    const observer = new IntersectionObserver((entries) => {
+      if (busy || !entries.some((e) => e.isIntersecting)) return;
+      busy = true;
+      setTimeout(() => {
+        more.insertAdjacentHTML('beforebegin', '<div class="part">' + parts.shift() + '</div>');
+        const held = document.querySelectorAll('.part');
+        if (held.length > ${keep}) held[0].remove();
+        busy = false;
+        observer.unobserve(more);
+        if (parts.length) observer.observe(more);
+        else more.remove();
+      }, 150);
+    }, { rootMargin: '0px 0px 300px 0px' });
+    observer.observe(more);
+  })();</script>`;
+const progressiveParts = [4, 7, 10].map((first) =>
+  [first, first + 1, first + 2].map((n) => longSection('701.' + n, 'Progressive Sample ' + n)).join(''),
+);
+const mechanicalSeven = mechanicalPage(
+  'Chapter 7 Progressive Samples',
+  `<h1>Chapter 7 Progressive Samples</h1><div class="part">${longSection('701.1', 'Progressive Sample 1')}
+   ${longSection('701.2', 'Progressive Sample 2', lazyPicture)}${longSection('701.3', 'Progressive Sample 3')}</div>
+   ${loader(progressiveParts, 100)}`,
+);
+const windowedParts = [4, 7, 10].map((first) =>
+  [first, first + 1, first + 2].map((n) => longSection('801.' + n, 'Windowed Sample ' + n)).join(''),
+);
+const mechanicalEight = mechanicalPage(
+  'Chapter 8 Windowed Samples',
+  `<h1>Chapter 8 Windowed Samples</h1><div class="part">${[1, 2, 3]
+    .map((n) => longSection('801.' + n, 'Windowed Sample ' + n))
+    .join('')}</div>${loader(windowedParts, 2)}`,
+);
+const mechanicalNine = mechanicalPage(
+  'Chapter 9 Button Samples',
+  `<h1>Chapter 9 Button Samples</h1>${longSection('901.1', 'Button Sample 1')}
+   <p><button type="button">Show more</button></p>`,
+);
+// A figure for the overlay pages: shapes in two greens, so a picture of it holds no magenta.
+const overlayFigure = (height) =>
+  `<figure><svg width="320" height="${height}" viewBox="0 0 320 ${height}"><rect x="4" y="4" width="312" height="${height - 8}" fill="#dfeadb" stroke="#2d4a30" stroke-width="4"/><circle cx="160" cy="${height / 2}" r="${Math.min(50, height / 3)}" fill="#2d4a30"/></svg></figure>`;
+const bar = (top, height) =>
+  `<div style="position:fixed;left:0;right:0;top:${top}%;height:${height}%;background:#f0f"></div>`;
+const overlayPage = (n, title, figureHeight, bars) =>
+  mechanicalPage(
+    'Chapter ' + n + ' ' + title,
+    `<h1>Chapter ${n} ${title}</h1>${longSection(n + '01.1', title + ' 1', overlayFigure(figureHeight) + Array.from({ length: 8 }, (_, i) => `<p>Trailing placeholder rule ${i + 1} follows the sample figure.</p>`).join(''))}
+     ${longSection(n + '01.2', title + ' 2')}${bars}`,
+  );
+const mechanicalTen = overlayPage(10, 'Overlay Samples', 140, bar(42, 16));
+// The picture is far down the page and loads only as it comes into view, after the page has
+// loaded, so it is still arriving when a scroll reaches the end.
+const mechanicalTwelve = mechanicalPage(
+  'Chapter 12 Slow Picture Samples',
+  `<h1>Chapter 12 Slow Picture Samples</h1>${[1, 2, 3, 4, 5, 6, 7]
+    .map((n) => longSection('1201.' + n, 'Slow Sample ' + n))
+    .join(
+      '',
+    )}${longSection('1201.8', 'Slow Sample 8', `<img loading="lazy" src="${slowFigure}" alt="">`)}`,
+);
+const mechanicalEleven = overlayPage(11, 'Covered Samples', 300, bar(0, 40) + bar(60, 40));
+const lazyFigureSvg =
+  '<svg xmlns="http://www.w3.org/2000/svg" width="260" height="120" viewBox="0 0 260 120">' +
+  '<rect x="10" y="20" width="240" height="80" fill="#e4eddf" stroke="#2d4a30" stroke-width="3"/>' +
+  '<circle cx="70" cy="60" r="24" fill="#2d4a30"/><path d="M110 60h120" stroke="#2d4a30" stroke-width="5"/></svg>';
 const mechanicalAppendix = mechanicalPage(
   'Appendix A Sample Appendix',
   `<h1>Appendix A Sample Appendix</h1>
@@ -392,6 +510,7 @@ function createSite() {
     askCode: false,
     signIns: [],
   };
+  let served = 0;
   const html = (body, status = 200) =>
     new Response(body, { status, headers: { 'Content-Type': 'text/html; charset=utf-8' } });
   const routes = {
@@ -413,6 +532,12 @@ function createSite() {
     [mech3]: mechanicalThree,
     [mech4]: mechanicalFour,
     [mech6]: mechanicalSix,
+    [mech7]: mechanicalSeven,
+    [mech8]: mechanicalEight,
+    [mech9]: mechanicalNine,
+    [mech10]: mechanicalTen,
+    [mech11]: mechanicalEleven,
+    [mech12]: mechanicalTwelve,
     [mechA]: mechanicalAppendix,
     '/login': signIn,
   };
@@ -438,6 +563,15 @@ function createSite() {
       return Response.error();
     }
     if (state.limited) return html('Too many requests', 429);
+    if (url.pathname === lazyFigure)
+      return new Response(lazyFigureSvg, { headers: { 'Content-Type': 'image/svg+xml' } });
+    if (url.pathname === slowFigure)
+      return new Promise((resolve) =>
+        setTimeout(
+          () => resolve(new Response(lazyFigureSvg, { headers: { 'Content-Type': 'image/svg+xml' } })),
+          20_000,
+        ),
+      );
     if (url.pathname.startsWith('/viewer/')) {
       if (state.serverErrors > 0) {
         state.serverErrors--;
@@ -452,7 +586,8 @@ function createSite() {
       if (state.challenged) return html(challenge);
     }
     const body = routes[url.pathname.replace(/\/$/, '') || '/'];
-    return body ? html(body) : html(page('Not found', '<h1>Page not found</h1>'), 404);
+    if (!body) return html(page('Not found', '<h1>Page not found</h1>'), 404);
+    return html(body.includes('__SERVED__') ? body.replaceAll('__SERVED__', String(++served)) : body);
   }
   return { state, handle };
 }
@@ -473,6 +608,12 @@ module.exports = {
   mech4,
   mech5,
   mech6,
+  mech7,
+  mech8,
+  mech9,
+  mech10,
+  mech11,
+  mech12,
   mechA,
   createSite,
 };

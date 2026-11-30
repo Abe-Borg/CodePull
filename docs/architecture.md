@@ -51,17 +51,34 @@ The hard rules are tested by name. Search the tests for `rule_R` to see each one
 2. **Open it.** The adapter opens the chapter through the paced driver. A chapter that is already
    loaded and less than ten minutes old is reused without a page load. Sign-in forms, paywalls,
    verification challenges and rate-limit responses are recognized here and stop the account.
+   - **The whole page.** A chapter page may load its sections only as it is scrolled, and a hidden
+     window runs no scroll, frame or intersection callbacks, so it would load nothing more. For a
+     whole chapter, the adapter scrolls through the page once before reading it
+     (`ElectronViewDriver.loadWholePage`, through `pacedDriver`): the window is shown without
+     focus, the page is moved down a step at a time (`scrollStep` in `src/extract/page.ts`), each
+     step waits for the page to settle, and at the end the page must stay the same twice. It loads
+     no page itself; a pause, a site-wide stop or the user taking the window ends it at once. The
+     page is complete only when the end stayed the end, frames were drawn while it scrolled, and no
+     control at the end offers more. A page that loses its first headings or a fifth of its text
+     while it scrolls keeps only a window of itself and is refused (`layout_changed`). The result is
+     kept per page load, so a page is scrolled through once.
 3. **Read it.** `src/extract/page.ts` runs in the page's isolated world. It finds the printed heading of
    the requested section, takes everything up to the next heading of the same or a higher level, and
    returns lines with their formatting (computed italics, bold, superscript and subscript, and the
    styling of markers). Site controls are dropped, including promotion boxes, carousels, badges and
    cards of related pages placed inside the section. Tables are parsed with their cells' formatting.
    Pictures (svg, img, canvas, MathML) are recorded with their position and printed size; anything
-   else that is not text becomes a gap.
-   - **Pictures.** The main process scrolls each recorded picture into view, checks it is the same
-     element at the same size, and captures that rectangle (`ElectronViewDriver.captureElements`). A
-     captured picture becomes an image block; one that cannot be captured stays a gap. The account
-     window is shown without focus for this, because a hidden window draws nothing.
+   else that is not text becomes a gap. A picture that has not loaded yet is a pending gap, never
+   an icon. Each table cell keeps the alignment of the block that holds its text (centred, to the
+   right, or from the left). When the section, its end or one of its pictures is not on the part of
+   the page loaded so far, the page is scrolled through once and read again.
+   - **Pictures.** The main process scrolls each recorded picture into view, waits for a picture that
+     is still loading, checks it is the same element at the same size and that nothing from
+     elsewhere on the page (a fixed or sticky bar, a tooltip, a dialog) is drawn over it, and
+     captures that rectangle (`ElectronViewDriver.captureElements`). A covered picture is moved to
+     the top and the bottom of the window, then tried once more after a moment. A captured picture
+     becomes an image block; one that cannot be captured stays a gap. The account window is shown
+     without focus for this, because a hidden window draws nothing.
 4. **Check the reading.** The reader also returns what Chromium itself would select over the same
    range. `src/extract/build-tree.ts` compares the two letter for letter and refuses the capture when
    they differ.
@@ -71,7 +88,8 @@ The hard rules are tested by name. Search the tests for `rule_R` to see each one
    library, never in a document).
 6. **Make and check the documents.** `src/document` renders the tree to PDF (Chromium print) and Word.
    In the print page, wide tables are measured and set smaller to fit, or on a landscape page; Word
-   follows that layout. Lead-ins, captions and header rows keep with what follows. Output is
+   follows that layout. Lead-ins, captions and header rows keep with what follows, and an equation
+   with its "For SI:" line and the "where" of its terms. Cells keep their alignment. Output is
    reproducible: the same tree gives the same bytes (`src/document/stable.ts`). The verifier then reads
    the PDF text and the Word XML back and compares them with the tree, setting aside only header rows
    repeated at the top of a continuation page, and counts the pictures in both.
@@ -87,7 +105,9 @@ In the screenshot fallback Claude only points at numbered marks; app code opens 
 the paced driver and reads the section between the two pointed-to blocks with the same reader as a
 capture by hand. The pull is saved with a review hint.
 
-A chapter-scope pull reads a whole chapter, appendix or annex as one unit. A page that prints only
+A chapter-scope pull reads a whole chapter, appendix or annex as one unit. Its page is scrolled
+through first; when that completes, the end of the page confirms the end of the chapter
+(`boundary.pageEnd`), so the document ends with no gap mark. A page that prints only
 "[Reserved]" for it ends the job complete with no document (`ReservedChapter`).
 
 When step 2 finds the account signed out and the user saved a password, the queue signs in once on
@@ -185,7 +205,11 @@ cost, emptied of text, so the month's usage stays true; rows without request tex
 
 `Workspace.harvest` drafts a plan for a whole code: the contents (one paced page load, or the saved
 list), then one chapter-scope item per chapter and appendix, each with its page address, in order.
-Chapters the contents mark reserved get no item. The plan records every chapter (`Plan.harvest`), the
+Chapters the contents mark reserved get no item. An entry the contents print like a chapter with no
+link (`contentsEntries`, `TocChapter.unlinked`), as for a chapter the site does not host, gets no
+item and no address: it is recorded as a gap, with the contents page as its source. The catalog
+keeps such entries only in its ordered `listing`, never among the `chapters` addresses are made
+from. The plan records every chapter (`Plan.harvest`), the
 review screen shows the page loads and time at the user's pacing (`src/shared/harvest.ts`), and the
 bundle lists every chapter as TEXT, RESERVED or GAP with its pages and checksum.
 
@@ -234,7 +258,8 @@ these freely and raise them only as far as the hard limits in `src/shared/valida
 Two things stop automated browsing: the user's pause, and a site-wide stop after a verification
 challenge or a rate limit. The check
 sits beside pacing, under every automated page load, and runs again after the pacing wait. It holds
-for the queue, for Claude's tools and for catalog reads alike. Work that meets a stop goes back to the
+for the queue, for Claude's tools and for catalog reads alike, and between the steps of a scroll
+through a page, which loads no page itself but may make the page fetch the rest of its text. Work that meets a stop goes back to the
 queue; it is not a fault and not a block on the account.
 
 Opening an account's window hands that account to the user. Whatever app code was doing with its page

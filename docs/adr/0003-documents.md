@@ -62,6 +62,11 @@ Added 19 November 2026. Some lines must not end a page alone.
   may split and repeats its header rows.
 - Superscripts and subscripts take no line height of their own, so a line holding a fraction or an
   exponent sits the same distance from its neighbours as any other line.
+- Added 30 November 2026: an equation stays on the page of what explains it. A block keeps with the
+  next when the next begins "For SI" or a lower-case "where", and a bare "where" keeps with the first
+  term. This holds for an equation kept as a picture, one printed as text, and the "For SI:" line
+  itself. Only the lower-case "where" counts, as codes print it before the terms of an equation; a
+  sentence that begins "Where" is ordinary text and keeps nothing with it.
 
 Chromium honours all of these (checked page by page with pdf.js in `test/fidelity.electron.cjs`), so
 no extra wrapper was needed. The page number's font is loaded before printing: it is used only in the
@@ -77,6 +82,13 @@ shrunk further but moved to a landscape page (a named
 `@page`, which Chromium lays out at the full landscape width) and fitted there. Word follows: the same
 scale for the cells and a landscape section for that table. Each fitted table's scale and orientation
 are recorded in the verification report.
+
+## Cell alignment
+
+Added 30 November 2026. A cell the page centres, or sets to the right, is centred or set to the right
+in the print page (`text-align` on the cell) and in Word (the cell paragraph's justification). A cell
+with no alignment recorded is set from the left, as before. Alignment changes no character, so the
+text checks are the same.
 
 ## Pictures
 
@@ -144,9 +156,27 @@ log overwrote a document's row when it was rebuilt; a reissue here keeps the del
 records both checksums. A mixed fraction broken across a line, which its verifier had to tolerate,
 does not occur in Chromium (checked at 40 positions), so nothing was needed for it.
 
+Added 30 November 2026. The owner's current notes for the hand-run tool (a skill for agents that pull
+by clipboard and screenshots) were compared with CodePull again. Taken, with tests: scrolling a
+chapter page to its end before it is read, and confirming a whole chapter's end there (decision 2);
+contents entries with no page recorded as gaps; table column alignment as the page shows it; an
+equation kept on the page of its "For SI:" form and its "where"; a picture that loads only in view
+waited for, never dropped as an icon; and no picture kept with something drawn over it.
+
+Not taken: a scan for flat exponents after the fact, because CodePull reads superscripts from the
+page and its fidelity checks prove them; exceptions indented one step by rule, because indentation
+tells the reader what an exception applies to, and it should be measured from the page, which needs
+the live site (see the open point below); a figure larger than the window stitched from several
+captures, which stays a gap for now.
+
 ## Open point
 
 Body text under a depth-2 heading is indented 36 px, following the plan's formula (18 px per level).
 One of the two documents the owner approved uses 18 px there. The two approved documents disagree with
 each other, so this is the owner's call. The rule is the `indent` expression in the block renderer in
 `src/document/html.ts`. The changes above leave it as it was.
+
+The owner's notes for pulling by hand also set an exception one indent step in from the text it
+follows, and an exception under a list item one step deeper. CodePull indents an exception by its
+depth like any other block. Following the notes by rule would guess which item an exception belongs
+to; the page's own left offset says so, and reading it needs the live site's layout.

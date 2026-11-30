@@ -763,7 +763,13 @@ async function exercise() {
         ['5', 'text'],
         ['6', 'text'],
         ['A', 'text'],
+        ['B', 'gap'],
       ],
+    );
+    assert.deepEqual(
+      wholeCode.harvest.chapters.filter((c) => c.unlinked).map((c) => [c.title, c.url, c.itemId]),
+      [['Informative Annex B Sample Guidance', fixture.origin + fixture.mechanical, undefined]],
+      'an annex the contents list with no link is recorded, never given a page or an item',
     );
     assert.deepEqual(
       wholeCode.items.map((i) => [i.section, i.scope, i.sourceUrl]),
@@ -828,6 +834,7 @@ async function exercise() {
         ['Chapter 5 Sample Hydronics', 'GAP'],
         ['Chapter 6 Sample Plumbing', 'RESERVED'],
         ['Appendix A Sample Appendix', 'TEXT'],
+        ['Informative Annex B Sample Guidance', 'GAP'],
       ],
     );
     for (const c of codeManifest.harvest.chapters.filter((x) => x.status === 'TEXT')) {
@@ -854,6 +861,14 @@ async function exercise() {
     assert.match(codeIndex, /## Chapters/);
     assert.match(codeIndex, /\| 3 \| Chapter 3 \\\[Reserved\\\] \| RESERVED \|/);
     assert.match(codeIndex, /\| 5 \| Chapter 5 Sample Hydronics \| GAP \|/);
+    assert.match(
+      codeIndex,
+      /\| 8 \| Informative Annex B Sample Guidance \| GAP \|.*the site does not host it\. Not loaded\. \|/,
+    );
+    assert.match(
+      fs.readFileSync(path.join(codeBundle, 'GAPS.md'), 'utf8'),
+      /## Chapters the site does not host[\s\S]*- 8\. Informative Annex B Sample Guidance — listed with no page\. Not loaded\./,
+    );
     assert.match(
       fs.readFileSync(path.join(codeBundle, 'GAPS.md'), 'utf8'),
       /## Reserved chapters[\s\S]*§ 6 — Printed as reserved on its page\./,

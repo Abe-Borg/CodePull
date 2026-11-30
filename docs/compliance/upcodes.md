@@ -55,6 +55,11 @@ What follows from it:
   cannot raise them past 6 seconds, 120 an hour and 600 a day.
 - Reads the section you asked for from the rendered page. A chapter page holds many sections, so
   several pulls from one chapter usually cost one page load.
+- Scrolls through a chapter page once, a screen at a time, with the account window shown but not
+  focused, before it reads a whole chapter, and before it reads a section that is not yet on the
+  part of the page loaded so far. A long page may fetch the rest of its text as it is scrolled, as
+  it does for a person reading down it. App code loads no page while it scrolls, and a pause or a
+  site-wide stop ends it at once. A page is scrolled through once per load.
 - Reads a jurisdiction's list of codes and a code's contents page when it needs them, and remembers
   them for a week.
 - Opens only pages that serve your own queue. It does not crawl. By itself it can load three kinds
@@ -114,6 +119,11 @@ invented.
   patterns and the HTTP status.
 - How every code prints its headings. Two structures are handled (semantic headings and bold run-in
   headings). Anything else is reported as "not printed on the page", never guessed at.
+- Whether chapter pages load their text as they are scrolled. The owner's notes from pulling by hand
+  say a chapter must be scrolled to its end before all of it is on the page; the app's behaviour for
+  that is proven only against invented pages that do the same.
+- How the contents print a chapter the site does not host. The notes describe a greyed-out entry
+  with no link; the app looks for an entry printed like a chapter, with no link, in the contents.
 
 ## A note you can send to ask for permission
 

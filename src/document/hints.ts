@@ -9,4 +9,6 @@ export const reviewHints: Record<string, string> = {
     'A numbered heading inside this section is out of sequence. Check where the section ends.',
   interactive_text_kept:
     'Text printed inside a clickable control was kept. Check it against the source.',
+  page_not_fully_loaded:
+    'CodePull scrolled through the page but could not confirm that all of it had loaded: the page kept loading, offered more behind a button, or the account window did not draw while it scrolled. Check that the section is complete.',
 };
