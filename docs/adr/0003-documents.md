@@ -90,6 +90,33 @@ plain, bold, italic, superscript and subscript, reads back the same, with two ki
 that code text does not use: letters such as ĩ that the fallback font draws as two glyphs, and a
 spacing accent such as ´ set in italics.
 
+## List markers
+
+Added 30 November 2026. A list item prints as two columns, its marker and its text. The marker's
+column was a fixed width: 30 CSS pixels for a first-level item, 20 for a deeper one. That fits "1."
+and "(a)". It does not fit the marker of a numbered item inside a numbered item, "2.1.", and the
+page style breaks an overlong word wherever it must, so the marker printed as "2.1" with its final
+period on a line of its own beneath.
+
+That read back correctly until such an item began on the last line of a page. Then "2.1" and the
+first line of text stayed on that page and the period went to the top of the next, after the text
+the page had already printed. The PDF check read "2.1" followed by a letter where the text has a
+period, and refused the document. Three chapters of one code failed this way on every attempt
+(Wyoming IFC 2024, Chapters 9, 10 and 31), and the failed check's own report named it: a list
+item, "the page has U+002E where the PDF has a letter". A marker that exactly filled its column,
+such as "10." in a 20-pixel column, failed differently: no gap was left before the text, so the PDF
+read "10.sample" with no space.
+
+The marker's column now takes the width of its marker, never less than before
+(`minmax(30px, max-content)`), the marker is never broken (`white-space: nowrap`), and a small gap
+always follows it. An item whose marker fitted prints exactly where it did. Word was never
+affected: its items are a hanging indent with a tab.
+
+Still open, found while testing this: a single table row taller than a whole page. Its cells
+are split across pages side by side, so the PDF reads part of the first cell, then part of the
+second, where the text has the whole first cell first. The check refuses it. No such row has been
+met on a live page.
+
 ## Pagination
 
 Added 19 November 2026. Some lines must not end a page alone.

@@ -540,6 +540,13 @@ fit between the margins. One taller than a page is also made smaller, in proport
 it is on one page (at most 8.96 inches of the 9.2 between the margins). Printed at full height it
 was cut across two pages and the picture count failed.
 
+**A numbered item inside a numbered item.** Its marker, such as "2.1.", is wider than the column
+the documents gave a marker, so the PDF broke it in two with the final period on a line of its own.
+When such an item began on the last line of a page, the period went to the next page and the PDF
+check refused the document: "the page has the character U+002E where the PDF has a letter", in a
+list item. A marker is no longer broken, however wide; its column takes its width. Items whose
+marker always fitted print exactly where they did.
+
 **A chapter with no numbered sections.** The reader tells where the code ends from the box that
 holds the numbered headings. A chapter of referenced standards has one numbered heading, its own,
 and lists everything else under the names of the bodies that publish the standards. Such a chapter

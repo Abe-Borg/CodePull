@@ -265,8 +265,11 @@ showed another chapter by itself while the pull was reading it.
 
 Added on 30 November 2026, after a whole-code pull on a live account left three chapters blocked
 with "Document verification failed (V2)" and saved a chapter of referenced standards as one line.
-Three causes of that failure were reproduced with invented pages and fixed; which of them the live
-chapters met is not known, because the diagnostics of the time did not say.
+Three causes of that failure were reproduced with invented pages and fixed. None of them was the
+one the live chapters met. The next export of the diagnostics, with the failed check's own report in
+it, named the cause the same day: a list item whose marker ("2.1.") was too wide for its column and
+was broken, with its period left on the next page
+([decision 3](adr/0003-documents.md#list-markers)). That is fixed too.
 
 | Check | Expected |
 |---|---|

@@ -242,8 +242,9 @@ h3{font-size:10.8pt;font-weight:700;margin:18px 0 6px} h4{font-size:10.3pt;font-
 p{margin:0 0 9px;orphans:2;widows:2}.lp{text-indent:14px}
 sup,sub{line-height:0}
 .note{font-size:9pt;color:#5b6470;background:#f5f7f9;padding:6px 10px;border-radius:4px}
-.exc{margin:4px 0 10px}.ol{display:grid;grid-template-columns:30px 1fr;margin:2px 0 6px 6px}.ol>div{padding-bottom:7px}
-.level-2,.level-3{grid-template-columns:20px 1fr;margin:0 0 4px 44px}.level-3{margin-left:64px}
+.exc{margin:4px 0 10px}.ol{display:grid;grid-template-columns:minmax(30px,max-content) 1fr;margin:2px 0 6px 6px}.ol>div{padding-bottom:7px}
+.ol>div:first-child{white-space:nowrap;padding-right:4px}
+.level-2,.level-3{grid-template-columns:minmax(20px,max-content) 1fr;margin:0 0 4px 44px}.level-3{margin-left:64px}
 .gap{color:#b5bcc4;text-align:center;letter-spacing:4px;margin:18px 0}
 table{width:100%;border-collapse:collapse;margin:6px 0 12px}caption{text-align:left;font-weight:bold;break-after:avoid}
 th,td{border:1px solid #bbc2c9;padding:.225em .375em;vertical-align:top;text-align:left}th{background:#eff1f4}tr{break-inside:avoid}
