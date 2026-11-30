@@ -516,15 +516,6 @@ function HomeSection({
   );
 }
 
-const acknowledged = 'codepull.project-notes-notice';
-function readAcknowledged() {
-  try {
-    return localStorage.getItem(acknowledged) === '1';
-  } catch {
-    return false;
-  }
-}
-
 export function RequestPage() {
   const { state, busy, run, startRun, shownRun, showRun, openSample, openPull, navigate } =
     useWorkspace();
@@ -538,8 +529,6 @@ export function RequestPage() {
   const [includeDocx, setDocx] = useState(false);
   const [forceRefresh, setRefresh] = useState(false);
   const [sourceUrl, setUrl] = useState('');
-  const [noticeSeen, setNoticeSeen] = useState(readAcknowledged);
-  const [agreed, setAgreed] = useState(false);
   const text = useRef<HTMLTextAreaElement>(null);
   useEffect(() => {
     if (!state.accounts.some((a) => a.id === account)) {
@@ -556,10 +545,8 @@ export function RequestPage() {
     if (!modeSelected) setMode(value.length > 480 || value.split('\n').length > 4 ? 'project' : 'quick');
   }
   const explicit = mode === 'quick' && exact;
-  const needsAgreement = mode === 'project' && !noticeSeen;
   const submit = (event: FormEvent) => {
     event.preventDefault();
-    if (needsAgreement && !agreed) return;
     void startRun({
       mode,
       request: explicit ? '' : request.trim(),
@@ -579,14 +566,6 @@ export function RequestPage() {
       ...(sourceUrl ? { sourceUrl } : {}),
     }).then((id) => {
       if (!id) return;
-      if (mode === 'project' && !noticeSeen) {
-        try {
-          localStorage.setItem(acknowledged, '1');
-        } catch {
-          // The reminder simply shows again next time.
-        }
-        setNoticeSeen(true);
-      }
       setRequest('');
       setTarget((t) => ({ ...t, section: '' }));
       setUrl('');
@@ -745,27 +724,6 @@ export function RequestPage() {
                     </button>
                   </Notice>
                 )}
-                {mode === 'project' &&
-                  (needsAgreement ? (
-                    <Notice tone="warn" live={false}>
-                      <strong>Your project notes are sent to the Anthropic API.</strong> Claude reads
-                      them to work out which code sections apply. Leave out anything you may not share.
-                      Nothing is pulled until you approve the plan.
-                      <label className="checkline notice-check">
-                        <input
-                          type="checkbox"
-                          checked={agreed}
-                          onChange={(e) => setAgreed(e.target.checked)}
-                        />
-                        I understand that my notes leave this computer
-                      </label>
-                    </Notice>
-                  ) : (
-                    <Notice live={false}>
-                      Your project notes are sent to the Anthropic API. Nothing is pulled until you
-                      approve the plan.
-                    </Notice>
-                  ))}
                 {mode === 'quick' && !explicit && state.hasKey && (
                   <p className="hint">
                     Your request is sent to the Anthropic API so Claude can work out the code and
@@ -782,11 +740,7 @@ export function RequestPage() {
                       ? 'The library is checked first, so a saved section loads no page.'
                       : 'You review the facts and every section before anything is pulled.'}
                 </span>
-                <button
-                  className="button primary"
-                  type="submit"
-                  disabled={!!busy || (needsAgreement && !agreed)}
-                >
+                <button className="button primary" type="submit" disabled={!!busy}>
                   {busy === 'Starting…' ? (
                     <Busy label={busy} />
                   ) : (

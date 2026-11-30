@@ -1196,10 +1196,6 @@ async function exercise() {
       await t.go('New request');
       await t.click('Project plan');
       await t.fill('Project description', text);
-      const start = () => t.find('button', (el) => t.text(el) === 'Start');
-      t.expect('Your project notes are sent to the Anthropic API.');
-      if (!start().disabled) throw Error('Project notes can be sent before the notice is acknowledged.');
-      t.control('I understand that my notes leave this computer').click();
       await t.click('Start');
       await t.click('Review plan', t.panel, 60000);
       await t.waitFor('the plan review', () => t.find('h1', (el) => t.text(el) === 'Review plan'));

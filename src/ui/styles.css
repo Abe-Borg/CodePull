@@ -1354,11 +1354,6 @@ td small {
   color: #5f4612;
   background: #fff8e8;
 }
-.notice-check {
-  margin-top: 9px;
-  font-weight: 600;
-  color: inherit;
-}
 .banner-row {
   display: flex;
   align-items: center;

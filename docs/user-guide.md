@@ -27,14 +27,14 @@ If 0.1 was waiting on a question, ask again from **New request**.
 
 The left side has six screens.
 
-| Screen | What you do there |
-|---|---|
-| **New request** | Ask for a section, or describe a project |
-| **Project plans** | Review, edit and approve plans. Export bundles |
-| **Pull queue** | Watch pulls run. Deal with the ones that stopped |
-| **Library** | Find, read, export, combine and manage what you have pulled |
-| **Accounts** | Add your site accounts and sign in |
-| **Settings** | Claude, access to the site, pacing, the library, diagnostics, updates |
+| Screen            | What you do there                                                     |
+| ----------------- | --------------------------------------------------------------------- |
+| **New request**   | Ask for a section, or describe a project                              |
+| **Project plans** | Review, edit and approve plans. Export bundles                        |
+| **Pull queue**    | Watch pulls run. Deal with the ones that stopped                      |
+| **Library**       | Find, read, export, combine and manage what you have pulled           |
+| **Accounts**      | Add your site accounts and sign in                                    |
+| **Settings**      | Claude, access to the site, pacing, the library, diagnostics, updates |
 
 **New request** is the home screen. The CodePull name and icon at the top of the left side, and
 **Workspace** at the start of the path above each screen, both bring you back to it.
@@ -92,9 +92,9 @@ Open **New request** and choose **Quick pull**.
 2. Pick the **Jurisdiction** and the **Code** from the lists, or type their names as they appear in
    the page address, for example `california` and `ca-electric-code-2022`.
 3. Enter the **Edition (year)** and the **Section**, for example `2022` and `695.3`.
-4. Leave **Scope** at *Whole section with its subsections* unless you want less. `695.4(B)` with
-   *One subsection* asks for that subsection alone.
-5. Leave **Text basis** at *As adopted by the jurisdiction* unless you want the unamended model code.
+4. Leave **Scope** at _Whole section with its subsections_ unless you want less. `695.4(B)` with
+   _One subsection_ asks for that subsection alone.
+5. Leave **Text basis** at _As adopted by the jurisdiction_ unless you want the unamended model code.
 6. Pick the **Source account** and the documents you want, then choose **Start**.
 
 The first time you pick a jurisdiction, the app reads the site's list of codes for it. That is one
@@ -121,19 +121,19 @@ Choose **Whole code** on **New request** to pull an entire code, one PDF per cha
 
 1. Pick the **Jurisdiction**, the **Code** and the **Edition (year)** as for a section. There is no
    section to enter.
-2. Leave **Text basis** at *As adopted by the jurisdiction* unless you want the unamended model code.
+2. Leave **Text basis** at _As adopted by the jurisdiction_ unless you want the unamended model code.
    Model text is accepted only from pages whose banner says the code is adopted without amendments.
 3. Pick the **Source account** and the documents you want, then choose **Read the contents**.
 
 The app reads the code's contents (one page load, or the list it saved in the last week) and opens a
 draft plan. The **Whole code** panel lists every chapter and appendix in the contents' order:
 
-| Shown as | Meaning |
-|---|---|
-| To pull | One job, one PDF |
-| Reserved | The contents print it as reserved. No job, no page load, no document |
-| Cannot place | The contents give it no number to pull it by. It is listed as a gap in the bundle |
-| Not hosted | The contents list it with no link to a page, as a site does for a chapter or annex it does not host (NFPA 70's informative annexes, for example). No job, no page load. It is listed as a gap in the bundle and in `GAPS.md` |
+| Shown as     | Meaning                                                                                                                                                                                                                      |
+| ------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| To pull      | One job, one PDF                                                                                                                                                                                                             |
+| Reserved     | The contents print it as reserved. No job, no page load, no document                                                                                                                                                         |
+| Cannot place | The contents give it no number to pull it by. It is listed as a gap in the bundle                                                                                                                                            |
+| Not hosted   | The contents list it with no link to a page, as a site does for a chapter or annex it does not host (NFPA 70's informative annexes, for example). No job, no page load. It is listed as a gap in the bundle and in `GAPS.md` |
 
 The bar at the bottom says how many chapters will be read, one page load each, and about how long that
 takes at your pacing. A whole code is often a few dozen page loads; at 40 an hour that can be most of
@@ -154,7 +154,7 @@ cannot be pulled stops with a reason, like any pull. When the jobs are done, **E
 what the checks found, its file and the PDF's checksum. The chapter files are numbered in the order the
 contents give (`01-…`, `02-…`), so a folder lists them in the code's order.
 
-To pull just one chapter or appendix, use **Enter exact section** with **Scope** set to *Chapter* and
+To pull just one chapter or appendix, use **Enter exact section** with **Scope** set to _Chapter_ and
 the chapter number (or the appendix letter) as the section.
 
 ### After you choose Start
@@ -201,8 +201,8 @@ is centred or set to the right in the PDF and in Word. An equation stays on the 
 what follows it.
 
 For a pull marked **Needs review**, each flagged block (a gap, or a block a check points at, such as a
-heading with no text under it) has a picture of the source page beside it, outlined, captioned *On the
-source page*. Compare the two and you are done in seconds. These pictures are taken when the section
+heading with no text under it) has a picture of the source page beside it, outlined, captioned _On the
+source page_. Compare the two and you are done in seconds. These pictures are taken when the section
 is read and kept only in your library: they are never printed in a document, exported, bundled or sent
 to Claude. If the account window did not draw the page at that moment, the block has no picture.
 
@@ -212,17 +212,17 @@ and of the page reader.
 
 **Checks** lists what the app verified:
 
-| Check | What it means |
-|---|---|
-| Captured text matches the source | Every line read from the page is in the saved section, in order |
-| PDF text and page numbers | The PDF, read back, says what the section says |
-| Word document text | The Word file, read back, says what the section says |
-| Section structure | Headings, markers and nesting are consistent |
-| Requested code and edition | The page is the code and edition you asked for, and its banner supports the text basis |
-| Source and capture details | Address, date, account and versions are recorded |
-| Capture assumptions and omissions | Anything the reader assumed or left out is listed |
-| Site controls excluded | No button or menu text got into the section |
-| Source pictures for review | How many flagged blocks have a picture of the source beside them. Skipped when nothing was flagged |
+| Check                             | What it means                                                                                      |
+| --------------------------------- | -------------------------------------------------------------------------------------------------- |
+| Captured text matches the source  | Every line read from the page is in the saved section, in order                                    |
+| PDF text and page numbers         | The PDF, read back, says what the section says                                                     |
+| Word document text                | The Word file, read back, says what the section says                                               |
+| Section structure                 | Headings, markers and nesting are consistent                                                       |
+| Requested code and edition        | The page is the code and edition you asked for, and its banner supports the text basis             |
+| Source and capture details        | Address, date, account and versions are recorded                                                   |
+| Capture assumptions and omissions | Anything the reader assumed or left out is listed                                                  |
+| Site controls excluded            | No button or menu text got into the section                                                        |
+| Source pictures for review        | How many flagged blocks have a picture of the source beside them. Skipped when nothing was flagged |
 
 A pull marked **Needs review** passed its checks but has something for you to look at: a gap where a
 figure could not be captured, a control inside a sentence, a marker that had to be worked out, or a start and end
@@ -277,7 +277,7 @@ Say what you know. The more of this you include, the better the draft:
 - What is in it that codes care about: sprinklers, standpipes, a fire pump, generators, battery
   storage, hazardous materials, high-piled storage.
 
-Tick **I understand that my notes leave this computer** and choose **Start**.
+Choose **Start**.
 
 ### Review the draft
 
@@ -285,9 +285,9 @@ Open the plan from **Project plans**.
 
 **Project facts.** Each fact carries a label:
 
-- *Stated*: your notes say this. Your words are quoted.
-- *Inferred*: Claude worked it out. Check it.
-- *Unknown*: your notes do not say.
+- _Stated_: your notes say this. Your words are quoted.
+- _Inferred_: Claude worked it out. Check it.
+- _Unknown_: your notes do not say.
 
 **Sections.** Each line names a section and gives one reason, tied to a fact. It also shows whether
 the library already holds that section and from what date. Untick a line to leave it out. Choose
@@ -300,11 +300,11 @@ pulling", not "this is what the code says". Read the pulls.
 **Cross-references.** Three numbers control how far the plan grows when pulled sections point to
 others:
 
-| Setting | Default | Most |
-|---|---|---|
-| Levels to follow | 1 | 2 |
-| Most added from one section | 5 | 10 |
-| Most sections added in all | 15 | 40 |
+| Setting                     | Default | Most |
+| --------------------------- | ------- | ---- |
+| Levels to follow            | 1       | 2    |
+| Most added from one section | 5       | 10   |
+| Most sections added in all  | 15      | 40   |
 
 **Open questions.** What Claude could not settle from your notes. Add what you know and choose
 **Re-plan** for a new draft, or answer them for yourself and carry on. A new draft keeps the
@@ -432,17 +432,17 @@ stops and waits for you, and the panel says so.
 
 A pull that stops shows a reason and the buttons that deal with it.
 
-| Reason | Buttons |
-|---|---|
-| Sign-in expired | **Sign in** opens the account window. Sign in, choose **Done**, and the pull continues. With a saved password this shows only when the app's own sign-in did not work; the pull says why |
-| Subscription needed | Check the subscription. **Retry** once it is sorted |
-| Human check | Complete the check yourself in the account window. Then **Resume account**, and **Resume** on the banner |
-| Asked to slow down | Wait. Then **Resume account**, and **Resume** on the banner |
-| Section not found | Check the number. Or start a new request with the page address. With **Let Claude look at the page** on, Claude has already tried to find it on a screenshot |
-| Page not recognised | **Capture by hand**. Consider saving a page outline and exporting diagnostics. The stop says when turning on **Let Claude look at the page** could help; then choose **Retry** |
-| Check failed | The page was read, but the PDF or Word document made from it did not read back the same, so nothing was saved. The pull names the document, the page, the block and the character that differ, never the text. **Retry** reads the same page and ends the same way: it helps only after an update. Export diagnostics from **Settings → Advanced** and send them with the message |
-| Network problem | **Retry** |
-| Failed: "The page did not answer CodePull" | The page loaded but was too busy to be read, or never finished loading. **Retry** loads it afresh; if it repeats, look at the page in the account window |
+| Reason                                     | Buttons                                                                                                                                                                                                                                                                                                                                                                           |
+| ------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Sign-in expired                            | **Sign in** opens the account window. Sign in, choose **Done**, and the pull continues. With a saved password this shows only when the app's own sign-in did not work; the pull says why                                                                                                                                                                                          |
+| Subscription needed                        | Check the subscription. **Retry** once it is sorted                                                                                                                                                                                                                                                                                                                               |
+| Human check                                | Complete the check yourself in the account window. Then **Resume account**, and **Resume** on the banner                                                                                                                                                                                                                                                                          |
+| Asked to slow down                         | Wait. Then **Resume account**, and **Resume** on the banner                                                                                                                                                                                                                                                                                                                       |
+| Section not found                          | Check the number. Or start a new request with the page address. With **Let Claude look at the page** on, Claude has already tried to find it on a screenshot                                                                                                                                                                                                                      |
+| Page not recognised                        | **Capture by hand**. Consider saving a page outline and exporting diagnostics. The stop says when turning on **Let Claude look at the page** could help; then choose **Retry**                                                                                                                                                                                                    |
+| Check failed                               | The page was read, but the PDF or Word document made from it did not read back the same, so nothing was saved. The pull names the document, the page, the block and the character that differ, never the text. **Retry** reads the same page and ends the same way: it helps only after an update. Export diagnostics from **Settings → Advanced** and send them with the message |
+| Network problem                            | **Retry**                                                                                                                                                                                                                                                                                                                                                                         |
+| Failed: "The page did not answer CodePull" | The page loaded but was too busy to be read, or never finished loading. **Retry** loads it afresh; if it repeats, look at the page in the account window                                                                                                                                                                                                                          |
 
 If three pulls in a row on one account cannot be read, the account itself is stopped, so the queue
 does not keep loading pages from a site that has changed or is failing. Look at the site in the
@@ -510,18 +510,18 @@ with the page each section starts on. **Show in folder** on the notice afterward
 
 ## Accounts
 
-| Button | What it does |
-|---|---|
-| **Open sign-in window** | Shows this account's browser window. Anything the app was doing with this account stops until you choose **Done** |
-| **Check now** | Reads the open page again to see whether you are signed in |
-| **Resume** | Clears a stop on this account after you have dealt with it. Nothing else clears a stop: not closing the window, not a sign-in check |
-| **Make default** | New requests start with this account |
-| **Save password…** / **Change password…** | Keeps the account's UpCodes password, encrypted by your operating system, so the app can sign in again by itself |
-| **Forget password** | Deletes the saved password. The account stays signed in until the site signs it out |
-| **Rename** | Changes the label. Earlier pulls keep the label they were made with |
-| **Save page outline** | Saves the structure of the page in this account's window, with no text, for troubleshooting |
-| **Clear browser data** | Signs this account out and clears its cookies and cache |
-| **Remove** | Deletes the account and its browser data. Its pulls stay in the library. Cancel or finish its waiting pulls first |
+| Button                                    | What it does                                                                                                                        |
+| ----------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| **Open sign-in window**                   | Shows this account's browser window. Anything the app was doing with this account stops until you choose **Done**                   |
+| **Check now**                             | Reads the open page again to see whether you are signed in                                                                          |
+| **Resume**                                | Clears a stop on this account after you have dealt with it. Nothing else clears a stop: not closing the window, not a sign-in check |
+| **Make default**                          | New requests start with this account                                                                                                |
+| **Save password…** / **Change password…** | Keeps the account's UpCodes password, encrypted by your operating system, so the app can sign in again by itself                    |
+| **Forget password**                       | Deletes the saved password. The account stays signed in until the site signs it out                                                 |
+| **Rename**                                | Changes the label. Earlier pulls keep the label they were made with                                                                 |
+| **Save page outline**                     | Saves the structure of the page in this account's window, with no text, for troubleshooting                                         |
+| **Clear browser data**                    | Signs this account out and clears its cookies and cache                                                                             |
+| **Remove**                                | Deletes the account and its browser data. Its pulls stay in the library. Cancel or finish its waiting pulls first                   |
 
 ## Saved passwords
 
@@ -597,12 +597,12 @@ Neither touches files you exported to other folders.
 Open **Settings → About** and choose **Check for updates**. CodePull asks GitHub for the latest
 release, once, and only when you choose the button. The answer appears under the button:
 
-| You see | What it means |
-|---|---|
-| **You have the latest version** | Nothing to do |
-| **CodePull x.y.z is available** | A newer version is out. The panel shows when it was published, the installer to download and, under **What is new**, its release notes |
-| **This copy is newer than the latest release** | You are running a build from source that is ahead of the last release |
-| **Could not check for updates** | The reason follows: no connection, a firewall or proxy that blocks `api.github.com`, or GitHub limiting checks from your network for a while (it says how long) |
+| You see                                        | What it means                                                                                                                                                   |
+| ---------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **You have the latest version**                | Nothing to do                                                                                                                                                   |
+| **CodePull x.y.z is available**                | A newer version is out. The panel shows when it was published, the installer to download and, under **What is new**, its release notes                          |
+| **This copy is newer than the latest release** | You are running a build from source that is ahead of the last release                                                                                           |
+| **Could not check for updates**                | The reason follows: no connection, a firewall or proxy that blocks `api.github.com`, or GitHub limiting checks from your network for a while (it says how long) |
 
 To update:
 
