@@ -818,6 +818,7 @@ async function exercise() {
         'the signed-in account',
         () => t.text(row()).includes('Signed in') && !t.text(row()).includes('Window open'),
       );
+      t.expect(['Sign-in confirmed'], row());
       t.expect(
         ['structure only, no text', 'Save page outline', 'Clear browser data'],
         row().parentElement,
@@ -2200,7 +2201,9 @@ async function exercise() {
       await t.go('New request');
       await t.click('Use a written request');
       await t.waitFor('the note about working without a key', () => t.has('No Anthropic API key yet.'));
-      t.expect(['Not added', 'Added, sign-in not confirmed', 'type an exact request such as']);
+      // The account's sign-in, proved when it was signed in, still stands after many checks on code
+      // pages, which prove nothing either way.
+      t.expect(['Not added', '1 signed in', 'type an exact request such as']);
       const key = t.find('[aria-label="Setup checklist"] li', (li) => li.dataset.step === 'key');
       if (key.dataset.done !== 'false') throw Error('The checklist still shows a key.');
       await t.go('Library');

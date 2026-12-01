@@ -207,6 +207,12 @@ The **New request** screen shows a short checklist. Do the two steps once.
    app can see you are signed in. Choose **Done**. To let the app sign in again by itself when UpCodes
    signs you out, choose **Save password…** on the account and enter your UpCodes email and password.
    This is optional; see [Saved passwords](#saved-passwords).
+
+   Once the app has seen you signed in, the account shows **Signed in** and **Sign-in confirmed** with
+   the time, and stays that way until a page shows UpCodes' sign-in form, a pull meets one, or you
+   clear the account's browser data. Most code pages hold no proof either way, because UpCodes keeps
+   its sign-out link in a closed menu, so **Done** or **Check now** on a code page leaves the account
+   as it is.
 2. **Anthropic API key (optional).** In **Settings → Claude**, paste a key and choose **Save key**. The
    app lists the Claude models your key can use and picks one for requests and one for project plans.
    You can change both. Without a key you can still pull by section number or page address, and use
@@ -890,8 +896,11 @@ where `<n>` is the number of the last update the old version applied. Things to 
   `page.requests_failed` in `logs.jsonl`: each entry gives the host, the error and the kind of
   resource (never a path). If the kind is `image` and the host is one the code's own figures come
   from, those figures arrive as gaps; ask whoever runs the network to trust or allow that host.
-- **Sign-in is not noticed.** Open the site's user menu in the account window, leave it open, and
-  choose **Done**. The Accounts screen shows the result and the reason.
+- **Sign-in is not noticed.** Open UpCodes' home page in the account window and wait a few seconds for
+  the toolbar to say you are signed in. If it does not, open the site's user menu, leave it open for a
+  few seconds, and choose **Done**. The Accounts screen shows the result and the reason. Once the sign-in
+  is noticed it stays noticed: a later check on a code page, which holds no proof either way, does not
+  take it back.
 - **A screen says it could not be shown.** Nothing was changed. Choose **Try again**, or go to another
   screen: the others keep working. If it comes back, use **Settings → Advanced → Export diagnostics**
   and keep the line under "Details".
@@ -921,7 +930,7 @@ with invented text, and against a recorded Claude.
 | `npm run smoke` | The app starts, the screens mount, the database and key storage work |
 | `npm run test:golden` | Documents made from the sample match the reference layout |
 | `npm run test:browser` | The page reader: headings, lists, tables, amendments, gaps, selection, session and stop detection, navigation rules, two accounts kept apart, and a code's contents in order, with entries that have no page |
-| `npm run test:automation` | Pulls through the queue: finding pages, pacing, chapter reuse, every stop, signing in again with a saved password (also on a sign-in page still loading a slow picture, and stopping on a refused password, a verification code or a repeat sign-out), capture by hand, a whole code chapter by chapter with its chapter index (an annex the contents list with no page included), crash recovery |
+| `npm run test:automation` | Pulls through the queue: a sign-in noticed while the page it lands on is still loading a picture, and kept through checks on code pages; finding pages, pacing, chapter reuse, every stop, signing in again with a saved password (also on a sign-in page still loading a slow picture, and stopping on a refused password, a verification code or a repeat sign-out), capture by hand, a whole code chapter by chapter with its chapter index (an annex the contents list with no page included), crash recovery |
 | `npm run test:batch` | Twenty sections on one account, paused and closed twice mid-run, and a combined PDF of all twenty |
 | `npm run test:visual` | The screenshot fallback with a recorded Claude: numbered marks, refused links, a linked chapter, a wrong start refused by the reader, the pull saved for review |
 | `npm run test:workflow` | The whole product with a recorded Claude: request, question, project plan, approval, cross-references, bundle and its combined PDF, a reissue pass that loads no page, library pulls combined into one PDF and into a folder (order, records, the same bytes twice, a name that cannot become a path), and deleting all content while the key, settings, accounts and sign-ins stay |

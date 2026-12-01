@@ -566,6 +566,10 @@ const signIn = signInForm();
 const signInFigure = '/images/sample-sign-in-figure.svg';
 const slowSignIn = (n) => signInForm(`<img src="${signInFigure}?n=${n}" alt="">`);
 const wrongPassword = signInForm('<p role="alert">That email and password do not match.</p>');
+// The signed-in home page with a picture that is slow to arrive, as the page a sign-in lands on
+// may be: it is read in and showing, and still loading.
+const homeFigure = '/images/sample-home-figure.svg';
+const slowHome = (n) => home.replace('</main>', `<img src="${homeFigure}?n=${n}" alt=""></main>`);
 const signedOutHome = page(
   'UpCodes',
   `<header><a href="/pricing">Pricing</a> <a href="/sign-up">Sign up</a> <a href="/login">Log in</a></header>
@@ -601,6 +605,8 @@ function createSite() {
     pageDelayMs: 0,
     // When set, the sign-in form holds a picture that takes this many milliseconds to arrive.
     signInPictureMs: 0,
+    // When set, the signed-in home page holds a picture that takes this many milliseconds.
+    homePictureMs: 0,
     offline: 0,
     // The one sign-in this site accepts, and what happened to each attempt.
     account: { email: 'pat@example.test', password: 'fixture password 7' },
@@ -661,6 +667,7 @@ function createSite() {
     if (request.method === 'POST' && url.pathname === '/login') return signInPost(request);
     if (url.pathname === '/login/verify') return html(verifyCode);
     if (state.expired && ['/', '/home'].includes(url.pathname)) return html(signedOutHome);
+    if (state.homePictureMs && ['/', '/home'].includes(url.pathname)) return html(slowHome(++served));
     if (state.offline > 0) {
       state.offline--;
       return Response.error();
@@ -688,6 +695,13 @@ function createSite() {
         }, LOADING_FIGURE_MS),
       );
     }
+    if (url.pathname === homeFigure)
+      return new Promise((resolve) =>
+        setTimeout(
+          () => resolve(new Response(lazyFigureSvg, { headers: { 'Content-Type': 'image/svg+xml' } })),
+          state.homePictureMs,
+        ),
+      );
     if (url.pathname === signInFigure)
       return new Promise((resolve) =>
         setTimeout(

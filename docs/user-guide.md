@@ -62,9 +62,16 @@ Open **Accounts**.
    UpCodes, and choose **Save password**. When UpCodes signs this account out during a pull, the app
    then signs it in again by itself. See [Saved passwords](#saved-passwords).
 
-The account now shows **Signed in**. If it shows **Sign-in not confirmed**, the app could not find
-proof on the page. Open the site's user menu, leave it open, and choose **Done** again, or use
-**Check now**. An unconfirmed account can still pull: the first page that asks for a sign-in stops it.
+The account now shows **Signed in**, and under it **Sign-in confirmed** with the time the app saw the
+proof. It stays signed in until a page shows UpCodes' sign-in form, a pull meets one, or you clear the
+account's browser data. Most code pages hold no proof either way, because UpCodes keeps its sign-out
+link in a closed menu, so choosing **Done** or **Check now** while the window shows a code page leaves
+the account as it is.
+
+If it shows **Sign-in not confirmed**, the app has not yet found proof on any page. Open the account
+window, go to UpCodes' home page and wait a few seconds for the toolbar to say you are signed in, or
+open the site's user menu and leave it open for a few seconds; then choose **Done**. An unconfirmed
+account can still pull: the first page that asks for a sign-in stops it.
 
 You can add more than one account. Each gets its own window and its own pace. **Make default** picks
 the one that new requests start with.
@@ -513,7 +520,7 @@ with the page each section starts on. **Show in folder** on the notice afterward
 | Button | What it does |
 |---|---|
 | **Open sign-in window** | Shows this account's browser window. Anything the app was doing with this account stops until you choose **Done** |
-| **Check now** | Reads the open page again to see whether you are signed in |
+| **Check now** | Reads the open page again to see whether you are signed in. A page that shows neither a sign-in form nor proof of a sign-in leaves the account as it was |
 | **Resume** | Clears a stop on this account after you have dealt with it. Nothing else clears a stop: not closing the window, not a sign-in check |
 | **Make default** | New requests start with this account |
 | **Save password…** / **Change password…** | Keeps the account's UpCodes password, encrypted by your operating system, so the app can sign in again by itself |

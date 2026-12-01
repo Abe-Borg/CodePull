@@ -140,6 +140,11 @@ original plan and any signed-in notes stay out of the repository (see `.gitignor
 - **A failed check says where, never what.** Verification details hold block IDs, page numbers,
   counts and character codes (`charClass`: a letter or digit only as its kind). Never put a piece
   of code text into a report, an error message or a log line.
+- **A sign-in check that proves nothing takes nothing back.** Most code pages show no proof either
+  way (the site's sign-out control sits in a closed menu). `Store.session` keeps a proved sign-in
+  through an `unknown` read while the account is usable or stopped; only a sign-in form, a pull that
+  met one (`expired`) or clearing browser data (`forget`) ends it. Gate page reads on `pageReady`,
+  not `isLoading`, here too (`watchSignIn`).
 - **A document that fails its check is not trouble with the site.** It never counts toward stopping
   an account (`pageTrouble` in `src/queue/scheduler.ts`).
 - **The end of a unit with no next heading** comes from the box around the numbered headings, and

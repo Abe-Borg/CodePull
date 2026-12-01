@@ -291,12 +291,13 @@ test('inconclusive checks expose their reason without presenting stale sign-in o
   // A check that proves nothing does not turn an account that needs a sign-in into a usable one.
   fs.db.session(id, 'unknown', 'Open the account window.');
   assert.equal(fs.db.account(id).status, 'needs_login');
-  fs.db.session(id, 'signed_in', 'Signed in.');
-  assert.equal(fs.db.account(id).status, 'ok');
+  // Signed in by hand, then Done on a page that proves nothing: the account may pull, unconfirmed.
+  fs.db.setAccountStatus(id, 'ok');
   fs.db.session(id, 'unknown', 'Open the user menu and check again.');
   const db = fs.reopen();
   assert.equal(db.account(id).status, 'unconfirmed');
   assert.equal(db.account(id).sessionCheckReason, 'Open the user menu and check again.');
+  assert.equal(db.account(id).confirmedAt, undefined);
   assert.ok(db.account(id).checkedAt);
   db.run("UPDATE accounts SET status='blocked' WHERE id=?", id);
   db.session(id, 'unknown', 'Access denied.');
@@ -311,6 +312,51 @@ test('inconclusive checks expose their reason without presenting stale sign-in o
   db.setAccountStatus(id, 'ok');
   db.session(id, 'signed_out', 'Sign in to continue.');
   assert.equal(db.account(id).status, 'needs_login');
+  assert.equal(db.account(id).confirmedAt, undefined);
+});
+
+test('a check that proves nothing never takes back a sign-in a page proved', (t) => {
+  const fs = workspace(t);
+  const id = fs.db.addAccount('Session fixture');
+  fs.db.session(id, 'signed_in', 'A visible sign-out control is present.');
+  const proved = fs.db.account(id).confirmedAt;
+  assert.equal(fs.db.account(id).status, 'ok');
+  assert.ok(proved);
+  // Done, Check now or Resume on a code page, where the site's sign-out control is in a closed
+  // menu: the read proves nothing either way, and the account stays signed in.
+  fs.db.session(id, 'unknown', 'Sign-in could not be confirmed.');
+  const db = fs.reopen();
+  assert.equal(db.account(id).status, 'ok');
+  assert.equal(db.account(id).confirmedAt, proved);
+  assert.equal(db.account(id).sessionCheckReason, undefined);
+  // A stop is not a sign-out: the proof is still there when the user resumes.
+  db.setAccountStatus(id, 'blocked');
+  db.session(id, 'unknown', 'Sign-in could not be confirmed.');
+  assert.equal(db.account(id).status, 'blocked');
+  db.setAccountStatus(id, 'ok');
+  assert.equal(db.account(id).status, 'ok');
+  assert.equal(db.account(id).confirmedAt, proved);
+  // A pull that met a sign-in form ends the proof: after signing in again by hand, a read that
+  // proves nothing leaves the account unconfirmed, never signed in on the strength of old proof.
+  db.setAccountStatus(id, 'expired');
+  db.session(id, 'unknown', 'Sign-in could not be confirmed.');
+  db.setAccountStatus(id, 'ok');
+  assert.equal(db.account(id).status, 'unconfirmed');
+  assert.equal(db.account(id).confirmedAt, undefined);
+  assert.equal(db.account(id).sessionCheckReason, 'Sign-in could not be confirmed.');
+  // So does a page showing a sign-in form.
+  db.session(id, 'signed_in', 'A visible sign-out control is present.');
+  db.session(id, 'signed_out', 'The account window is showing a sign-in form.');
+  db.session(id, 'unknown', 'Sign-in could not be confirmed.');
+  assert.equal(db.account(id).status, 'needs_login');
+  // And clearing the account's browser data, which deletes its cookies.
+  db.setAccountStatus(id, 'ok');
+  db.session(id, 'signed_in', 'A visible sign-out control is present.');
+  db.setAccountStatus(id, 'needs_login');
+  db.session(id, 'unknown', 'Browser data cleared. Sign in again.', { forget: true });
+  db.setAccountStatus(id, 'ok');
+  assert.equal(db.account(id).status, 'unconfirmed');
+  assert.equal(db.account(id).confirmedAt, undefined);
 });
 
 test('rule_R10_no_account_rotation and rule_R11_blocked_not_retried across restart', (t) => {
