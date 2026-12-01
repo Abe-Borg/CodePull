@@ -26,6 +26,7 @@ import { derivePartialSection } from '../document/partial';
 import { DeferError, type PullService } from '../pull/pull-service';
 import type { Fact, Plan, PlanItem, Pull, Settings, Target } from '../shared/bridge';
 import { flattenFacts, projectFactsSchema, type ProjectFacts } from '../shared/project-facts';
+import { chapterDesignation } from '../shared/harvest';
 import { budgetLimits, fact as factSchema, section as sectionSchema } from '../shared/validation';
 import { BlockedError, Halted, TakenByUser, type SiteAdapter } from '../sites/adapter';
 import type { Catalog } from '../sites/catalog';
@@ -579,7 +580,15 @@ export function createAgentServices(deps: AgentServiceDeps) {
                 jurisdiction: h.jurisdiction,
                 codeId: h.codeId,
                 edition,
-                section: h.chapter?.n ?? '1',
+                // A whole chapter keeps its own address when that is a designation ("8b"), so a
+                // continuation page that prints the same "Chapter 8" is never taken for the page
+                // before it. An address that is not one ("appendix-a") gives way to the
+                // designation its heading prints ("A").
+                section: !h.chapter
+                  ? '1'
+                  : /^[A-Z]?\d+[A-Z]?$/i.test(h.chapter.n)
+                    ? h.chapter.n
+                    : (chapterDesignation(h.chapter.title, h.chapter.n) ?? h.chapter.n),
                 scope: 'chapter',
                 textBasis: 'jurisdiction_adopted',
               };

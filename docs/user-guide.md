@@ -187,7 +187,9 @@ what the checks found, its file and the PDF's checksum. The chapter files are nu
 contents give (`01-…`, `02-…`), so a folder lists them in the code's order.
 
 To pull just one chapter or appendix, use **Enter exact section** with **Scope** set to *Chapter* and
-the chapter number (or the appendix letter) as the section.
+the chapter number (or the appendix letter) as the section. A chapter entered by a section in it,
+such as `101` for Chapter 1 or `A101` for Appendix A, is pulled as that chapter once the app has read
+the code's contents, and the pull's note says so.
 
 ### After you choose Start
 
@@ -268,7 +270,7 @@ with the page, and choose **Mark as reviewed** when you are satisfied.
 **Cross-references** lists other sections of the same code that this one points to, and says for
 each whether it is part of this pull, already in your library, or not pulled. **Queue pull** fetches
 one. **Source-standard pointers**, such as `[20:9.2.2]`, point into another standard. They are listed
-and never followed.
+and never followed, and so are federal regulations such as `29 CFR 1910.1000`.
 
 **Model text.** A pull is marked as model text only when the page's banner said the code is adopted
 without amendments at the moment it was pulled. The banner is shown as printed. A model-text request
@@ -337,6 +339,10 @@ Claude proposes sections from general knowledge of the codes. The app checks eac
 site actually publishes and drops the ones it cannot place. A section being in the plan means "worth
 pulling", not "this is what the code says". Read the pulls.
 
+A whole chapter or appendix is named by its designation (`9`, `11B`, `A`). When the app has read the
+code's contents, an item that names one by its first section (`901`, `A101`) becomes that chapter,
+and one the contents do not list is sent back to Claude with the list of what they do list.
+
 **Cross-references.** Three numbers control how far the plan grows when pulled sections point to
 others:
 
@@ -345,6 +351,9 @@ others:
 | Levels to follow | 1 | 2 |
 | Most added from one section | 5 | 10 |
 | Most sections added in all | 15 | 40 |
+
+A section the pull already holds is not added: a whole chapter that points to its own sections adds
+nothing for them.
 
 **Open questions.** What Claude could not settle from your notes. Add what you know and choose
 **Re-plan** for a new draft, or answer them for yourself and carry on. A new draft keeps the
@@ -423,7 +432,8 @@ beside a flagged block.
 The window also appears while the app scrolls through a page once, from the top to the end, before
 it reads a whole chapter, and before it reads a section when the section, its end or one of its
 pictures is not on the part of the page loaded so far. A long page may load the rest of its text only
-as it is scrolled, and a hidden window runs nothing that would load it. Scrolling loads no page
+as it is scrolled, and a hidden window runs nothing that would load it. A window that your other
+windows cover keeps drawing, so you can work elsewhere while it scrolls. Scrolling loads no page
 itself and is not counted against the page-load limits; the page's own scripts fetch the rest of the
 chapter, as they do for a person reading down it. A page is scrolled through once per load, so other
 sections of it are read at once. **Pause all**, a site-wide stop, or opening the account window

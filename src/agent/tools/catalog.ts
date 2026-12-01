@@ -36,7 +36,9 @@ export const resolveCode = defineTool({
     jurisdiction: handle
       .optional()
       .describe('State or place slug or name as the user said it. Omit if the user named none.'),
-    section: shortText(80).describe("e.g. '903.4.1', '695.4(B)'"),
+    section: shortText(80).describe(
+      "e.g. '903.4.1', '695.4(B)'. With scope chapter, the chapter's or appendix's designation, e.g. '9' or 'A', not its first section.",
+    ),
     scope: z.strictObject({ kind: scopeKind }).optional(),
     text_basis: textBasis.default('jurisdiction_adopted'),
   }),

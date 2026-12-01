@@ -21,6 +21,12 @@ const citations = new RegExp(
   'gi',
 );
 const standards = /\b(?:NFPA|ASTM|ANSI|IEEE|ASHRAE|UL|ASME|ISO)\s+[A-Z]?\d+(?:[.-]\d+)*\b/gi;
+/**
+ * A federal regulation, such as 29 CFR 1910.1000 or 49 C.F.R. Part 172.101, and the bare numbers
+ * listed after it ("29 CFR 1910.1000 and 1910.1200"). Its numbers are never sections of the code.
+ */
+const regulations =
+  /\b\d+\s*C\.?F\.?R\.?\s*(?:(?:Parts?|Subparts?|Sections?)\s+|§+\s*)?\d+(?:\.\d+)*(?:\([a-z0-9]+\))*(?:\s*(?:,|,?\s*and|,?\s*or|through|to)\s+\d+(?:\.\d+)+(?:\([a-z0-9]+\))*)*/gi;
 
 function linkInSameBook(href: string | undefined, source: string): boolean {
   if (!href) return false;
@@ -68,6 +74,7 @@ export function findCrossReferences(tree: SectionTree): CrossReference[] {
       for (const m of text.matchAll(/\[\d+:[^\]\n]+\]/g))
         add(m.index, m.index + m[0].length, 'extract', false);
       for (const m of text.matchAll(standards)) add(m.index, m.index + m[0].length, 'external', false);
+      for (const m of text.matchAll(regulations)) add(m.index, m.index + m[0].length, 'external', false);
       for (const s of part.spans ?? ([] as Span[])) {
         if (!s.marks.includes('xref_section')) continue;
         const raw = text.slice(s.start, s.end).trim();

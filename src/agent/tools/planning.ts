@@ -44,7 +44,9 @@ const planItem = z.strictObject({
   code_name: shortText(160),
   edition: handle.optional(),
   jurisdiction: handle.optional(),
-  section: shortText(80),
+  section: shortText(80).describe(
+    "A section such as '903.4.1'. With scope chapter, the chapter's or appendix's own designation as the contents print it, such as '9', '11B' or 'A', never the number of its first section.",
+  ),
   scope: z.strictObject({ kind: scopeKind }).optional(),
   text_basis: textBasis.default('jurisdiction_adopted'),
   reason: shortText(200).describe('ONE line. Cite the fact id that supports the item.'),

@@ -1,4 +1,6 @@
 import type { OutlineEntry } from '../extract/page';
+import { chapterDesignation } from '../shared/harvest';
+import { canonicalSection } from '../shared/section';
 import type { ChapterOutline, CatalogView, CodeInfo, SearchHit, TocChapter } from './adapter';
 
 /** Row access for the `catalog` table. Values are identifiers and short titles, never section text. */
@@ -35,6 +37,61 @@ const words = (s: string) =>
     .toLowerCase()
     .split(/[^a-z0-9.()]+/)
     .filter((w) => w.length > 1);
+
+/**
+ * The chapter or appendix of a code that a whole-chapter request names, among what is known of the
+ * code's contents, and the designation to pull it under: the one the request gave, or the one the
+ * contents print for it ("1", "11B", "A").
+ *
+ * A request names it by its address ("8b") or by its printed designation ("A" for an appendix
+ * whose address is `appendix-a`). It may also name it by a section in it, as a plan does that asks
+ * for chapter "101" meaning Chapter 1, or "A101" meaning Appendix A. Then it is the chapter whose
+ * page was seen to print that section, otherwise the one the section's number points to (by
+ * hundreds: 101 → 1, 1207 → 12, C401 → C4; with a letter, A101 → A; a decimal: 9.3 → 9). Only a
+ * chapter the contents list with a page is ever named: undefined when there is none, or the
+ * contents are not known.
+ */
+export function namedChapter(
+  section: string,
+  known: CatalogView,
+): { chapter: TocChapter; designation: string; bySection: boolean } | undefined {
+  const wanted = canonicalSection(section).replace(/\*$/, '').toUpperCase();
+  if (!wanted) return;
+  const pages: TocChapter[] = [];
+  for (const c of [...known.chapters, ...known.outlines.map((o) => o.chapter)])
+    if (!c.unlinked && !pages.some((p) => p.n.toLowerCase() === c.n.toLowerCase())) pages.push(c);
+  const printed = (c: TocChapter) => chapterDesignation(c.title, c.n);
+  // By its address first: a continuation page ("8b") may print the same "Chapter 8" as the page
+  // before it, and must not stand in for it.
+  const named = (d: string) =>
+    pages.find((c) => c.n.toUpperCase() === d) ?? pages.find((c) => printed(c) === d);
+  const direct = named(wanted);
+  if (direct) return { chapter: direct, designation: wanted, bySection: false };
+  const number = /^([A-Z]{0,2})(\d+)(?=$|[.-]\d)/.exec(wanted);
+  if (!number) return;
+  // A chapter whose page was seen to print this section heading.
+  for (const outline of known.outlines) {
+    const designation = printed(outline.chapter);
+    if (
+      designation &&
+      !outline.chapter.unlinked &&
+      outline.sections.some(
+        (s) => s.kind === 'section' && s.marker.replace(/\*$/, '').toUpperCase() === wanted,
+      )
+    )
+      return { chapter: outline.chapter, designation, bySection: true };
+  }
+  const [, prefix = '', digits = ''] = number;
+  const n = Number(digits);
+  const chapterOf = n >= 100 ? String(Math.floor(n / 100)) : wanted !== prefix + digits ? String(n) : '';
+  // A letter stays: A101 is never Chapter 1, even where the contents have no Appendix A.
+  const guesses = [chapterOf && prefix + chapterOf, prefix];
+  for (const guess of guesses.filter(Boolean)) {
+    const chapter = named(guess);
+    if (chapter) return { chapter, designation: guess, bySection: true };
+  }
+  return;
+}
 
 /**
  * What the app has learned about a site: its code lists, chapter addresses, and the section

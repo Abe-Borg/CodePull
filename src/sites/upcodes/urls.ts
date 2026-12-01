@@ -1,5 +1,6 @@
 import { sectionMarker } from '../../document/tree';
 import type { CaptureTarget, CatalogView, ResolvedUrl, TocChapter, ViewerIdentity } from '../adapter';
+import { namedChapter } from '../catalog';
 
 export const ORIGIN = 'https://up.codes';
 export const HOME = ORIGIN + '/';
@@ -190,23 +191,28 @@ export function resolveUrl(target: CaptureTarget, known: CatalogView): ResolvedU
     if (!out.some((o) => o.chapterUrl === page))
       out.push({ url: page + (anchor ? '#' + encodeURI(anchor) : ''), chapterUrl: page, confidence });
   };
+  // A whole chapter or appendix is the one the contents name so: by its address, its printed
+  // designation, or a section in it.
+  if (kind === 'chapter') {
+    const named = namedChapter(base, known);
+    if (named) add(named.chapter, 'catalog');
+    return out;
+  }
   for (const outline of known.outlines) {
     const seen =
-      kind === 'chapter'
-        ? sameMarker(outline.chapter.n, base)
-        : kind === 'article'
-          ? outline.sections.some(
-              (s) =>
-                s.kind === 'keyword' &&
-                /^(?:Article|Section)\s/i.test(s.marker) &&
-                sameMarker(s.marker.replace(/^\w+\s+/, ''), base),
-            )
-          : outline.sections.some((s) => s.kind === 'section' && sameMarker(s.marker, base));
+      kind === 'article'
+        ? outline.sections.some(
+            (s) =>
+              s.kind === 'keyword' &&
+              /^(?:Article|Section)\s/i.test(s.marker) &&
+              sameMarker(s.marker.replace(/^\w+\s+/, ''), base),
+          )
+        : outline.sections.some((s) => s.kind === 'section' && sameMarker(s.marker, base));
     if (seen) add(outline.chapter, 'catalog');
   }
   const guess = conventionChapter(target);
   const chapter = guess && known.chapters.find((c) => c.n.toLowerCase() === guess.toLowerCase());
-  if (chapter) add(chapter, kind === 'chapter' ? 'catalog' : 'guess');
+  if (chapter) add(chapter, 'guess');
   return out.slice(0, 3);
 }
 /** A candidate from an address the user supplied for this request. */

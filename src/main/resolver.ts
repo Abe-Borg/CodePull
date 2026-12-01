@@ -2,7 +2,8 @@ import type { Store } from '../db/store';
 import type { Target, TextBasis } from '../shared/bridge';
 import { section as sectionSchema, viewerUrl } from '../shared/validation';
 import type { CodeInfo, SiteAdapter } from '../sites/adapter';
-import type { Catalog } from '../sites/catalog';
+import { namedChapter, type Catalog } from '../sites/catalog';
+import { chapterDesignation } from '../shared/harvest';
 import { captureTarget } from '../pull/pull-service';
 
 /** Common abbreviations and the words a site title uses for the same code. Vocabulary, not site data. */
@@ -103,6 +104,53 @@ function nameMatches(code: CodeInfo & { names?: string[] }, name: string): boole
   return tokens.length >= 2 && tokens.every((t) => title.includes(t) || slug.includes(t));
 }
 
+/**
+ * A whole chapter or appendix as the code's contents name it. One named by a section in it, as
+ * "101" for Chapter 1 or "A101" for Appendix A, becomes that chapter. When the contents have been
+ * read and list no such chapter with a page, it is missing, and the reason names what they do
+ * list. Contents never read leave it as given: the pull reads them and decides then.
+ */
+function wholeChapter(
+  section: string,
+  scope: Target['scope'],
+  code: CodeInfo,
+  deps: ResolverDeps,
+  siteId: string,
+): { section: string; missing?: string } {
+  if (scope !== 'chapter') return { section };
+  const view = deps.catalog.view(siteId, code.jurisdiction, code.codeId);
+  const named = namedChapter(section, view);
+  if (named) return { section: named.designation };
+  const facts = deps.catalog.facts(siteId, code.jurisdiction, code.codeId);
+  if (!facts?.complete) return { section };
+  const listing = facts.listing ?? facts.chapters;
+  const designations = listing
+    .filter((c) => !c.unlinked)
+    .map((c) => chapterDesignation(c.title, c.n))
+    .filter((d): d is string => !!d);
+  const unhosted = listing.some(
+    (c) =>
+      c.unlinked &&
+      [chapterDesignation(c.title, c.n), c.n.toUpperCase()].includes(section.toUpperCase()),
+  );
+  return {
+    section,
+    missing: unhosted
+      ? 'The contents of ' +
+        code.title +
+        ' list "' +
+        section +
+        '" without a page: the site does not host it, so it cannot be pulled.'
+      : 'The contents of ' +
+        code.title +
+        ' list no chapter or appendix "' +
+        section +
+        '". Name a whole chapter or appendix by its designation as the contents print it' +
+        (designations.length ? ', one of: ' + designations.slice(0, 80).join(', ') : '') +
+        '.',
+  };
+}
+
 /** Pure lookup against the catalog, the library and observed addresses. Never loads a page. */
 export function resolveTargets(
   input: ResolveInput,
@@ -151,12 +199,18 @@ export function resolveTargets(
             ' are not known yet. List the site codes for that jurisdiction first.',
     };
   }
-  const matches = found.map((code): Resolved => {
+  const missing: string[] = [];
+  const matches = found.flatMap((code): Resolved[] => {
+    const unit = wholeChapter(section, scope, code, deps, siteId);
+    if (unit.missing) {
+      missing.push(unit.missing);
+      return [];
+    }
     const target: Target = {
       jurisdiction: code.jurisdiction,
       codeId: code.codeId,
       edition: code.edition,
-      section,
+      section: unit.section,
       scope,
       textBasis: input.textBasis ?? 'jurisdiction_adopted',
     };
@@ -164,16 +218,19 @@ export function resolveTargets(
       captureTarget(target),
       deps.catalog.view(siteId, code.jurisdiction, code.codeId),
     )[0];
-    return {
-      target,
-      title: code.title,
-      location: first
-        ? first.confidence === 'exact_pattern'
-          ? 'exact'
-          : first.confidence
-        : 'needs_toc',
-    };
+    return [
+      {
+        target,
+        title: code.title,
+        location: first
+          ? first.confidence === 'exact_pattern'
+            ? 'exact'
+            : first.confidence
+          : 'needs_toc',
+      },
+    ];
   });
+  if (!matches.length && missing.length) return { matches, hint: missing[0] };
   return {
     matches,
     ambiguity:

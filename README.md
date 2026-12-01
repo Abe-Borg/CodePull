@@ -102,7 +102,8 @@ It runs on Windows, macOS and Linux. Windows is the main target.
 - **Plans a project.** Paste your project notes. Claude records the facts it found, quoting your own
   words, and drafts a list of sections with one reason each. Nothing is pulled until you approve.
 - **Follows cross-references, within limits you set.** When a pulled section points to another
-  section of the same code, the plan can add it.
+  section of the same code, the plan can add it. A section the pull already holds, such as one a
+  whole chapter points to within itself, is not added again.
 - **Remembers.** Every pull goes into a searchable library. Ask for the same section again and you get
   the saved copy, with its date, unless you ask for a fresh one.
 - **Combines what you pick.** Tick pulls in the library and combine them into one PDF with a contents
@@ -299,7 +300,9 @@ When the pull is done, choose **Open pull** to see the section, its checks and i
 
 - **Scope.** A whole section with all its subsections is the default. You can ask for one subsection,
   such as `695.4(B)`, a whole article or a whole chapter. A whole chapter (or appendix, by its letter)
-  is one document; a very long chapter is given more time to read.
+  is one document; a very long chapter is given more time to read. A whole chapter asked for by a
+  section in it, such as `101` for Chapter 1 or `A101` for Appendix A, is pulled as that chapter once
+  the app knows the code's contents, and the pull's note says so. `A101` is never read as Chapter 1.
 - **Text basis.** *As adopted by the jurisdiction* is the jurisdiction's own text, amendments
   included. *Model code text* is the unamended model code. The app accepts a page as model text only
   when the page's own banner says the code is adopted **without** amendments, and it records that
@@ -321,6 +324,9 @@ Claude reads the notes and drafts a plan. Nothing is pulled yet. Open it from **
   worked it out; check it) or *Unknown*. A quote you did not write is never shown as yours.
 - **Sections.** Each has one line saying why it is there, and shows whether the library already holds
   it and from what date. Untick what you do not want. Choose **Add section** to add your own.
+  Claude names a whole chapter or appendix by its designation (`9`, `11B`, `A`). When the app knows
+  the code's contents, an item that names one by its first section (`901`) becomes that chapter, and
+  one the contents do not list goes back to Claude with the list of what they do.
 - **Cross-references.** Set how many levels to follow, how many sections one section may add, and how
   many may be added in all. Zero levels turns it off.
 - **Open questions.** Anything Claude could not settle. Add detail and choose **Re-plan** if you want
@@ -449,8 +455,8 @@ Open a pull to see:
   of the page reader.
 - The checks, each passed, flagged or skipped, and any gaps.
 - Cross-references to other sections of the same code, each marked as part of this pull, already in
-  your library, or not pulled. **Queue pull** fetches one. Pointers into other standards are listed
-  and never followed.
+  your library, or not pulled. **Queue pull** fetches one. Pointers into other standards, and into
+  federal regulations such as `29 CFR 1910.1000`, are listed and never followed.
 - Earlier versions of the same section. A refresh that finds different text is marked **Text
   changed**.
 
@@ -598,8 +604,12 @@ page's own scripts fetch the rest of the chapter, as they do for a person readin
 - **Pause all**, a site-wide stop, or opening the account window yourself ends the scrolling at once.
   The same goes for keeping a section's pictures: a pull interrupted there goes back to the queue.
   It is never saved with the pictures it had not reached turned into gaps.
-- If the account window is closed or hidden while the page is being scrolled, it is shown again,
-  without the focus: a hidden window loads nothing more, and the page would pass for finished.
+- If the account window is closed, hidden or minimized while the page is being scrolled, it is shown
+  again, without the focus: a hidden window loads nothing more, and the page would pass for finished.
+- A window that other windows cover keeps drawing. The app starts Chromium with occluded-window
+  backgrounding and Windows' occlusion tracking turned off (`disable-backgrounding-occluded-windows`,
+  `CalculateNativeWinOcclusion`). Without that, a chapter scrolled while you worked in another
+  window, or in CodePull's main window, could draw no frames and end **Needs review**.
 - A whole chapter whose page was scrolled to its end ends where the page ends. If the page kept
   loading, offered the rest behind a button, or the window did not draw while it scrolled, the pull
   is still made, marked **Needs review** with that reason, and ends with a gap mark.

@@ -24,6 +24,16 @@ refs. It never receives an address, a cookie or, by default, a line of code text
   too. `excerpts`: `read_excerpt` may return a bounded passage from a pull already in the library.
 - **A plan is a draft.** `plan_pulls` validates every item against the catalog and returns the ones it
   rejects. `enqueue` refuses a plan the user has not approved.
+- **A whole chapter is named as the contents print it.** On 1 December 2026 a project plan for a whole
+  Wyoming IBC 2024 named every chapter by its first section ("101", "201", … "A101"), and every job
+  failed: the reader finds a chapter by its printed heading. `namedChapter` (`src/sites/catalog.ts`)
+  now places a chapter by its address, its printed designation (`A` for `appendix-a`), or a section
+  in it: the chapter whose page printed that section, else the one its number points to (101 → 1,
+  C401 → C4, A101 → A; a letter is never dropped, so A101 is never Chapter 1). `resolveTargets`
+  renames such an item when the contents are known and rejects a chapter they do not list, naming
+  the ones they do; the pull renames it too, after reading the contents, and the pull's note says so.
+  Contents never read leave an item as given. Rejected: refusing a chapter named by a section. It is
+  plain what was meant, and the owner wants the code pulled.
 - **Budgets.** Steps (model calls) and working time are capped per run. At a cap the run pauses and
   asks. A run nobody is watching is stopped instead. Tokens are not capped: the owner removed the
   input and output token limits on 19 November 2026. Each call's `max_tokens` is the model's own

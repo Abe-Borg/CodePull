@@ -20,9 +20,10 @@ import {
   type TocChapter,
   type TypeSaved,
 } from '../sites/adapter';
-import type { Catalog } from '../sites/catalog';
+import { namedChapter, type Catalog } from '../sites/catalog';
 import type { Scope, SectionTree } from '../document/tree';
 import { reservedText } from '../shared/harvest';
+import { unitName } from '../shared/units';
 
 /** The pacing limit will not let this account load a page for a while. Try the job again then. */
 export class DeferError extends Error {
@@ -224,6 +225,16 @@ export class PullService {
     };
     this.deps.catalog.saveOutline(siteId, id.jurisdiction, id.codeId, chapter, capture.outline);
   }
+  /**
+   * A whole chapter is pulled under the designation the contents print for it. One named by a
+   * section in it, as a plan may name Chapter 1 "101", is that chapter: the reader finds a chapter
+   * by its printed heading, and the library keeps it as that chapter. Anything else is unchanged.
+   */
+  private asChapter(siteId: string, t: Target): Target {
+    if (t.scope !== 'chapter') return t;
+    const named = namedChapter(t.section, this.deps.catalog.view(siteId, t.jurisdiction, t.codeId));
+    return named?.bySection ? { ...t, section: named.designation } : t;
+  }
   /** The site's codes for a jurisdiction: from the cache, or one page load when stale or asked. */
   async listCodes(
     accountId: string | undefined,
@@ -321,10 +332,12 @@ export class PullService {
     const siteId = opts.siteId ?? 'upcodes';
     const adapter = this.deps.adapter(siteId);
     return this.guarded(accountId, opts.signal, async (ctx) => {
+      t = this.asChapter(siteId, t);
       let candidates = this.candidates(adapter, siteId, t, opts.sourceUrl);
       if (!candidates.length && !this.deps.catalog.facts(siteId, t.jurisdiction, t.codeId)?.complete) {
         this.deferIfThrottled(accountId);
         await this.contents(ctx, adapter, siteId, t);
+        t = this.asChapter(siteId, t);
         candidates = this.candidates(adapter, siteId, t, opts.sourceUrl);
       }
       const first = candidates[0];
@@ -369,7 +382,7 @@ export class PullService {
   /** Pull one target with one account. The result is verified and staged, not yet in the library. */
   async pull(req: PullRequest, siteId = 'upcodes'): Promise<PullOutcome> {
     const adapter = this.deps.adapter(siteId);
-    const t = req.target;
+    let t = req.target;
     if (t.scope === 'custom')
       throw new BlockedError(
         'user_action_required',
@@ -379,7 +392,8 @@ export class PullService {
       req.accountId,
       req.signal,
       async (ctx) => {
-        const target = captureTarget(t);
+        t = this.asChapter(siteId, t);
+        let target = captureTarget(t);
         const tried = new Set<string>();
         let pageLoads = 0,
           readContents = false;
@@ -395,6 +409,8 @@ export class PullService {
             readContents = true;
             pageLoads++;
             await this.contents(ctx, adapter, siteId, t);
+            t = this.asChapter(siteId, t);
+            target = captureTarget(t);
             candidates = this.candidates(adapter, siteId, t, req.sourceUrl).filter(
               (c) => !tried.has(c.chapterUrl),
             );
@@ -446,7 +462,16 @@ export class PullService {
             req.onStage?.('checking', 'Verifying the source, PDF and Word document.');
             const saved = savedAs(t, capture);
             const effective = saved.target;
-            capture = { ...capture, note: saved.note };
+            // Named by a section in it: say which chapter that was, beside the pull, never in it.
+            const renamed =
+              t.section !== req.target.section
+                ? 'Asked for “' +
+                  req.target.section +
+                  '” as a whole chapter. That is a section number, so ' +
+                  unitName(t) +
+                  ', the chapter that holds it, was pulled.'
+                : undefined;
+            capture = { ...capture, note: [renamed, saved.note].filter(Boolean).join(' ') || undefined };
             const staged = await this.deps.library.stage(
               capture,
               effective,
