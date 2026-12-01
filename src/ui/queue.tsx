@@ -205,7 +205,7 @@ export function QueuePage() {
     <>
       <PageTitle
         title="Pull queue"
-        subtitle="CodePull pulls each section in your own UpCodes session, at a human pace, and stops as soon as the site asks for anything."
+        subtitle="CodePull pulls each section in your own Codes/Standards session, at a human pace, and stops as soon as the site asks for anything."
         action={
           // Stopping must always work: this does not wait for whatever else is in flight.
           <button className="button" disabled={pausing} onClick={() => setPaused(!held)}>
