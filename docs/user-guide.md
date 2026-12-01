@@ -685,7 +685,7 @@ Open **SUMMARY.md** first. For each plan, newest first, it lists every pull with
 | Checking | Time making the PDF and Word documents and reading them back |
 | Claude | Time Claude spent searching for the page or looking at it, and what that cost |
 | Other | Reading the page, saving pictures, and the rest |
-| Notes | Why it ended as it did: the review codes, the check that failed and where (for example `V2 p7 b0412`: page 7 of the PDF, block b0412), the pages opened that did not hold the section, and when it went back to the queue (paused, your window opened, the page-load limit) |
+| Notes | Why it ended as it did: the review codes, the check that failed and where (for example `V2 p7 b0412`: page 7 of the PDF, block b0412), the pages opened that did not hold the section, when it went back to the queue (paused, your window opened, the page-load limit), and whether it was still working when you exported or was cut off when the app stopped |
 
 Under each plan, a line says why its pulls need review, counted by code, and which were slowest.
 Below the plans are Claude's recent runs (what each was for, why it ended, steps, time, tokens,

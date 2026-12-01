@@ -464,3 +464,44 @@ test('a pull put back in the queue by a pause says so, with the time it had run'
   assert.deepEqual(t1.requeues, { halted: 1 });
   assert.equal(t1.ms, 1500);
 });
+
+test('a run with no end line is timed to the export, or to the restart that cut it off, and its parts still add up', () => {
+  const at = (s: number) => new Date(Date.UTC(2026, 11, 1, 10, 0, s)).toISOString();
+  let id = 0;
+  const line = (s: number, event: string, data: Record<string, unknown>, jobId?: string): LogLine => ({
+    id: ++id,
+    ts: at(s),
+    level: 'info',
+    component: event === 'started' ? 'app' : event.startsWith('page.') ? 'site' : 'queue',
+    event,
+    ...(jobId && { jobId }),
+    data,
+  });
+  const lines = [
+    // Cut off by a crash: the app started again 20 seconds after it began, and it never ended.
+    line(1, 'job.started', { attempt: 1 }, 'crashed'),
+    line(9, 'page.load', { outcome: 'loaded', pacedMs: 6000, loadMs: 2000 }, 'crashed'),
+    line(21, 'started', { version: 'test' }),
+    // Still working when the export is made, 30 seconds after it started in this session.
+    line(22, 'job.started', { attempt: 1 }, 'running'),
+    line(32, 'page.load', { outcome: 'loaded', pacedMs: 8000, loadMs: 2000 }, 'running'),
+    line(34, 'job.stage', { from: 'searching', to: 'extracting', ms: 12_000 }, 'running'),
+  ];
+  const times = timelines(lines, new Date(at(52)));
+  const running = times.get('running')!;
+  assert.equal(running.unfinished, 'running');
+  assert.equal(running.ms, 30_000);
+  assert.deepEqual(running.stages, { searching: 12_000, extracting: 18_000 });
+  const crashed = times.get('crashed')!;
+  assert.equal(crashed.unfinished, 'interrupted');
+  assert.equal(crashed.ms, 20_000);
+  for (const t of [running, crashed]) {
+    const { total, ...parts } = breakdown(t);
+    assert.equal(
+      Object.values(parts).reduce((a, b) => a + b, 0),
+      total,
+      'the parts add up to the whole',
+    );
+    assert.ok(parts.pacing + parts.loading <= total, 'no part is larger than the whole');
+  }
+});

@@ -108,7 +108,9 @@ zips them. It is pure apart from the store, so the tests build an export without
   typed), with every pull: its outcome, the time it worked and where that went (pacing, loading,
   scrolling, pictures, checking, Claude, the rest, which add up to the whole: `breakdown`), its page loads and
   the codes that explain it. Then why pulls needed review, the slowest pulls, Claude's runs and
-  every kind of problem logged.
+  every kind of problem logged. A run with no end line, still working at the export or cut off by
+  a crash, is timed up to the export or to the app's next start, and its notes say which: its page
+  loads are never counted without its time.
 - `runs.json`, `queue.json` (now with when each pull was queued, started and finished), `pulls.json`,
   `claude.json`, `problems.json`, `environment.json` (now with uptime, the version updated from,
   each account's state and pacing, counts) and `logs.jsonl`: every retained line, oldest first,

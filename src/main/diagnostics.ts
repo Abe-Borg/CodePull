@@ -162,6 +162,11 @@ export interface JobTimeline {
   /** Page trouble met while it ran: failed loads, crashes, pages that stopped answering. */
   problems: Record<string, number>;
   reused?: boolean;
+  /**
+   * Its last run has no end line: it was still working when the export was made, or the app
+   * stopped without closing it (a crash). Its time runs to the export, or to the app's next start.
+   */
+  unfinished?: 'running' | 'interrupted';
   firstAt?: string;
   lastAt?: string;
   /** The line that ended its last run. */
@@ -169,8 +174,29 @@ export interface JobTimeline {
 }
 const num = (value: unknown) => (typeof value === 'number' && Number.isFinite(value) ? value : 0);
 
-export function timelines(lines: readonly LogLine[]): Map<string, JobTimeline> {
+export function timelines(
+  lines: readonly LogLine[],
+  /** When the export is made: a run still working is timed up to it. */
+  now: Date = new Date(),
+): Map<string, JobTimeline> {
   const out = new Map<string, JobTimeline>();
+  /** Runs that have started and not yet ended, by job: when, and the stage they are in. */
+  const open = new Map<
+    string,
+    { at: number; stage: string; stageAt: number; stages: Record<string, number> }
+  >();
+  /** The last time the app started. A run begun before it and never ended was cut off by it. */
+  let appStarted = 0;
+  /** Close a run that has no end line at `at`, so its time counts like any other run's. */
+  const cutOff = (t: JobTimeline, jobId: string, at: number, why: 'running' | 'interrupted') => {
+    const run = open.get(jobId)!;
+    open.delete(jobId);
+    const end = Math.max(at, run.at);
+    run.stages[run.stage] = (run.stages[run.stage] ?? 0) + Math.max(0, end - run.stageAt);
+    t.ms += end - run.at;
+    for (const [stage, ms] of Object.entries(run.stages)) t.stages[stage] = (t.stages[stage] ?? 0) + ms;
+    t.unfinished = why;
+  };
   const of = (jobId: string) => {
     let t = out.get(jobId);
     if (!t)
@@ -195,16 +221,33 @@ export function timelines(lines: readonly LogLine[]): Map<string, JobTimeline> {
     return t;
   };
   for (const line of lines) {
+    if (line.component === 'app' && line.event === 'started') appStarted = Date.parse(line.ts) || 0;
     if (!line.jobId) continue;
     const t = of(line.jobId);
     const d = line.data;
+    const at = Date.parse(line.ts) || 0;
     t.firstAt ??= line.ts;
     t.lastAt = line.ts;
-    if (line.event === 'job.started') t.runs++;
-    else if (line.event === 'job.reused') {
+    if (line.event === 'job.started') {
+      // A run that never ended before this one began was cut off by a restart.
+      if (open.has(line.jobId))
+        cutOff(t, line.jobId, appStarted > open.get(line.jobId)!.at ? appStarted : at, 'interrupted');
+      t.runs++;
+      t.unfinished = undefined;
+      open.set(line.jobId, { at, stage: 'searching', stageAt: at, stages: {} });
+    } else if (line.event === 'job.stage') {
+      const run = open.get(line.jobId);
+      if (run) {
+        run.stages[run.stage] = (run.stages[run.stage] ?? 0) + Math.max(0, at - run.stageAt);
+        run.stage = codeOf(d.to);
+        run.stageAt = at;
+      }
+    } else if (line.event === 'job.reused') {
       t.reused = true;
       t.end = line;
     } else if (ENDS.has(line.event)) {
+      open.delete(line.jobId);
+      t.unfinished = undefined;
       t.ms += num(d.ms);
       for (const [stage, ms] of Object.entries((d.stages as Record<string, unknown>) ?? {}))
         t.stages[stage] = (t.stages[stage] ?? 0) + num(ms);
@@ -239,6 +282,16 @@ export function timelines(lines: readonly LogLine[]): Map<string, JobTimeline> {
       line.event !== 'page.load'
     )
       t.problems[line.event] = (t.problems[line.event] ?? 0) + 1;
+  }
+  // Runs with no end line: cut off by the app's next start, or still working at the export.
+  for (const [jobId, run] of [...open]) {
+    const crashed = appStarted > run.at;
+    cutOff(
+      out.get(jobId)!,
+      jobId,
+      crashed ? appStarted : now.getTime(),
+      crashed ? 'interrupted' : 'running',
+    );
   }
   return out;
 }
@@ -483,6 +536,8 @@ function notesOf(job: Job, t: JobTimeline | undefined, pull: PullFacts | undefin
   if (t && Object.keys(t.requeues).length) notes.push('requeued: ' + counted(t.requeues));
   if (t && Object.keys(t.problems).length) notes.push(counted(t.problems));
   if (t && t.runs > 1) notes.push(plural(t.runs, 'run'));
+  if (t?.unfinished === 'running') notes.push('still working when exported');
+  if (t?.unfinished === 'interrupted') notes.push('cut off when the app stopped');
   return notes.join('; ');
 }
 
@@ -490,7 +545,7 @@ function notesOf(job: Job, t: JobTimeline | undefined, pull: PullFacts | undefin
 export function diagnosticsFiles(store: Store, env: DiagnosticsEnv): Record<string, string> {
   const now = env.now ?? new Date();
   const lines = logLines(store.logs(50_000));
-  const times = timelines(lines);
+  const times = timelines(lines, now);
   const jobs = store.jobs();
   const plans = store.plans();
   const accounts = store.accounts();
