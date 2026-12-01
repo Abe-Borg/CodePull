@@ -39,6 +39,7 @@ The tree is built only when the two agree letter for letter.
 | Video, frames, embedded objects | Gap |
 | Promotion boxes, product carousels, badges, cards of related pages inside a section | Never read (see below) |
 | List markers drawn by CSS counters | Resolved from the laid-out page, with their italics or bold |
+| A list the page prints with no numbers or bullets (`list-style: none`, nothing generated before the item or inside it) | Each item is a paragraph, with no gap. Added 1 December 2026: every such item used to be recorded as a missing marker, so a pull with nothing wrong asked for review |
 | Characters that print nothing: a soft hyphen, zero-width spaces and joiners, a left-to-right mark, a word joiner, invisible operators, a byte-order mark | Left out of every text that is kept, table cells and captions included ([decision 3](0003-documents.md#characters-that-print-nothing)). Chromium's own reading is compared without them too |
 
 ## Formatting

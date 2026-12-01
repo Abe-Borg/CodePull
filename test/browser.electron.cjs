@@ -330,7 +330,9 @@ app
           '.content-root .u-list-parenthesized>li{list-style:none;position:relative}' +
           '.content-root .u-list-parenthesized>li:before{counter-increment:list;position:absolute;left:-20px;content:"(" counter(list,decimal) ")"}' +
           '.lettered{list-style:lower-alpha}' +
-          '.unsupported{list-style:none}.unsupported>li:before{content:"x" / "spoken alternate"}';
+          '.unsupported{list-style:none}.unsupported>li:before{content:"x" / "spoken alternate"}' +
+          '.plain{list-style:none}.inner{list-style:none}.inner>li>span:before{content:counter(list-item)}' +
+          '.beside{list-style:none}.beside>li>i:before{content:counter(list-item) ")"}';
         document.head.append(style);
         document.querySelector('#capture').innerHTML =
           '<h2>100.1 Scope</h2><section><h3>(A) Covered</h3><div class="content-root">' +
@@ -338,7 +340,12 @@ app
           '<section><h3>(B) Not Covered</h3><div class="content-root"><ol class="u-list-parenthesized">' +
           '<li>Charlie</li><li>Delta<div>Nested note</div></li><li>Echo</li></ol></div></section>' +
           '<ol reversed start="8"><li>Eight<ol class="lettered" start="2"><li>Bravo nested</li></ol></li>' +
-          '<li value="4">Four</li></ol><ol class="unsupported"><li>Check label</li></ol>';
+          '<li value="4">Four</li></ol><ol class="unsupported"><li>Check label</li></ol>' +
+          // A list the page prints with no numbers or bullets has nothing missing. One whose
+          // labels are generated inside the item still has.
+          '<ul class="plain"><li>Foxtrot plain</li><li>Golf plain</li></ul>' +
+          '<ol class="inner"><li><span>Hotel inner</span></li></ol>' +
+          '<ol class="beside"><li><i></i>India beside</li></ol>';
       })()`);
       await page.executeJavaScript(fixture.select);
       const numbered = await adapter.captureSelection(ctx('fixture'), target);
@@ -357,7 +364,15 @@ app
           ['4.', 'Four', 1],
         ],
       );
-      assert.equal(numbered.tree.blocks.filter((b) => b.type === 'gap').length, 1);
+      assert.equal(numbered.tree.blocks.filter((b) => b.type === 'gap').length, 3);
+      const texts = numbered.tree.blocks.map((b) => [b.type, b.text]);
+      for (const plain of ['Foxtrot plain', 'Golf plain']) {
+        const at = texts.findIndex(([, text]) => text === plain);
+        assert.equal(texts[at][0], 'paragraph');
+        assert.notEqual(texts[at - 1][0], 'gap', plain);
+      }
+      for (const labelled of ['Hotel inner', 'India beside'])
+        assert.equal(texts[texts.findIndex(([, text]) => text === labelled) - 1][0], 'gap', labelled);
       assert.ok(numbered.rawLines.includes('(2) Delta'));
 
       // Purchase and sign-up addresses: refused up front, and refused when a page redirects there.
