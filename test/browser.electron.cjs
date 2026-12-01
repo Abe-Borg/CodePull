@@ -331,7 +331,8 @@ app
           '.content-root .u-list-parenthesized>li:before{counter-increment:list;position:absolute;left:-20px;content:"(" counter(list,decimal) ")"}' +
           '.lettered{list-style:lower-alpha}' +
           '.unsupported{list-style:none}.unsupported>li:before{content:"x" / "spoken alternate"}' +
-          '.plain{list-style:none}.inner{list-style:none}.inner>li>span:before{content:counter(list-item)}';
+          '.plain{list-style:none}.inner{list-style:none}.inner>li>span:before{content:counter(list-item)}' +
+          '.beside{list-style:none}.beside>li>i:before{content:counter(list-item) ")"}';
         document.head.append(style);
         document.querySelector('#capture').innerHTML =
           '<h2>100.1 Scope</h2><section><h3>(A) Covered</h3><div class="content-root">' +
@@ -343,7 +344,8 @@ app
           // A list the page prints with no numbers or bullets has nothing missing. One whose
           // labels are generated inside the item still has.
           '<ul class="plain"><li>Foxtrot plain</li><li>Golf plain</li></ul>' +
-          '<ol class="inner"><li><span>Hotel inner</span></li></ol>';
+          '<ol class="inner"><li><span>Hotel inner</span></li></ol>' +
+          '<ol class="beside"><li><i></i>India beside</li></ol>';
       })()`);
       await page.executeJavaScript(fixture.select);
       const numbered = await adapter.captureSelection(ctx('fixture'), target);
@@ -362,14 +364,15 @@ app
           ['4.', 'Four', 1],
         ],
       );
-      assert.equal(numbered.tree.blocks.filter((b) => b.type === 'gap').length, 2);
+      assert.equal(numbered.tree.blocks.filter((b) => b.type === 'gap').length, 3);
       const texts = numbered.tree.blocks.map((b) => [b.type, b.text]);
       for (const plain of ['Foxtrot plain', 'Golf plain']) {
         const at = texts.findIndex(([, text]) => text === plain);
         assert.equal(texts[at][0], 'paragraph');
         assert.notEqual(texts[at - 1][0], 'gap', plain);
       }
-      assert.equal(texts[texts.findIndex(([, text]) => text === 'Hotel inner') - 1][0], 'gap');
+      for (const labelled of ['Hotel inner', 'India beside'])
+        assert.equal(texts[texts.findIndex(([, text]) => text === labelled) - 1][0], 'gap', labelled);
       assert.ok(numbered.rawLines.includes('(2) Delta'));
 
       // Purchase and sign-up addresses: refused up front, and refused when a page redirects there.
