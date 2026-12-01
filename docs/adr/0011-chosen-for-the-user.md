@@ -80,7 +80,7 @@ loads one look may make (4), the three-tool-errors stop, and the library and pul
 ### An install that already exists
 
 Preferences are stored whole, so new defaults alone would never reach an existing install. Migration
-0010 moves it once: both models to automatic (the app cannot tell a model it picked from one the
+0011 moves it once: both models to automatic (the app cannot tell a model it picked from one the
 user picked, so a pick by hand is reset too, and the README says so); a step limit or plan size
 that still equals the earlier default is taken out, so the new default applies, while a value
 changed by hand stays; and a stored `visualFallback: false` is taken out, because off was the
@@ -100,7 +100,7 @@ that screenshots of code text go to Anthropic while it is on.
 - **`Settings.spendLimitUsd`**: whole US dollars for one calendar month, 0 to 100,000, $200 by
   default, 0 for no limit. It is the one value on the short Settings page.
 - **What it counts.** The estimated cost of every reply recorded in the calendar month (UTC), from
-  `claude_months` (`Store.monthSpend`; migration 0011): the same figure the top bar shows. A run
+  `claude_months` (`Store.monthSpend`; migration 0012): the same figure the top bar shows. A run
   saves its usage after every reply, and `runs.save` adds what the save added to the month it is
   recorded in. Counting a run by the month it began, as the top bar did until now, would have let a
   run paused in one month and continued in the next go on uncounted. Runs recorded before the table
