@@ -100,39 +100,6 @@ export class BlockedError extends Error {
     this.name = 'BlockedError';
   }
 }
-/**
- * What the page's adoption label said when a model-text pull needed it to say "Adopts Without
- * Amendments": that the code is adopted with amendments, nothing the reader could use, or both
- * labels at once.
- */
-export type BannerSeen = 'with_amendments' | 'none' | 'both';
-const bannerSaid: Record<BannerSeen, string> = {
-  with_amendments: 'The page’s adoption banner says this code is adopted with amendments',
-  none: 'The page shows no adoption banner that CodePull could read',
-  both: 'The page prints both adoption labels, with and without amendments,',
-};
-/**
- * A model-text pull from a page that does not say it adopts the code without amendments (check V5
- * of decision 3). The page was read and was the code asked for; it is the wrong source for model
- * text. Every chapter of that code shows the same banner, so this is not trouble with the site and
- * never counts toward stopping the account.
- */
-export class NotUnamended extends BlockedError {
-  constructor(public readonly banner: BannerSeen) {
-    super(
-      'verification_failed',
-      bannerSaid[banner] +
-        ', so it cannot stand in for model text: that needs the unamended adoption banner. Nothing was saved.',
-    );
-    this.name = 'NotUnamended';
-  }
-  /** What the user can do about it. */
-  get advice(): string {
-    return this.banner === 'with_amendments'
-      ? 'A retry reads the same banner. Pull this jurisdiction’s adopted text instead, or model text from a jurisdiction whose page says it adopts the code without amendments.'
-      : 'A retry reads the same page. If the page in the account window does say “Adopts Without Amendments”, save a page outline from Accounts and export diagnostics, so the reader can be taught where it is.';
-  }
-}
 /** Capture by hand found nothing highlighted. The caller may read the section from the open page instead. */
 export class NoSelection extends BlockedError {
   constructor(message: string) {

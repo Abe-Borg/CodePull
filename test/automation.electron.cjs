@@ -314,14 +314,16 @@ async function exercise() {
     assert.equal(pull4.banner, 'Adopts Without Amendments');
     assert.equal(pull4.headerLine, 'Example Fire Code 2024 · Chapter 9');
     assert.equal(pull4.needsReview, false);
-    // Model text is only ever claimed from a banner read on the page.
+    // Model text is only ever claimed from a banner read on the page. A page whose banner does not
+    // say so is pulled all the same, and saved as the jurisdiction's adopted text, saying why.
     const amendedPlan = await quick(A.id, target(E, '695.5', { textBasis: 'model_via_unamended_page' }));
-    const refused = await finished(amendedPlan, 'blocked');
-    assert.match(refused.detail, /unamended adoption banner/);
-    // It is a failed check that says what the page's banner said, not a page CodePull could not read.
-    assert.equal(refused.blockedReason, 'verification_failed');
-    assert.match(refused.detail, /adopted with amendments/);
-    assert.doesNotMatch(refused.detail, /did not match what CodePull expects/);
+    const notModel = await finished(amendedPlan);
+    const amendedPull = await ws.pull(notModel.pullId);
+    assert.equal(amendedPull.isModelText, false);
+    assert.equal(amendedPull.target.textBasis, 'jurisdiction_adopted');
+    assert.match(amendedPull.banner, /^Adopts With Amendments/);
+    assert.match(notModel.note, /banner says the code is adopted with amendments/);
+    assert.match(notModel.note, /saved as the jurisdiction’s adopted text, not as model text/);
 
     // 4. A batch: jobs on the loaded chapter go first, and every page load is paced.
     const before = a.state.requests.length;

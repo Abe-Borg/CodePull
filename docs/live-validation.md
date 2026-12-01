@@ -72,9 +72,8 @@ Request a section as model text from a jurisdiction whose page says "Adopts With
 | Check | Expected |
 |---|---|
 | The pull is marked as model text | Yes, and the banner is recorded exactly as printed |
-| The same request against a page that adopts **with** amendments | Refused as **Check failed**, saying the banner says the code is adopted with amendments. The app never labels amended text as model text. The account is not stopped |
-| A **whole chapter** as model text, from a page that says "Adopts Without Amendments" | Model text, banner recorded. If it is refused saying no banner could be read, save a page outline on that page and export diagnostics: the outline's `adoption` list shows where the label is. On 1 December 2026 every chapter of Wyoming's IBC 2021 pulled as model text was refused, before the app said which of the two it was; the site notes list that page as unamended |
-| A whole code as model text, from a page that is refused | The first chapter is refused; the code's other chapters are held without their pages being loaded |
+| The same request against a page that adopts **with** amendments | Pulled, and saved as the jurisdiction's adopted text with a note saying the banner says with amendments. The app never labels amended text as model text |
+| A **whole code** as model text (Wyoming's IBC 2021 is listed as unamended in the site notes) | Every chapter is pulled. Chapters are marked model text only if the app read "Adopts Without Amendments" on the page; otherwise each note says why. If the page does say so and the note says no such banner was found, save a page outline on that page and export diagnostics |
 
 ## 6. Sign-in
 

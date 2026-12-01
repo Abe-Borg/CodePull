@@ -65,16 +65,13 @@ A failed document check is CodePull's own step failing on a page that was read. 
 toward the three pulls in a row that stop an account, and a retry, which reads the same page, ends
 the same way; the message says so.
 
-V5 for model text is checked before any document is made: a page whose banner does not say
-"Adopts Without Amendments" is refused when it is read (`NotUnamended` in `buildCapture`). That
-refusal is a failed check too, blocked as `verification_failed`, never as a page CodePull could not
-read: the page was read, and it is the wrong source for model text. Until 1 December 2026 it was
-blocked as `layout_changed`, which counted as trouble with the site, so a whole-code model-text plan
-stopped the account after three chapters, and told the user the page did not match what CodePull
-expects. The message now says what the page showed (`banner`: a banner that says with amendments,
-none the reader could use, or both labels), and the log line carries it as a status. Every chapter
-of a code shows the same banner, so the scheduler holds that code's other queued model-text pulls
-without loading their pages; each says so, and **Retry** runs it again.
+V5 never refuses a page for its banner. A model-text request is pulled whatever the banner says, and
+`savedAs` decides the basis it is saved under: model text when the banner says "Adopts Without
+Amendments", and otherwise the jurisdiction's adopted text, with a note saying why. V5 then checks
+the basis the pull is saved under. Until 1 December 2026 such a page was refused, first as
+`layout_changed`, which stopped the account after three chapters of a whole-code model-text plan,
+then briefly as a failed check. The owner decided the same day that the app must pull the code: the
+banner decides the label (rule 8), never whether the text is pulled.
 
 ### Characters that print nothing
 

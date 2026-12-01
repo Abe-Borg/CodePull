@@ -10,7 +10,8 @@ import { parseExact, resolveTargets } from '../src/main/resolver';
 import { defaultSettings } from '../src/shared/validation';
 import { canonicalSection } from '../src/shared/section';
 import { Catalog } from '../src/sites/catalog';
-import { NotUnamended } from '../src/sites/adapter';
+import { savedAs } from '../src/pull/pull-service';
+import type { Target } from '../src/shared/bridge';
 import { upcodes } from '../src/sites/upcodes/adapter';
 import {
   anchorFor,
@@ -94,31 +95,27 @@ test('rule_R11_blocked_not_retried: HTTP stop states are blocks, never backoff',
   assert.equal(blockedByStatus(404)?.reason, 'not_found');
   assert.equal(blockedByStatus(200), undefined);
 });
-test('rule_R13_model_text_requires_banner read from the page', () => {
+test('rule_R13_model_text_requires_banner read from the page; the page is pulled either way', () => {
   const data = located(line('100.1 Example', true), line('Example text.'));
   const proxy = { ...target, textBasis: 'model_via_unamended_page' as const };
-  // A refusal is a failed check that says what the page showed, never trouble reading the page.
-  const refused = (d: DomCapture) => {
-    try {
-      capture(proxy, d);
-    } catch (error) {
-      assert.ok(error instanceof NotUnamended, String(error));
-      assert.equal(error.reason, 'verification_failed');
-      assert.match(error.message, /unamended adoption banner/);
-      return error.banner;
-    }
-    assert.fail('model text was accepted without its banner');
-  };
-  assert.equal(refused(data), 'none');
-  assert.equal(
-    refused({ ...data, adoption: 'Adopts With Amendments', adoptionSeen: ['with'] }),
-    'with_amendments',
-  );
-  assert.equal(refused({ ...data, adoptionSeen: ['with', 'without'] }), 'both');
-  assert.equal(
-    capture(proxy, { ...data, adoption: 'Adopts Without Amendments' }).tree.meta.adoptionBannerRaw,
-    'Adopts Without Amendments',
-  );
+  const asked: Target = { ...target, scope: 'section', textBasis: 'model_via_unamended_page' };
+  // Only a page whose own banner says so is saved as model text.
+  const unamended = capture(proxy, { ...data, adoption: 'Adopts Without Amendments' });
+  assert.equal(unamended.tree.meta.adoptionBannerRaw, 'Adopts Without Amendments');
+  assert.deepEqual(savedAs(asked, unamended), { target: asked, note: undefined });
+  // Any other page is still read and saved, as the jurisdiction's adopted text, and says why.
+  for (const [adoption, why] of [
+    ['Adopts With Amendments', /banner says the code is adopted with amendments/],
+    [undefined, /no banner saying the code is adopted without amendments/],
+  ] as const) {
+    const saved = savedAs(asked, capture(proxy, { ...data, adoption }));
+    assert.deepEqual(saved.target, { ...asked, textBasis: 'jurisdiction_adopted' });
+    assert.match(saved.note ?? '', why);
+    assert.match(saved.note ?? '', /saved as the jurisdiction’s adopted text, not as model text/);
+  }
+  // Adopted text that was asked for is saved as asked.
+  const adopted: Target = { ...asked, textBasis: 'jurisdiction_adopted' };
+  assert.deepEqual(savedAs(adopted, capture(target, data)).target, adopted);
 });
 test('rule_R2_gap_not_filled: the reader and Chromium must agree on every character', () => {
   const data = page(line('100.1 Example', true), line('Printed words.'));
