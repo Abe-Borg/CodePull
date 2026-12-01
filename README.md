@@ -550,7 +550,8 @@ cut across pages with its cells side by side: the first part of each cell on one
 each on the next. All of the text is there, but page by page it does not come in the order of the
 text, where one cell is whole before the next begins, and the PDF check used to refuse such a
 document. It now reads such a row cell by cell across the page break. Nothing else passes that
-way: a changed word, text left out, or cells in the wrong order are refused as before.
+way: a changed word, text left out, cells in the wrong order, or the rest of a cell printed
+anywhere but at the top of the next page are refused as before.
 
 **A numbered item inside a numbered item.** Its marker, such as "2.1.", is wider than the column
 the documents gave a marker, so the PDF broke it in two with the final period on a line of its own.

@@ -123,8 +123,9 @@ The hard rules are tested by name. Search the tests for `rule_R` to see each one
    compares them with the tree, setting aside only header rows repeated at the top of a
    continuation page, and counts the pictures in both. A table row taller than a page is cut with
    its cells side by side, so a page holds parts of several cells: when the plain reading fails,
-   the PDF is read once more with a cell allowed to be left unfinished and finished on a later
-   page, and nothing else allowed (`readSplitRows`; the report says `cellsAcrossPages`).
+   the PDF is read once more with a cell allowed to be left unfinished and gone on with at the
+   top of each following page until it is finished, and nothing else allowed (`readSplitRows`;
+   the report says `cellsAcrossPages`).
    - **What a failed check says.** The report names where the documents first differ: the page of
      the PDF, the block (`blockAt`), and the two characters, a letter or a digit only as its kind
      and anything else as its code point (`charClass`). `explainFailure` turns that into the

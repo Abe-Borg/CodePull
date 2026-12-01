@@ -127,13 +127,21 @@ reading (`readSplitRows` in `src/document/verify.ts`), and only as a second read
 plain one has failed, so every document that passed before is judged exactly as it was:
 
 - A table cell may be left unfinished where the next line begins the same table's next cell.
-- What is left of it must be printed, in order and in full, on a later page, before anything else
-  of that page. It is never taken up again on the page it was left on, so a table on one page is
-  read only in its own order.
+- What is left of it must go on at the top of the next page, before anything else of that page,
+  and so on every page after until it is finished. A page that holds none of it while it is
+  unfinished is refused, so no later row is ever read before the rest of an earlier one. (Cells are
+  set from the top, so the rest of a cut cell is always the first thing of its next page.) It is
+  never taken up again on the page it was left on, so a table on one page is read only in its own
+  order.
 - Every printed line must be the very text expected at one of those places. Nothing may be left
   over at the end, of the pages or of the text.
 - The last lines of two cells may stand on one baseline and come back as one line; that is the end
   of the one, a space, and the rest of the other.
+- Two cells of a row can hold the same line, and such a line can be read as either's. The reader
+  follows each way, the plainest first, until one reads every page to the end. Every way obeys the
+  rules above, so this accepts nothing more; it only keeps a correct document from being refused
+  for the way a line was first read. The ways tried are counted (`SPLIT_ROW_TURNS`), and a document
+  that runs out of them is refused.
 
 The report then carries `cellsAcrossPages`, a count. The check refuses the same PDF for a text
 with a word changed, with text added to a cell, or with the cells the other way round, and

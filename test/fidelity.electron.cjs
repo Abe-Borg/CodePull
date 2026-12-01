@@ -2187,7 +2187,13 @@ check(
       });
       return { ...doc, result, bytes: fs.readFileSync(result.pdfPath) };
     };
+    // The same words in both cells: every line of the one is a line of the other.
+    const twice = text(1100);
     const cases = {
+      'two long cells of the same words': tableOf(
+        ['Sample item', 'Sample provision'],
+        [[cell(twice), cell(twice)]],
+      ),
       'two long cells': tableOf(
         ['Sample item', 'Sample provision'],
         [[cell(text(700)), cell(text(700))]],
@@ -2225,7 +2231,7 @@ check(
       assert.ok(doc.result.report.stats.pdfPages >= 3, name + ': the row runs over pages');
       // It was read the second way, and the report says so with a count, no text.
       assert.ok(V2.details.cellsAcrossPages >= 1, name + ': ' + JSON.stringify(V2.details));
-      kept ??= doc;
+      if (name === 'two long cells') kept = doc;
     }
 
     // The same PDF is refused for any other text. A word changed deep in the second cell:

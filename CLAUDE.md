@@ -138,9 +138,12 @@ original plan and any signed-in notes stay out of the repository (see `.gitignor
   cells and captions included, and so does every text a renderer prints. Never add a visible
   character to it, or a mark that turns text from right to left.
 - **The PDF is read a second way only for table cells cut across pages** (`readSplitRows`), and
-  only after the plain reading failed. A cell left unfinished must be finished on a later page;
-  every line must be the exact expected text. Never loosen it to compare words without their
-  order, and never let it take up a cell again on the page it was left on.
+  only after the plain reading failed. A cell left unfinished goes on at the top of the next page,
+  and of every page after until it is finished: a page that holds none of it is refused, so no
+  later row is read before it. Every line must be the exact expected text. Never loosen it to
+  compare words without their order, and never let it take up a cell again on the page it was left
+  on. A line two cells both hold may be read as either's; the ways tried are counted
+  (`SPLIT_ROW_TURNS`), and running out refuses the document.
 - **A failed check says where, never what.** Verification details hold block IDs, page numbers,
   counts and character codes (`charClass`: a letter or digit only as its kind). Never put a piece
   of code text into a report, an error message or a log line.
