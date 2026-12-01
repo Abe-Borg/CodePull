@@ -483,6 +483,30 @@ only some parts (with your reason, which is recorded), or remove it.
 account. It contains no code text. **Prune history** deletes old versions beyond the number you keep;
 it leaves the trash alone.
 
+### Pull sections again from the list
+
+Every row in the library has its own **Pull again** button, so you can go down the list, read each
+row's date and status, and queue the ones you want pulled again, one click each. It is the same pull
+as **Pull again** on a pull's page: a fresh copy from the site with the account it was pulled with,
+never a copy from the library, paced like every other page load. Unlike that button, it keeps you on
+the library.
+
+- **The row says where its pull is.** **Waiting** while it waits its turn (**Waiting · queue paused**
+  while the queue is paused), then *Finding the page*, *Reading the section* and *Checking the
+  documents*. If it stops, the row gives the reason, such as **Sign-in expired**; click it to open
+  the queue, where it is handled as any stopped pull.
+- **Undo** takes a pull you just queued back out while it is still waiting. A pull that something
+  else put in the queue, such as a project plan, is only shown, never cancelled from the library.
+- **Rows stay where they are.** When the new pull is saved, its row updates in place with the new
+  date and status and lights up once, instead of jumping to the top of the newest-first list. The
+  usual order comes back the next time you open the library. A ticked row stays ticked.
+- A section already in the queue has no button, so it cannot be queued twice. The sample has
+  nothing to pull, and a partial pull is made from a whole section: pull the whole section again,
+  then keep only some parts again. A pull whose account was removed has the button greyed; start a
+  new request to pull it with another account.
+
+See [decision 13](docs/adr/0013-pull-again-from-the-library.md).
+
 ### Combine pulls into one PDF
 
 Tick the pulls you want in the library. The box in the header ticks every row shown, and Shift-click
@@ -1086,7 +1110,7 @@ with invented text, and against a recorded Claude.
 | `npm run test:batch` | Twenty sections on one account, paused and closed twice mid-run, and a combined PDF of all twenty |
 | `npm run test:visual` | The screenshot fallback with a recorded Claude: numbered marks, refused links, a linked chapter, a wrong start refused by the reader, the pull saved for review |
 | `npm run test:workflow` | The whole product with a recorded Claude: request, question, project plan, approval, cross-references, bundle and its combined PDF, a reissue pass that loads no page, library pulls combined into one PDF and into a folder (order, records, the same bytes twice, a name that cannot become a path), and deleting all content while the key, settings, accounts and sign-ins stay |
-| `npm run test:review` | The screens, including saving and forgetting a password, ticking library pulls (Shift ranges, ticks kept through a search) and combining them (code order, a subsection flagged inside its section, a row moved by hand, the saved file), the screenshot-fallback switch, a whole code drafted with its estimate, the home lists folded and cleared, the brand and breadcrumb leading home, and checking for updates against a recorded GitHub (a check that cannot connect, the latest version, a newer release and its download page) |
+| `npm run test:review` | The screens, including saving and forgetting a password, ticking library pulls (Shift ranges, ticks kept through a search) and combining them (code order, a subsection flagged inside its section, a row moved by hand, the saved file), pulling a library row again (it waits in place, a second request queues nothing more, Undo takes it back out, the sample offers none), the screenshot-fallback switch, a whole code drafted with its estimate, the home lists folded and cleared, the brand and breadcrumb leading home, and checking for updates against a recorded GitHub (a check that cannot connect, the latest version, a newer release and its download page) |
 | `npm run test:fidelity` | What the page prints is what the documents print: the formatting checklist, keep-with-next pagination (equations kept with their "For SI:" and "where" lines), figures and equations as pictures (never with a fixed bar drawn over them), whole chapters and appendices, pages that load as they are scrolled (and one that takes text away, refused), a page read while a slow picture is still arriving (a section waiting only for its own picture, and a new load during capture stopping the pull), reproducible documents and a reissue pass, review pictures, site chrome inside a section, table cell alignment, wide, long and spanned tables, characters that print nothing (soft hyphens in table cells and captions among them, also in a tree read before they were left out), a picture taller than a page printed whole on one, a chapter with no numbered sections read to its end, a chapter that reads as its heading alone never saved as a clean pull, and a page's failed requests recorded by host. Each document is read back: the PDF with pdf.js (fonts, sizes, positions), the Word file as XML |
 
 Every rule in [What it never does](#what-it-never-does) has a test named for it. Search `test/` for

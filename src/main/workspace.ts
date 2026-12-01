@@ -1798,10 +1798,19 @@ export class Workspace implements Omit<Bridge, 'subscribe'> {
           true,
           p.sourceUrl,
         );
+        // A second click while the first is still waiting queues nothing more: no second plan.
+        const waiting = this.store.pendingJob(plan.items[0]!, account.id);
+        if (waiting) {
+          this.log('library', 'pull.refresh_waiting', {}, { pullId, jobId: waiting });
+          return { jobId: waiting };
+        }
         this.store.tx(() => this.store.writeDraft(plan, true));
         this.store.approve(plan);
+        const jobId = this.store.pendingJob(plan.items[0]!, account.id);
+        this.log('library', 'pull.refresh_queued', {}, { pullId, jobId, accountId: account.id });
         this.scheduler.wake();
-        break;
+        this.changed();
+        return { jobId };
       }
     }
     this.changed();

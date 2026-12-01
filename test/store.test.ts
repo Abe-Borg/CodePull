@@ -635,6 +635,28 @@ test('plan approval rejects unresolved items, deduplicates pending work, keeps c
   assert.equal(db.plan(same.id).status, 'complete');
   assert.equal(jobFor(db, separate).status, 'queued');
 });
+test('a pull asked for again while one is waiting finds the waiting job, and a listed pull names its account', (t) => {
+  const { db } = workspace(t),
+    a = db.addAccount('A'),
+    b = db.addAccount('B');
+  const saved = result(a, 'Example source.');
+  db.tx(() => db.saveResult(saved));
+  assert.equal(db.pulls().find((p) => p.id === saved.id)?.accountId, a);
+  // Pull again from the library: a fresh pull with the account it was pulled with.
+  const again = draft(db, a, {}, true);
+  assert.equal(db.pendingJob(again.items[0]!, a), undefined, 'nothing waits before approval');
+  db.approve(again);
+  const waiting = db.pendingJob(again.items[0]!, a);
+  assert.equal(waiting, jobFor(db, again).id);
+  // The same section again, before the first has run: the same job, not a second one.
+  assert.equal(db.pendingJob(draft(db, a, {}, true).items[0]!, a), waiting);
+  // A pull that may reuse the library, or one with another account, is other work.
+  assert.equal(db.pendingJob(draft(db, a).items[0]!, a), undefined);
+  assert.equal(db.pendingJob(draft(db, b, {}, true).items[0]!, b), undefined);
+  // Once the job ends, nothing waits any more.
+  db.tx(() => db.finish(waiting!, 'cancelled', 'Cancelled by user.'));
+  assert.equal(db.pendingJob(again.items[0]!, a), undefined);
+});
 test("a deferred job's wait is judged on the queue's clock, not the computer's", (t) => {
   const fs = workspace(t),
     account = fs.db.addAccount('A');

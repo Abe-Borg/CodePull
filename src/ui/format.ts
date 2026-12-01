@@ -151,6 +151,53 @@ export function sameTarget(a: Target, b: Target) {
     (a.scope !== 'custom' || JSON.stringify(a.selection) === JSON.stringify(b.selection))
   );
 }
+/** The library's rows while the screen stays open, from `keepPlaces`. */
+export interface Places<T> {
+  /** The rows in the order the screen shows them. */
+  rows: T[];
+  /** Each pull just replaced by a newer pull of its section, and the pull that took its place. */
+  replaced: Map<string, string>;
+  /** Pulls that took an earlier pull's place while the screen was open, so out of date order. */
+  kept: Set<string>;
+}
+/**
+ * Where the library's rows go while the screen stays open. A section pulled again takes its
+ * earlier row's place instead of jumping to the top, so nothing moves under the user's mouse. Every
+ * other row is in the order given (newest first), so a pull new to the screen, such as one put back
+ * from the trash, goes before the next of them that follows it there. The screen starts from the
+ * given order each time it opens (`before` undefined).
+ */
+export function keepPlaces<T extends { id: string; target: Target }>(
+  before: Places<T> | undefined,
+  now: T[],
+): Places<T> {
+  const listed = new Set(now.map((p) => p.id));
+  const seen = new Set(before?.rows.map((p) => p.id));
+  const arrived = now.filter((p) => !seen.has(p.id));
+  const replaced = new Map<string, string>();
+  const order: string[] = [];
+  for (const old of before?.rows ?? []) {
+    if (listed.has(old.id)) {
+      order.push(old.id);
+      continue;
+    }
+    const next = arrived.find(
+      (p) => ![...replaced.values()].includes(p.id) && sameTarget(p.target, old.target),
+    );
+    if (next) {
+      replaced.set(old.id, next.id);
+      order.push(next.id);
+    }
+  }
+  const kept = new Set([...(before?.kept ?? [])].filter((id) => listed.has(id)));
+  for (const id of replaced.values()) kept.add(id);
+  for (const p of arrived.filter((p) => !kept.has(p.id))) {
+    const next = now.slice(now.indexOf(p) + 1).find((q) => !kept.has(q.id) && order.includes(q.id));
+    order.splice(next ? order.indexOf(next.id) : order.length, 0, p.id);
+  }
+  const byId = new Map(now.map((p) => [p.id, p]));
+  return { rows: order.map((id) => byId.get(id)!), replaced, kept };
+}
 /**
  * The pulls the queue still owes, each counted once. The job list holds a job that two plans share
  * once for each of them, so a count of its rows would count that pull twice.
