@@ -90,8 +90,12 @@ export function AccountsPage() {
                     </span>
                   </div>
                   <div className="muted">
-                    {a.checkedAt ? 'Last checked ' + dateTime(a.checkedAt) : 'Not checked yet'} ·{' '}
-                    {open ? plural(open, 'pull') + ' waiting or running' : 'No pulls waiting'}
+                    {a.status === 'ok' && a.confirmedAt
+                      ? 'Sign-in confirmed ' + dateTime(a.confirmedAt)
+                      : a.checkedAt
+                        ? 'Last checked ' + dateTime(a.checkedAt)
+                        : 'Not checked yet'}{' '}
+                    · {open ? plural(open, 'pull') + ' waiting or running' : 'No pulls waiting'}
                   </div>
                   <div className="muted">
                     Page loads: {pace.loadsLastHour} of {limits.maxPerHour} this hour · {pace.loadsToday}{' '}

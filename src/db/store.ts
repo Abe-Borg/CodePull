@@ -226,7 +226,7 @@ export class Store {
   }
   accounts(): Account[] {
     return this.all(
-      "SELECT a.*,s.state AS session_state,s.last_checked_at,s.last_failure_reason FROM accounts a LEFT JOIN sessions s ON s.account_id=a.id WHERE status!='disabled' ORDER BY is_default DESC,created_at",
+      "SELECT a.*,s.state AS session_state,s.last_checked_at,s.last_signed_in_at,s.last_failure_reason FROM accounts a LEFT JOIN sessions s ON s.account_id=a.id WHERE status!='disabled' ORDER BY is_default DESC,created_at",
     ).map((r) => ({
       id: str(r, 'id'),
       siteId: str(r, 'site_id'),
@@ -236,6 +236,8 @@ export class Store {
       // to need a sign-in stays that way until a page shows otherwise.
       status: r.session_state === 'unknown' && r.status === 'ok' ? 'unconfirmed' : str(r, 'status'),
       checkedAt: r.last_checked_at ? str(r, 'last_checked_at') : undefined,
+      confirmedAt:
+        r.session_state === 'signed_in' && r.last_signed_in_at ? str(r, 'last_signed_in_at') : undefined,
       sessionCheckReason: r.session_state === 'unknown' ? str(r, 'last_failure_reason') : undefined,
       hasSavedPassword: !!r.has_saved_password,
     }));
@@ -298,7 +300,25 @@ export class Store {
       }
     });
   }
-  session(id: string, state: string, reason: string) {
+  /**
+   * Record what a page showed about the account's sign-in. A page that proves nothing either way
+   * (`unknown`) does not undo a sign-in that a page proved earlier, while nothing since has said
+   * the account is signed out: a page showing a sign-in form records `signed_out`, a pull that met
+   * one marks the account expired, and clearing its browser data passes `forget`. Most of the
+   * site's pages hold no proof (its sign-out control sits in a closed menu), so without this every
+   * check on a code page would take back a confirmed sign-in. A stop is not a sign-out, so a
+   * stopped account keeps its proof for when the user resumes it.
+   */
+  session(id: string, state: string, reason: string, opts: { forget?: boolean } = {}) {
+    if (
+      state === 'unknown' &&
+      !opts.forget &&
+      this.one(
+        "SELECT 1 FROM sessions s JOIN accounts a ON a.id=s.account_id WHERE s.account_id=? AND s.state='signed_in' AND a.status IN ('ok','blocked')",
+        id,
+      )
+    )
+      return;
     const ts = now();
     this.run(
       'INSERT INTO sessions(account_id,state,last_checked_at,last_signed_in_at,last_failure_reason) VALUES(?,?,?,?,?) ON CONFLICT(account_id) DO UPDATE SET state=excluded.state,last_checked_at=excluded.last_checked_at,last_signed_in_at=COALESCE(excluded.last_signed_in_at,sessions.last_signed_in_at),last_failure_reason=excluded.last_failure_reason',

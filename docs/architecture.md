@@ -160,6 +160,17 @@ the site's own form (`signIn` in the site module, typed by `ElectronViewDriver.t
 [decision 4](adr/0004-secrets.md)) and runs the pull again. A refused password, a verification code,
 a human check, a third-party sign-in or a second sign-out within half an hour stops the account.
 
+Whether an account is signed in is read from the page (`inspectSession` in
+`src/sites/upcodes/session.ts`): a visible sign-out control, or the home page's account menu and
+personal welcome, proves it, and a sign-in form disproves it. Most code pages do neither, because the
+site keeps its sign-out control in a closed menu. While the user has an account window open,
+`watchSignIn` reads the page every two seconds once it is read in, even while its pictures are still
+arriving (`pageReady`, not `isLoading`). `Store.session` records each result, but a read that proves
+nothing does not take back a sign-in proved earlier while the account is usable or stopped: a stop is
+not a sign-out. A sign-in form, a pull that met one (the account is marked expired), or clearing the
+account's browser data (`forget`) ends that proof. The Accounts screen shows when it was proved
+(`Account.confirmedAt`).
+
 ## Where Claude fits
 
 `src/agent/runtime.ts` runs a tool loop against the Anthropic API. The tools are defined in

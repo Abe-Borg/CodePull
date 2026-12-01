@@ -50,7 +50,7 @@ It runs on Windows, macOS and Linux. Windows is the main target.
 - **Pulls whole sections, word for word.** The text comes from the page and from nowhere else. No
   model writes, completes or corrects it. Italic amendments, bracketed agency tags, list markers,
   notes, exceptions and tables are kept as printed, including any misspelling on the page.
-- **Keeps the page's formatting.** A defined term such as _public way_ stays one italic run, plural
+- **Keeps the page's formatting.** A defined term such as *public way* stays one italic run, plural
   included. Mixed fractions (1¹/₂), units (m², ft³) and marks (®, ™) keep their superscripts and
   subscripts, in text and in tables, and characters such as ½ or m² stay as printed, without pushing
   their line apart from the lines around it. An amended heading, list number or titled paragraph
@@ -164,8 +164,8 @@ To get an installer instead of running from source, see
 
 ### Try it with no account and no key
 
-Open **New request** and choose **Open sample pull**. It opens § 210.7 of a made-up _Field Recording
-Handbook_, so you can see a pull, its checks and its exports without touching any site.
+Open **New request** and choose **Open sample pull**. It opens § 210.7 of a made-up *Field Recording
+Handbook*, so you can see a pull, its checks and its exports without touching any site.
 
 ### Update to a new version
 
@@ -207,6 +207,12 @@ The **New request** screen shows a short checklist. Do the two steps once.
    app can see you are signed in. Choose **Done**. To let the app sign in again by itself when UpCodes
    signs you out, choose **Save password…** on the account and enter your UpCodes email and password.
    This is optional; see [Saved passwords](#saved-passwords).
+
+   Once the app has seen you signed in, the account shows **Signed in** and **Sign-in confirmed** with
+   the time, and stays that way until a page shows UpCodes' sign-in form, a pull meets one, or you
+   clear the account's browser data. Most code pages hold no proof either way, because UpCodes keeps
+   its sign-out link in a closed menu, so **Done** or **Check now** on a code page leaves the account
+   as it is.
 2. **Anthropic API key (optional).** In **Settings → Claude**, paste a key and choose **Save key**. The
    app lists the Claude models your key can use and picks one for requests and one for project plans.
    You can change both. Without a key you can still pull by section number or page address, and use
@@ -237,12 +243,12 @@ working, or waiting for your answer, stays listed however many newer ones there 
 
 On **New request**, choose **Quick pull**. There are three ways to say what you want.
 
-| You have                                               | Do this                                                                                     | Uses Claude |
-| ------------------------------------------------------ | ------------------------------------------------------------------------------------------- | ----------- |
-| The section number and the code                        | Choose **Enter exact section** and fill in jurisdiction, code, edition and section          | No          |
-| The page address                                       | Paste the UpCodes viewer address, with or without `#695.3` on the end, into the request box | No          |
-| A short exact request for a code the app already knows | Type it, for example `CEC 2022 695.3`                                                       | No          |
-| A description                                          | Type it: "fire pump power sources in the California Electrical Code 2022"                   | Yes         |
+| You have | Do this | Uses Claude |
+|---|---|---|
+| The section number and the code | Choose **Enter exact section** and fill in jurisdiction, code, edition and section | No |
+| The page address | Paste the UpCodes viewer address, with or without `#695.3` on the end, into the request box | No |
+| A short exact request for a code the app already knows | Type it, for example `CEC 2022 695.3` | No |
+| A description | Type it: "fire pump power sources in the California Electrical Code 2022" | Yes |
 
 Then pick the **Source account**, choose **PDF** or **PDF and Word document**, and choose **Start**.
 
@@ -286,8 +292,8 @@ When the pull is done, choose **Open pull** to see the section, its checks and i
 - **Scope.** A whole section with all its subsections is the default. You can ask for one subsection,
   such as `695.4(B)`, a whole article or a whole chapter. A whole chapter (or appendix, by its letter)
   is one document; a very long chapter is given more time to read.
-- **Text basis.** _As adopted by the jurisdiction_ is the jurisdiction's own text, amendments
-  included. _Model code text_ is the unamended model code. The app accepts a page as model text only
+- **Text basis.** *As adopted by the jurisdiction* is the jurisdiction's own text, amendments
+  included. *Model code text* is the unamended model code. The app accepts a page as model text only
   when the page's own banner says the code is adopted **without** amendments, and it records that
   banner as printed.
 - **Pull again even if the section is already in the library.** Otherwise a saved copy is reused and
@@ -300,8 +306,8 @@ occupancy, size, and the systems involved, and choose **Start**.
 
 Claude reads the notes and drafts a plan. Nothing is pulled yet. Open it from **Project plans**.
 
-- **Project facts.** Each fact is marked _Stated_ (with your own words quoted), _Inferred_ (Claude
-  worked it out; check it) or _Unknown_. A quote you did not write is never shown as yours.
+- **Project facts.** Each fact is marked *Stated* (with your own words quoted), *Inferred* (Claude
+  worked it out; check it) or *Unknown*. A quote you did not write is never shown as yours.
 - **Sections.** Each has one line saying why it is there, and shows whether the library already holds
   it and from what date. Untick what you do not want. Choose **Add section** to add your own.
 - **Cross-references.** Set how many levels to follow, how many sections one section may add, and how
@@ -319,14 +325,14 @@ Choose **Save draft** to keep it, or **Approve & run** to send its sections to t
 tells you first how many page loads that is and about how long it will take at your pacing. When the
 pulls are done, choose **Export bundle** and pick a folder. You get:
 
-| File                         | What it holds                                                                                                                                                                                                                                                                                                     |
-| ---------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `pdf/` and `docx/`           | One document per section, with its `.pull.json`                                                                                                                                                                                                                                                                   |
-| `INDEX.md`, `INDEX.csv`      | Every section with its reason, status, pull date, account, source address, page count and PDF checksum. For a whole code, `INDEX.md` also lists every chapter in order as TEXT, RESERVED or GAP, with its pages, check result, file and checksum, and the files are named in the contents' order (`01-…`, `02-…`) |
-| `GAPS.md`                    | What stopped, failed or was not pulled, chapters printed as reserved, chapters the site does not host, what needs review, gaps inside pulls, sections reused from the library, and cross-references that were not followed, with the reason                                                                       |
-| `FACTS.md`                   | The project facts, your notes as entered, and open questions                                                                                                                                                                                                                                                      |
-| `manifest.json`              | The same record for software: limits, counts, checksums, where each section starts in the combined PDF, and for a whole code each chapter's status, source address, pull date, adoption banner as printed, check result, gap count, pages and checksum                                                            |
-| `COMBINED-with-contents.pdf` | Every section document in one file, in plan order, after a contents page CodePull makes. Bookmarked by section                                                                                                                                                                                                    |
+| File | What it holds |
+|---|---|
+| `pdf/` and `docx/` | One document per section, with its `.pull.json` |
+| `INDEX.md`, `INDEX.csv` | Every section with its reason, status, pull date, account, source address, page count and PDF checksum. For a whole code, `INDEX.md` also lists every chapter in order as TEXT, RESERVED or GAP, with its pages, check result, file and checksum, and the files are named in the contents' order (`01-…`, `02-…`) |
+| `GAPS.md` | What stopped, failed or was not pulled, chapters printed as reserved, chapters the site does not host, what needs review, gaps inside pulls, sections reused from the library, and cross-references that were not followed, with the reason |
+| `FACTS.md` | The project facts, your notes as entered, and open questions |
+| `manifest.json` | The same record for software: limits, counts, checksums, where each section starts in the combined PDF, and for a whole code each chapter's status, source address, pull date, adoption banner as printed, check result, gap count, pages and checksum |
+| `COMBINED-with-contents.pdf` | Every section document in one file, in plan order, after a contents page CodePull makes. Bookmarked by section |
 
 The combined PDF holds each section's verified pages unchanged, so each section keeps its own page
 numbers. The contents page lists the section numbers and headings, the code each is from, and the page
@@ -357,14 +363,14 @@ reissued. Use it after an update that improves how documents are made.
 
 Approved pulls go to **Pull queue**. Each account works through its own pulls, one at a time.
 
-| State                                                           | Meaning                                                                                                    |
-| --------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
-| Waiting                                                         | In line for its account, or held by pacing                                                                 |
-| Finding the page / Reading the section / Checking the documents | Running                                                                                                    |
-| Done                                                            | Saved in the library. **Open pull** shows it                                                               |
-| Needs attention                                                 | Stopped for a reason only you can deal with. It is never retried by itself                                 |
-| Failed                                                          | A network or server fault that lasted through three tries, or an unexpected fault. Nothing else is retried |
-| Cancelled                                                       | You cancelled it                                                                                           |
+| State | Meaning |
+|---|---|
+| Waiting | In line for its account, or held by pacing |
+| Finding the page / Reading the section / Checking the documents | Running |
+| Done | Saved in the library. **Open pull** shows it |
+| Needs attention | Stopped for a reason only you can deal with. It is never retried by itself |
+| Failed | A network or server fault that lasted through three tries, or an unexpected fault. Nothing else is retried |
+| Cancelled | You cancelled it |
 
 Pulls are listed plan by plan, the newest plan first, each in its own order, so a whole code reads
 chapter by chapter. A pull that several plans wait on is listed once and says how many plans wait on
@@ -378,17 +384,17 @@ export, a capture or another action is still running.
 
 ### When a pull needs attention
 
-| Shown as                                   | What happened                                                                                                                                                                                                                                                                                             | What to do                                                                                                                                                                                                                                                                                                                       |
-| ------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Sign-in expired                            | The page asked you to sign in, and no saved password signed it in again                                                                                                                                                                                                                                   | **Sign in**, then **Done**. The pull continues. With a saved password you see this only when that sign-in did not work: a refused password, a verification code, a sign-in through Google, Microsoft or Apple, or a second sign-out within half an hour. The pull says which                                                     |
-| Subscription needed                        | The account cannot view that page                                                                                                                                                                                                                                                                         | Check the subscription. The app will not buy anything                                                                                                                                                                                                                                                                            |
-| Human check                                | The site asked for verification                                                                                                                                                                                                                                                                           | Open the account window, complete it yourself, then **Resume**. Every account waits until you do                                                                                                                                                                                                                                 |
-| Asked to slow down                         | The site sent a rate-limit response                                                                                                                                                                                                                                                                       | Wait a while, then **Resume**. Every account waits until you do                                                                                                                                                                                                                                                                  |
-| Section not found                          | The section is not printed on the pages the app opened                                                                                                                                                                                                                                                    | Check the number, or start a new request with the page address. With an API key, Claude is asked once to find the page before this is shown, and, if you allow it, to look at a screenshot of it                                                                                                                                 |
-| Page not recognised                        | The page did not look the way the reader expects, or it takes text away at the top as it is scrolled, so it never holds the whole chapter at once                                                                                                                                                         | With **Let Claude look at the page** on, Claude tries to find the section on a screenshot first. Otherwise **Capture by hand**, or export diagnostics (see below). The stop says when the screenshot fallback could have helped. A page that takes text away is never read in pieces: pull a smaller part, or capture it by hand |
-| Check failed                               | The page was read, but the PDF or Word document made from it did not read back the same, so nothing was saved. The pull says which document, which page of it, which block and which character differ: for example "the page has a letter where the PDF has a hyphen (U+002D)". It never repeats the text | **Retry** reads the same page and ends the same way, so it helps only after an update. Use **Settings → Advanced → Export diagnostics** and send it with the message; the log holds the same details. **Capture by hand** of a smaller part can get you the rest of the section meanwhile                                        |
-| Network problem                            | No connection, or a server fault, after three tries                                                                                                                                                                                                                                                       | Check the connection, then **Retry**                                                                                                                                                                                                                                                                                             |
-| Failed: "The page did not answer CodePull" | The page loaded, but did not answer the app's reading code within its time limit: its own scripts were busy, or it never finished loading. This is not the connection, so it is not tried again by itself                                                                                                 | **Retry** loads the page afresh. If it repeats, open the account window and look at the page                                                                                                                                                                                                                                     |
+| Shown as | What happened | What to do |
+|---|---|---|
+| Sign-in expired | The page asked you to sign in, and no saved password signed it in again | **Sign in**, then **Done**. The pull continues. With a saved password you see this only when that sign-in did not work: a refused password, a verification code, a sign-in through Google, Microsoft or Apple, or a second sign-out within half an hour. The pull says which |
+| Subscription needed | The account cannot view that page | Check the subscription. The app will not buy anything |
+| Human check | The site asked for verification | Open the account window, complete it yourself, then **Resume**. Every account waits until you do |
+| Asked to slow down | The site sent a rate-limit response | Wait a while, then **Resume**. Every account waits until you do |
+| Section not found | The section is not printed on the pages the app opened | Check the number, or start a new request with the page address. With an API key, Claude is asked once to find the page before this is shown, and, if you allow it, to look at a screenshot of it |
+| Page not recognised | The page did not look the way the reader expects, or it takes text away at the top as it is scrolled, so it never holds the whole chapter at once | With **Let Claude look at the page** on, Claude tries to find the section on a screenshot first. Otherwise **Capture by hand**, or export diagnostics (see below). The stop says when the screenshot fallback could have helped. A page that takes text away is never read in pieces: pull a smaller part, or capture it by hand |
+| Check failed | The page was read, but the PDF or Word document made from it did not read back the same, so nothing was saved. The pull says which document, which page of it, which block and which character differ: for example "the page has a letter where the PDF has a hyphen (U+002D)". It never repeats the text | **Retry** reads the same page and ends the same way, so it helps only after an update. Use **Settings → Advanced → Export diagnostics** and send it with the message; the log holds the same details. **Capture by hand** of a smaller part can get you the rest of the section meanwhile |
+| Network problem | No connection, or a server fault, after three tries | Check the connection, then **Retry** |
+| Failed: "The page did not answer CodePull" | The page loaded, but did not answer the app's reading code within its time limit: its own scripts were busy, or it never finished loading. This is not the connection, so it is not tried again by itself | **Retry** loads the page afresh. If it repeats, open the account window and look at the page |
 
 An account that is stopped stays stopped until you choose **Resume account**. Opening and closing its
 window, or checking its sign-in, does not clear a stop.
@@ -654,15 +660,15 @@ project notes and drafting a plan; one bounded search for a page when a section 
 if you allow it, looking at a screenshot of a page the reader could not place. Pulling by section
 number or page address never uses it.
 
-| Sent to Anthropic                                                     | When                                                                    |
-| --------------------------------------------------------------------- | ----------------------------------------------------------------------- |
-| Your request, or your project notes                                   | Always, when you use Claude                                             |
-| Code names, editions, section numbers, counts, warnings               | Always                                                                  |
-| Heading titles of a pulled section                                    | At the default setting, **Outlines**                                    |
-| Short excerpts of saved text, up to 800 characters at a time          | Only at **Outlines and short excerpts**                                 |
-| Screenshots of a page the reader could not place, with numbered marks | Only with **Let Claude look at the page** on. They show code text       |
-| Whole sections as text                                                | Never                                                                   |
-| Your API key, saved passwords, cookies, page addresses                | Never. A request that contains a credential is refused before it leaves |
+| Sent to Anthropic | When |
+|---|---|
+| Your request, or your project notes | Always, when you use Claude |
+| Code names, editions, section numbers, counts, warnings | Always |
+| Heading titles of a pulled section | At the default setting, **Outlines** |
+| Short excerpts of saved text, up to 800 characters at a time | Only at **Outlines and short excerpts** |
+| Screenshots of a page the reader could not place, with numbered marks | Only with **Let Claude look at the page** on. They show code text |
+| Whole sections as text | Never |
+| Your API key, saved passwords, cookies, page addresses | Never. A request that contains a credential is refused before it leaves |
 
 Claude cannot open an address, type or sign in. It names pages by references the app gives it, and on
 a screenshot it can only point at the numbers the app drew.
@@ -721,11 +727,11 @@ asked about one pull only when the app cannot place it, and then only twice at m
 So what Claude can cost on one pull has a ceiling, and a large queue's ceiling is that times the pulls
 still to run. While pulls are waiting or running, **Pull queue** shows a **Claude cost** panel:
 
-| Figure                   | What it is                                                                                                                     |
-| ------------------------ | ------------------------------------------------------------------------------------------------------------------------------ |
-| **Spent so far**         | What Claude has cost on these pulls, with the tokens. It grows as each reply is recorded, while the queue runs                 |
-| **Likely for the rest**  | The pulls still to run times what Claude cost per pull over your last 200 finished pulls. Shown once at least 10 have finished |
-| **At most for the rest** | The pulls still to run times the ceiling for one pull: the search, plus the look at the page when it is on                     |
+| Figure | What it is |
+|---|---|
+| **Spent so far** | What Claude has cost on these pulls, with the tokens. It grows as each reply is recorded, while the queue runs |
+| **Likely for the rest** | The pulls still to run times what Claude cost per pull over your last 200 finished pulls. Shown once at least 10 have finished |
+| **At most for the rest** | The pulls still to run times the ceiling for one pull: the search, plus the look at the page when it is on |
 
 The panel covers every plan and request that still has pulls open, or only one plan when you filter
 the queue by plan. A line under the figures shows each pull Claude is working on now and what it has
@@ -758,7 +764,7 @@ look-at-the-page switch as you choose them.
 - **Anthropic API key**: save, replace, remove. **Refresh models** asks Anthropic again which models
   your key can use.
 - **Model for requests** and **Model for project plans**: picked from that list.
-- **Text sharing**: _Nothing from pages_, _Outlines_ (default) or _Outlines and short excerpts_.
+- **Text sharing**: *Nothing from pages*, *Outlines* (default) or *Outlines and short excerpts*.
 - **Let Claude look at the page when CodePull cannot find a section on it.** Off by default. See
   [When the reader cannot place a section](#when-the-reader-cannot-place-a-section-claude-looks-at-the-page).
 - **Limits for one piece of work**. Tokens are not capped for your requests and plans: each call to
@@ -767,10 +773,10 @@ look-at-the-page switch as you choose them.
   line under them shows the most Claude can cost on one queued pull with the selected model (see
   [What the queue costs](#what-the-queue-costs-in-claude)).
 
-| Limit                         | Default     | Range   | What it means                                                                                                                                         |
-| ----------------------------- | ----------- | ------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Steps for one request         | 14          | 2 to 40 | One step is one call to Claude: it reads what its tools found and decides what to do next. A quick pull usually takes 3 to 6                          |
-| Steps for one project plan    | 24          | 2 to 60 | A plan takes more: reading the notes, recording the facts, checking each code, then drafting                                                          |
+| Limit | Default | Range | What it means |
+|---|---|---|---|
+| Steps for one request | 14 | 2 to 40 | One step is one call to Claude: it reads what its tools found and decides what to do next. A quick pull usually takes 3 to 6 |
+| Steps for one project plan | 24 | 2 to 60 | A plan takes more: reading the notes, recording the facts, checking each code, then drafting |
 | Largest plan Claude may draft | 30 sections | 1 to 60 | The most sections Claude may put in one plan. Sections past it are left out and Claude is told which. You review every item before anything is pulled |
 
 A request also pauses to ask after 15 minutes of work. Time spent waiting for your answer does not
@@ -787,14 +793,14 @@ count.
 These apply to each account by itself. You can lower them freely. You cannot raise them past the hard
 limits.
 
-| Setting                            | Default        | Hard limit          |
-| ---------------------------------- | -------------- | ------------------- |
-| Shortest wait between page loads   | 12 seconds     | Never less than 6   |
-| Extra random wait                  | 0 to 8 seconds | Up to 120           |
-| Most page loads in an hour         | 40             | Never more than 120 |
-| Most page loads in a day           | 250            | Never more than 600 |
-| Pause between sections on one page | 1.5 seconds    | Never less than 0.5 |
-| Accounts pulling at the same time  | 2              | Never more than 4   |
+| Setting | Default | Hard limit |
+|---|---|---|
+| Shortest wait between page loads | 12 seconds | Never less than 6 |
+| Extra random wait | 0 to 8 seconds | Up to 120 |
+| Most page loads in an hour | 40 | Never more than 120 |
+| Most page loads in a day | 250 | Never more than 600 |
+| Pause between sections on one page | 1.5 seconds | Never less than 0.5 |
+| Accounts pulling at the same time | 2 | Never more than 4 |
 
 ### Library
 
@@ -831,15 +837,15 @@ limits.
 
 Everything is on your computer, in the app's data folder. On Windows that is `%APPDATA%\CodePull`.
 
-| What                                                                          | Where                             |
-| ----------------------------------------------------------------------------- | --------------------------------- |
-| Plans, the queue, the library index, the activity log                         | `app.db`                          |
-| Documents and the saved section trees                                         | `artifacts\`                      |
-| Pictures of figures and equations, beside each tree, named by checksum        | `artifacts\<year>\<pull>\images\` |
-| Pictures of the source for flagged blocks, for review in the app only         | `artifacts\<year>\<pull>\review\` |
-| Anthropic API key, encrypted                                                  | `anthropic-key.bin`               |
-| Saved site passwords, encrypted by the operating system, one file per account | `site-passwords\`                 |
-| Your site sign-in for each account                                            | `Partitions\acct-…`               |
+| What | Where |
+|---|---|
+| Plans, the queue, the library index, the activity log | `app.db` |
+| Documents and the saved section trees | `artifacts\` |
+| Pictures of figures and equations, beside each tree, named by checksum | `artifacts\<year>\<pull>\images\` |
+| Pictures of the source for flagged blocks, for review in the app only | `artifacts\<year>\<pull>\review\` |
+| Anthropic API key, encrypted | `anthropic-key.bin` |
+| Saved site passwords, encrypted by the operating system, one file per account | `site-passwords\` |
+| Your site sign-in for each account | `Partitions\acct-…` |
 
 The database and documents are ordinary files, protected by your Windows account and nothing more.
 They hold code text you are licensed to read. They hold no passwords.
@@ -889,8 +895,11 @@ where `<n>` is the number of the last update the old version applied. Things to 
   `page.requests_failed` in `logs.jsonl`: each entry gives the host, the error and the kind of
   resource (never a path). If the kind is `image` and the host is one the code's own figures come
   from, those figures arrive as gaps; ask whoever runs the network to trust or allow that host.
-- **Sign-in is not noticed.** Open the site's user menu in the account window, leave it open, and
-  choose **Done**. The Accounts screen shows the result and the reason.
+- **Sign-in is not noticed.** Open UpCodes' home page in the account window and wait a few seconds for
+  the toolbar to say you are signed in. If it does not, open the site's user menu, leave it open for a
+  few seconds, and choose **Done**. The Accounts screen shows the result and the reason. Once the sign-in
+  is noticed it stays noticed: a later check on a code page, which holds no proof either way, does not
+  take it back.
 - **A screen says it could not be shown.** Nothing was changed. Choose **Try again**, or go to another
   screen: the others keep working. If it comes back, use **Settings → Advanced → Export diagnostics**
   and keep the line under "Details".
@@ -915,17 +924,17 @@ test:fidelity`.
 The app checks never touch the network. They run against a synthetic code site built into the tests,
 with invented text, and against a recorded Claude.
 
-| Check                     | What it proves                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
-| ------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `npm run smoke`           | The app starts, the screens mount, the database and key storage work                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
-| `npm run test:golden`     | Documents made from the sample match the reference layout                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
-| `npm run test:browser`    | The page reader: headings, lists, tables, amendments, gaps, selection, session and stop detection, navigation rules, two accounts kept apart, and a code's contents in order, with entries that have no page                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
-| `npm run test:automation` | Pulls through the queue: finding pages, pacing, chapter reuse, every stop, signing in again with a saved password (also on a sign-in page still loading a slow picture, and stopping on a refused password, a verification code or a repeat sign-out), capture by hand, a whole code chapter by chapter with its chapter index (an annex the contents list with no page included), crash recovery                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
-| `npm run test:batch`      | Twenty sections on one account, paused and closed twice mid-run, and a combined PDF of all twenty                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
-| `npm run test:visual`     | The screenshot fallback with a recorded Claude: numbered marks, refused links, a linked chapter, a wrong start refused by the reader, the pull saved for review                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
-| `npm run test:workflow`   | The whole product with a recorded Claude: request, question, project plan, approval, cross-references, bundle and its combined PDF, a reissue pass that loads no page, library pulls combined into one PDF and into a folder (order, records, the same bytes twice, a name that cannot become a path), and deleting all content while the key, settings, accounts and sign-ins stay                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
-| `npm run test:review`     | The screens, including saving and forgetting a password, ticking library pulls (Shift ranges, ticks kept through a search) and combining them (code order, a subsection flagged inside its section, a row moved by hand, the saved file), the screenshot-fallback switch, a whole code drafted with its estimate, the home lists folded and cleared, the brand and breadcrumb leading home, and checking for updates against a recorded GitHub (a check that cannot connect, the latest version, a newer release and its download page)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
-| `npm run test:fidelity`   | What the page prints is what the documents print: the formatting checklist, keep-with-next pagination (equations kept with their "For SI:" and "where" lines), figures and equations as pictures (never with a fixed bar drawn over them), whole chapters and appendices, pages that load as they are scrolled (and one that takes text away, refused), a page read while a slow picture is still arriving (a section waiting only for its own picture, and a new load during capture stopping the pull), reproducible documents and a reissue pass, review pictures, site chrome inside a section, table cell alignment, wide, long and spanned tables, characters that print nothing (soft hyphens in table cells and captions among them, also in a tree read before they were left out), a picture taller than a page printed whole on one, a chapter with no numbered sections read to its end, a chapter that reads as its heading alone never saved as a clean pull, and a page's failed requests recorded by host. Each document is read back: the PDF with pdf.js (fonts, sizes, positions), the Word file as XML |
+| Check | What it proves |
+|---|---|
+| `npm run smoke` | The app starts, the screens mount, the database and key storage work |
+| `npm run test:golden` | Documents made from the sample match the reference layout |
+| `npm run test:browser` | The page reader: headings, lists, tables, amendments, gaps, selection, session and stop detection, navigation rules, two accounts kept apart, and a code's contents in order, with entries that have no page |
+| `npm run test:automation` | Pulls through the queue: a sign-in noticed while the page it lands on is still loading a picture, and kept through checks on code pages; finding pages, pacing, chapter reuse, every stop, signing in again with a saved password (also on a sign-in page still loading a slow picture, and stopping on a refused password, a verification code or a repeat sign-out), capture by hand, a whole code chapter by chapter with its chapter index (an annex the contents list with no page included), crash recovery |
+| `npm run test:batch` | Twenty sections on one account, paused and closed twice mid-run, and a combined PDF of all twenty |
+| `npm run test:visual` | The screenshot fallback with a recorded Claude: numbered marks, refused links, a linked chapter, a wrong start refused by the reader, the pull saved for review |
+| `npm run test:workflow` | The whole product with a recorded Claude: request, question, project plan, approval, cross-references, bundle and its combined PDF, a reissue pass that loads no page, library pulls combined into one PDF and into a folder (order, records, the same bytes twice, a name that cannot become a path), and deleting all content while the key, settings, accounts and sign-ins stay |
+| `npm run test:review` | The screens, including saving and forgetting a password, ticking library pulls (Shift ranges, ticks kept through a search) and combining them (code order, a subsection flagged inside its section, a row moved by hand, the saved file), the screenshot-fallback switch, a whole code drafted with its estimate, the home lists folded and cleared, the brand and breadcrumb leading home, and checking for updates against a recorded GitHub (a check that cannot connect, the latest version, a newer release and its download page) |
+| `npm run test:fidelity` | What the page prints is what the documents print: the formatting checklist, keep-with-next pagination (equations kept with their "For SI:" and "where" lines), figures and equations as pictures (never with a fixed bar drawn over them), whole chapters and appendices, pages that load as they are scrolled (and one that takes text away, refused), a page read while a slow picture is still arriving (a section waiting only for its own picture, and a new load during capture stopping the pull), reproducible documents and a reissue pass, review pictures, site chrome inside a section, table cell alignment, wide, long and spanned tables, characters that print nothing (soft hyphens in table cells and captions among them, also in a tree read before they were left out), a picture taller than a page printed whole on one, a chapter with no numbered sections read to its end, a chapter that reads as its heading alone never saved as a clean pull, and a page's failed requests recorded by host. Each document is read back: the PDF with pdf.js (fonts, sizes, positions), the Word file as XML |
 
 Every rule in [What it never does](#what-it-never-does) has a test named for it. Search `test/` for
 `rule_R`.
@@ -943,21 +952,21 @@ systems.
 
 ## How the code is organized
 
-| Folder         | What is in it                                                                                                                                                                    |
-| -------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `src/main`     | Start-up, the operations the screens can call, the library and bundles, saved site passwords, logging, the update check                                                          |
-| `src/ui`       | The screens. They have no network access and no file access                                                                                                                      |
-| `src/browser`  | Account windows, navigation rules, pacing                                                                                                                                        |
-| `src/sites`    | The contract a code site must meet, and the UpCodes module                                                                                                                       |
-| `src/extract`  | The page reader, the builder that turns lines into a section tree, and the screenshot marks                                                                                      |
+| Folder | What is in it |
+|---|---|
+| `src/main` | Start-up, the operations the screens can call, the library and bundles, saved site passwords, logging, the update check |
+| `src/ui` | The screens. They have no network access and no file access |
+| `src/browser` | Account windows, navigation rules, pacing |
+| `src/sites` | The contract a code site must meet, and the UpCodes module |
+| `src/extract` | The page reader, the builder that turns lines into a section tree, and the screenshot marks |
 | `src/document` | The section tree, PDF and Word rendering (pictures, fitted tables, keep-with-next), verification, reproducible output, the combined PDF of a bundle or of pulls from the library |
-| `src/pull`     | The pull procedure: find the page, read, verify, stage; a reserved chapter ends here with no document                                                                            |
-| `src/queue`    | The scheduler                                                                                                                                                                    |
-| `src/agent`    | The Claude tool loop: prompts, tools, limits, safety checks, and the screenshot fallback's navigator                                                                             |
-| `src/db`       | The database and its migrations                                                                                                                                                  |
-| `assets`       | The system prompt, site notes, model preferences, price list                                                                                                                     |
-| `test`         | Unit tests, app checks, the synthetic site                                                                                                                                       |
-| `docs`         | Architecture, decisions, site access, validation, user guide                                                                                                                     |
+| `src/pull` | The pull procedure: find the page, read, verify, stage; a reserved chapter ends here with no document |
+| `src/queue` | The scheduler |
+| `src/agent` | The Claude tool loop: prompts, tools, limits, safety checks, and the screenshot fallback's navigator |
+| `src/db` | The database and its migrations |
+| `assets` | The system prompt, site notes, model preferences, price list |
+| `test` | Unit tests, app checks, the synthetic site |
+| `docs` | Architecture, decisions, site access, validation, user guide |
 
 Further reading:
 
@@ -973,14 +982,14 @@ Further reading:
 
 Each of these is optional or later work in the plan this app was built from.
 
-| Not built                                                                           | What happens instead                                                                                                                                                                                                                                                         |
-| ----------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| A picture of the source beside every block of every pull                            | Pictures are kept only for blocks a check flags. For the rest, compare with the page yourself. The source address is one click away                                                                                                                                          |
-| A figure taller or wider than the account window                                    | It stays a gap. Capture by hand with the window enlarged, or compare with the page                                                                                                                                                                                           |
-| Reading a page that keeps only a window of itself, taking text away as more arrives | The pull stops and says so. Pull a smaller part, or capture it by hand                                                                                                                                                                                                       |
-| Automatic updates                                                                   | **Settings → About → Check for updates** says when a newer version is out and opens its download page. Downloading and running the installer is yours to do: the installer is not signed, so the app does not install anything by itself, and it never checks unless you ask |
-| A signed installer                                                                  | Windows SmartScreen warns the first time. Signing needs a code-signing certificate bought in your name or your company's                                                                                                                                                     |
-| One Word file of combined pulls                                                     | **Combine into one PDF…** makes one PDF. Its **A folder** choice holds each section's Word document, one per section                                                                                                                                                         |
-| Saved selections of library pulls                                                   | Tick the pulls again, or put the sections in a plan, which keeps them together and can be exported again                                                                                                                                                                     |
-| Encryption of the library                                                           | Files are protected by your operating-system account                                                                                                                                                                                                                         |
-| A second code site                                                                  | The contract is in place. See [Adding a code site](docs/adding-a-site.md)                                                                                                                                                                                                    |
+| Not built | What happens instead |
+|---|---|
+| A picture of the source beside every block of every pull | Pictures are kept only for blocks a check flags. For the rest, compare with the page yourself. The source address is one click away |
+| A figure taller or wider than the account window | It stays a gap. Capture by hand with the window enlarged, or compare with the page |
+| Reading a page that keeps only a window of itself, taking text away as more arrives | The pull stops and says so. Pull a smaller part, or capture it by hand |
+| Automatic updates | **Settings → About → Check for updates** says when a newer version is out and opens its download page. Downloading and running the installer is yours to do: the installer is not signed, so the app does not install anything by itself, and it never checks unless you ask |
+| A signed installer | Windows SmartScreen warns the first time. Signing needs a code-signing certificate bought in your name or your company's |
+| One Word file of combined pulls | **Combine into one PDF…** makes one PDF. Its **A folder** choice holds each section's Word document, one per section |
+| Saved selections of library pulls | Tick the pulls again, or put the sections in a plan, which keeps them together and can be exported again |
+| Encryption of the library | Files are protected by your operating-system account |
+| A second code site | The contract is in place. See [Adding a code site](docs/adding-a-site.md) |

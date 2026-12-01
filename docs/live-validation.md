@@ -30,6 +30,7 @@ is pulling** ticked in Settings, so you see what it opens.
 |---|---|
 | The sign-in page loads in the account window | Yes. If you are sent to an identity provider that will not open, note its host name. It needs adding to `loginAllowedHosts` in `src/sites/upcodes/urls.ts` |
 | After you sign in, the toolbar says you are signed in | Within a few seconds. If it does not, open the site's user menu, leave it open and choose Done. The Accounts screen then shows the result and the reason |
+| Once signed in, let a pull run, then open the account window on the code page it left and choose Done, then Check now | The account still shows **Signed in** and **Sign-in confirmed** with the earlier time, not "Sign-in not confirmed" |
 | A link to pricing or sign-up does nothing | Yes. The toolbar says the address is outside the supported pages |
 
 ## 2. One section you know well

@@ -137,9 +137,24 @@ async function exercise() {
     await ws.job('cancel', jobFor(await ws.state(), waiting).id);
 
     // Sign in by hand, once. The app only watches for the result and says when it sees it.
+    a.state.expired = true; // the window opens on the signed-out home page
     await ws.account('open', A.id);
-    await until('sign-in to be noticed', (s) => s.accounts.find((x) => x.id === A.id).status === 'ok');
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    assert.equal((await ws.state()).accounts.find((x) => x.id === A.id).status, 'needs_login');
+    // The sign-in lands on the home page, whose picture is slow to arrive. The page is read in and
+    // showing, so the watcher reads it now rather than once the picture has come.
+    a.state.expired = false;
+    a.state.homePictureMs = 15_000;
+    const landing = ws.driver.show(A.id, 'Account A', fixture.origin + '/home').catch(() => {});
+    await until(
+      'sign-in to be noticed',
+      (s) => s.accounts.find((x) => x.id === A.id).status === 'ok',
+      10_000,
+    );
+    assert.ok(ws.driver.isLoading(A.id), 'noticed while the home page was still loading its picture');
+    a.state.homePictureMs = 0;
     assert.ok(store.logs().some((row) => row.event === 'session.confirmed'));
+    assert.ok((await ws.state()).accounts.find((x) => x.id === A.id).confirmedAt);
     assert.equal(
       await ws.driver.evaluate(A.id, () => document.querySelectorAll('input').length),
       0,
@@ -148,6 +163,9 @@ async function exercise() {
     assert.equal(a.state.requests.filter((p) => p.startsWith('/viewer/')).length, 0);
     await ws.account('done', A.id);
     assert.equal((await ws.state()).accounts.find((x) => x.id === A.id).status, 'ok');
+    // Done on the home page proves the sign-in again.
+    const confirmedAt = (await ws.state()).accounts.find((x) => x.id === A.id).confirmedAt;
+    assert.ok(confirmedAt);
 
     // 1. An exact viewer address: one page load, no contents page, a verified pull.
     const runId = await ws.startRun({
@@ -160,8 +178,23 @@ async function exercise() {
     const first = (await ws.state()).runs.find((r) => r.id === runId);
     assert.equal(first.usage.iterations, 0);
     const job1 = await finished(first.planId);
+    await landing;
     assert.deepEqual(viewerLoads(a), [fixture.chapter6]);
     assert.equal(job1.attempt, 1);
+    // The window now shows a code page, whose sign-out control is in a closed menu: a check there
+    // proves nothing either way, and does not take back the sign-in proved on the home page.
+    assert.equal(
+      await ws.driver.evaluate(
+        A.id,
+        () => document.querySelector('[aria-label="Open user menu"]') !== null,
+      ),
+      true,
+    );
+    for (const action of ['check', 'open', 'done']) await ws.account(action, A.id);
+    const kept = (await ws.state()).accounts.find((x) => x.id === A.id);
+    assert.equal(kept.status, 'ok', 'still signed in, not "Sign-in not confirmed"');
+    assert.equal(kept.confirmedAt, confirmedAt);
+    assert.equal(kept.sessionCheckReason, undefined);
     const detail = await ws.pull(job1.pullId);
     assert.equal(detail.headerLine, 'Example Electrical Code 2022 · Chapter 6 · Article 695 Fire Pumps');
     assert.equal(detail.banner, 'Adopts With Amendments NFPA 70, 2020');
