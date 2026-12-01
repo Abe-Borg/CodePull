@@ -127,6 +127,28 @@ function readPullReview(r: Row, id: string): PullReview {
     ),
   };
 }
+/**
+ * The database steps in `folder`, in the order they run. Each needs its own number: a data folder
+ * records only the highest number applied, so a start could not tell which of two steps sharing a
+ * number had run. Two branches that each add the next step must not both be merged as they are;
+ * the one merged second takes the next free number. Refused before the database is opened.
+ */
+export function migrationScripts(folder: string): string[] {
+  const scripts = readdirSync(folder)
+    .filter((f) => /^\d+_.+\.sql$/.test(f))
+    .sort();
+  const seen = new Map<number, string>();
+  for (const script of scripts) {
+    const version = parseInt(script);
+    const other = seen.get(version);
+    if (other)
+      throw Error(
+        `Two database steps share the number ${version}: ${other} and ${script}. Give the one added later the next free number.`,
+      );
+    seen.set(version, script);
+  }
+  return scripts;
+}
 /** A job the queue still owes: waiting, running, or stopped for the user. One per dedup key. */
 const OPEN_JOB = "('queued','searching','extracting','checking','blocked')";
 /** Settings keys that hold the facts a plan run gathered from the user's notes, one per run. */
@@ -138,15 +160,14 @@ export class Store {
     readonly file: string,
     migrations: string,
   ) {
+    const all = migrationScripts(migrations);
     this.db = new DatabaseSync(file);
     this.db.exec('PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;');
     const initialized = !!this.one("SELECT name FROM sqlite_master WHERE name='schema_migrations'");
     const current = initialized
       ? Number(this.one('SELECT MAX(version) v FROM schema_migrations')?.v ?? 0)
       : 0;
-    const scripts = readdirSync(migrations)
-      .filter((f) => /^\d+_.+\.sql$/.test(f) && parseInt(f) > current)
-      .sort();
+    const scripts = all.filter((f) => parseInt(f) > current);
     if (current && scripts.length && file !== ':memory:' && existsSync(file)) {
       this.db.exec('PRAGMA wal_checkpoint(TRUNCATE)');
       copyFileSync(file, file + '.bak-' + current);

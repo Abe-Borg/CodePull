@@ -13,7 +13,14 @@ import {
 } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { RUN_FACTS_PREFIX, Store, exactKey, now, type StoredResult } from '../src/db/store';
+import {
+  RUN_FACTS_PREFIX,
+  Store,
+  exactKey,
+  migrationScripts,
+  now,
+  type StoredResult,
+} from '../src/db/store';
 import { type SectionTree } from '../src/document/tree';
 import type { Plan, Target } from '../src/shared/bridge';
 import {
@@ -56,6 +63,44 @@ function workspace(t: TestContext) {
     },
   };
 }
+test('every database step has its own number, and two sharing one are refused before the data folder is touched', (t) => {
+  const all = path.resolve('src/db/migrations');
+  const numbers = migrationScripts(all).map((script) => parseInt(script));
+  assert.equal(new Set(numbers).size, numbers.length, 'no two steps share a number');
+
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'codepull-steps-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const shared = path.join(dir, 'shared');
+  mkdirSync(shared);
+  for (const script of readdirSync(all)) cpSync(path.join(all, script), path.join(shared, script));
+  const last = Math.max(...numbers);
+  writeFileSync(
+    path.join(shared, `${String(last).padStart(4, '0')}_from_another_branch.sql`),
+    'SELECT 1;',
+  );
+  const file = path.join(dir, 'app.db');
+  assert.throws(() => new Store(file, shared), /share the number/);
+  assert.ok(!existsSync(file), 'the data folder is not opened, so no database and no backup');
+});
+test('a data folder from before the trash, the chosen settings and the month’s spending takes all three', (t) => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'codepull-upgrade-'));
+  const file = path.join(dir, 'app.db');
+  const all = path.resolve('src/db/migrations');
+  const before = path.join(dir, 'before');
+  mkdirSync(before);
+  for (const script of readdirSync(all))
+    if (parseInt(script) < 10) cpSync(path.join(all, script), path.join(before, script));
+  new Store(file, before).db.close();
+  const db = new Store(file, all);
+  t.after(() => {
+    db.db.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  assert.equal(db.one('SELECT MAX(version) v FROM schema_migrations')?.v, 12);
+  assert.ok(db.all('PRAGMA table_info(pulls)').some((c) => c.name === 'removed_at'));
+  assert.ok(db.one("SELECT name FROM sqlite_master WHERE name='claude_months'"));
+  assert.equal(db.settings().visualFallback, true);
+});
 test('the model list is whatever the key offers, and no model is written as the user’s pick', (t) => {
   const setup = workspace(t);
   const offered = ['model-b', 'model-a', 'model-c'].map((id) => ({
@@ -88,7 +133,7 @@ test('an install that already exists moves to the values CodePull now chooses, o
   const before = path.join(dir, 'before');
   mkdirSync(before);
   for (const script of readdirSync(all))
-    if (parseInt(script) < 10) cpSync(path.join(all, script), path.join(before, script));
+    if (parseInt(script) < 11) cpSync(path.join(all, script), path.join(before, script));
   const opened: Store[] = [];
   const open = (migrations: string) => {
     const store = new Store(file, migrations);
@@ -158,7 +203,7 @@ test('step limits the user changed by hand survive the move to the new defaults'
   const before = path.join(dir, 'before');
   mkdirSync(before);
   for (const script of readdirSync(all))
-    if (parseInt(script) < 10) cpSync(path.join(all, script), path.join(before, script));
+    if (parseInt(script) < 11) cpSync(path.join(all, script), path.join(before, script));
   const old = new Store(file, before);
   old.set('preferences', {
     visualFallback: true,

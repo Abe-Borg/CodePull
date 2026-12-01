@@ -272,7 +272,7 @@ Settings shows the API key, the model in use, the spending limit and About. The 
 while the advanced part is shown (`src/ui/advanced.ts`; `localStorage`), and saving a refused value
 in the hidden part shows it. An empty model setting is automatic (`resolveModel`, with
 `assets/models.default.json`); effort per kind of work is in the same file and fitted to the model
-(`effortFor`). Migration 0010 moves an existing install to the new defaults once.
+(`effortFor`). Migration 0011 moves an existing install to the new defaults once.
 
 ## Claude's context
 

@@ -384,7 +384,7 @@ test('runs recorded before each reply was dated count in the month they began', 
   const before = path.join(w.dir, 'before');
   mkdirSync(before);
   for (const script of readdirSync(path.resolve('src/db/migrations')))
-    if (parseInt(script) < 11)
+    if (parseInt(script) < 12)
       cpSync(path.join(path.resolve('src/db/migrations'), script), path.join(before, script));
   const old = w.open(before);
   const insert = (id: string, at: string, cost: number) =>

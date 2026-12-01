@@ -119,12 +119,15 @@ original plan and any signed-in notes stay out of the repository (see `.gitignor
   API key and the spending limit render only under **Show advanced settings** (`src/ui/advanced.ts`).
   A new setting goes in the advanced part with a default that needs no thought, and is never removed
   to hide it. Stored preferences hold every value, so a changed default needs a migration to reach an
-  existing install (`0010_chosen_for_the_user.sql` is the pattern). Do not speed up the pacing
+  existing install (`0011_chosen_for_the_user.sql` is the pattern). Do not speed up the pacing
   defaults to make the app "more powerful": rule 10.
 - **An Electron test script that throws while loading would hang on a dialog.** Always run them
   through `test/run-electron.cjs`.
 - **The synthetic site is the only site the tests touch.** Nothing in CI reaches the network.
 - Database changes are new numbered files in `src/db/migrations`. Never edit an applied migration.
+  Each number is used once: a data folder records only the highest number applied. When two branches
+  each add the next number, the one merged second renumbers its files first. `Store` refuses a shared
+  number before it opens the database (`migrationScripts`), so every test fails on one.
 - **The app opens the data folder the version before it wrote.** Same folder, same `app.db`. When what
   a column holds changes form, the old rows need a migration and the reader needs a shape check
   (`readRun` in `src/db/store.ts`). `test/upgrade.test.ts` opens a database built from real 0.1.3 rows
