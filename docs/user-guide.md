@@ -284,7 +284,7 @@ Say what you know. The more of this you include, the better the draft:
 - What is in it that codes care about: sprinklers, standpipes, a fire pump, generators, battery
   storage, hazardous materials, high-piled storage.
 
-Tick **I understand that my notes leave this computer** and choose **Start**.
+Choose **Start**.
 
 ### Review the draft
 

@@ -302,8 +302,7 @@ When the pull is done, choose **Open pull** to see the section, its checks and i
 ## Plan a project
 
 On **New request**, choose **Project plan** and paste your notes: location, the codes that apply,
-occupancy, size, and the systems involved. Tick the box that confirms your notes will be sent to
-Claude, and choose **Start**.
+occupancy, size, and the systems involved, and choose **Start**.
 
 Claude reads the notes and drafts a plan. Nothing is pulled yet. Open it from **Project plans**.
 
