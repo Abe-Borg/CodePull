@@ -352,6 +352,26 @@ test('a removed pull waits in the trash with its documents and can be put back u
   assert.equal(await library.emptyTrash(), 0, 'an empty trash empties nothing');
 });
 
+test('a pull put back while the trash is being emptied is either kept whole or refused', async (t) => {
+  const { store, library, folders, save } = setup(t);
+  const kept = await save(capture(10));
+  const section: Target = { ...target, section: '40.2', scope: 'section' };
+  const late = await save(capture(9, section), {}, section);
+  store.deletePull(kept);
+  store.deletePull(late);
+
+  // Put back before the trash is emptied: it is not in the trash any more, and keeps its files.
+  store.putBack(kept);
+  // Put back while the folders are still being deleted: the trash was already emptied.
+  const emptying = library.emptyTrash();
+  assert.throws(() => store.putBack(late), /deleted when the trash was emptied/);
+  assert.equal(await emptying, 1);
+  assert.deepEqual(folders(), [kept]);
+  assert.equal(store.cache(target)!.id, kept);
+  for (const kind of ['pdf', 'docx', 'tree_json', 'verify_report'])
+    assert.ok(existsSync(library.file(kept, kind)), kind);
+});
+
 test('deleting every document goes on past a folder another program holds', async (t) => {
   const { library, folders, save } = setup(t);
   const held = await save(capture(12));

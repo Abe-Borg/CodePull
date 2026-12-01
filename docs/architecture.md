@@ -140,8 +140,10 @@ The hard rules are tested by name. Search the tests for `rule_R` to see each one
    - **The trash** is the removed pulls that still have `artifacts` rows (`Store.trash`); `removed_at`
      orders it. `Store.putBack` returns one to the library: active again when it is newer than the
      key's active pull, or the key has none, otherwise superseded. `Library.emptyTrash` deletes the
-     document folders and `artifacts` and `reissues` rows of removed pulls, every one or only those
-     named; `Library.prune` names only the revisions it drops, so it never empties the user's trash.
+     `artifacts` and `reissues` rows of removed pulls, every one or only those named, in one
+     transaction, and only then their document folders, so a pull put back meanwhile is either kept
+     whole or refused. `Library.prune` names only the revisions it drops, so it never empties the
+     user's trash.
    - **Every save records the same things.** `Library.publish` takes the adapter version and the
      adopting-agency table setting, so a capture by hand and one found on a screenshot are saved as
      a queued pull is.
