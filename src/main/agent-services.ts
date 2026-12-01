@@ -580,11 +580,15 @@ export function createAgentServices(deps: AgentServiceDeps) {
                 jurisdiction: h.jurisdiction,
                 codeId: h.codeId,
                 edition,
-                // A whole chapter or appendix is pulled by the designation its heading prints
-                // ("A"), not by its address ("appendix-a").
-                section: h.chapter
-                  ? (chapterDesignation(h.chapter.title, h.chapter.n) ?? h.chapter.n)
-                  : '1',
+                // A whole chapter keeps its own address when that is a designation ("8b"), so a
+                // continuation page that prints the same "Chapter 8" is never taken for the page
+                // before it. An address that is not one ("appendix-a") gives way to the
+                // designation its heading prints ("A").
+                section: !h.chapter
+                  ? '1'
+                  : /^[A-Z]?\d+[A-Z]?$/i.test(h.chapter.n)
+                    ? h.chapter.n
+                    : (chapterDesignation(h.chapter.title, h.chapter.n) ?? h.chapter.n),
                 scope: 'chapter',
                 textBasis: 'jurisdiction_adopted',
               };

@@ -341,6 +341,32 @@ test('naming a ref’s own chapter or article keeps its scope; a section inside 
   await agent.dispose();
 });
 
+test('a chapter found by search keeps its own address unless that is no designation', async (t) => {
+  const w = world(t);
+  const agent = w.start();
+  const run = w.run('running', 'fallback_nav');
+  const ctx = w.ctx(run, 'fallback_nav', { forceRefresh: true });
+  new Catalog(w.store).saveToc('upcodes', 'california', CODE, [
+    { n: '8', slug: 'sample-wiring', title: 'Chapter 8 Sample Wiring' },
+    { n: '8b', slug: 'sample-wiring-continued', title: 'Chapter 8 Sample Wiring Continued' },
+    { n: 'appendix-a', slug: 'sample-appendix', title: 'Appendix A Sample Appendix' },
+  ]);
+  const hits = await agent.services.siteSearch(
+    { site_id: 'upcodes', jurisdiction: 'california', code_id: CODE, query: 'continued appendix' },
+    ctx,
+  );
+  for (const hit of hits.filter((h) => h.kind === 'chapter'))
+    await agent.services.getSection({ account_id: w.accountId, ref: hit.ref }, ctx);
+  assert.deepEqual(
+    w.pulled.map((p) => [p.target.section, p.target.scope, p.sourceUrl?.split('/chapter/')[1]]).sort(),
+    [
+      ['8b', 'chapter', '8b/sample-wiring-continued'],
+      ['A', 'chapter', 'appendix-a/sample-appendix'],
+    ],
+    'a continuation page is never taken for the page before it; an appendix is pulled by its letter',
+  );
+  await agent.dispose();
+});
 test('the page the user gave with a request is tried first for a ref of that code, and only that code', async (t) => {
   const w = world(t);
   const agent = w.start();
