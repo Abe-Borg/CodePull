@@ -428,6 +428,110 @@ function repeatedHead(lines: string[], heads: string[], expectedRest: string): n
   return 0;
 }
 
+/**
+ * What a document prints as one text, with where each table cell's own text lies in it. Nothing
+ * when the pieces do not add up to `expected` exactly, which no ordinary text does.
+ */
+export function cellRegions(tree: SectionTree, includeAdoptionTable: boolean, expected: string) {
+  const regions: { start: number; end: number; table?: string }[] = [];
+  let text = '';
+  const add = (piece: string, table?: string) => {
+    const normal = normalizeForCompare(piece);
+    if (!normal) return;
+    if (text) text += ' ';
+    regions.push({ start: text.length, end: text.length + normal.length, table });
+    text += normal;
+  };
+  add(tree.meta.headerLine);
+  for (const b of exportBlocks(tree, includeAdoptionTable)) {
+    if (b.type === 'gap') add('· · ·');
+    else if (b.type === 'table') {
+      if (b.caption) add(b.caption);
+      for (const row of [...b.header, ...b.rows]) for (const c of row) add(c.text, b.id);
+    } else for (const line of flattenBlock(b)) add(line);
+  }
+  return text === expected ? regions : undefined;
+}
+
+/**
+ * Read the pages again, allowing for one thing the plain reading cannot follow: a table row
+ * taller than a page. Such a row is cut across pages with its cells side by side, so a page
+ * prints the first part of one cell and then the first part of the next, and the following page
+ * prints the rest of each. Every character of every cell is there, in order, but not in the order
+ * of the text, where a cell is whole before the next begins. The same holds for a cell that spans
+ * several rows and runs over a page.
+ *
+ * So a cell of a table may be left unfinished where the next line begins the table's next cell,
+ * and what is left of it must then be printed, in order and in full, on a later page, before
+ * anything else of that page. Nothing else is allowed: every printed line must be the very text
+ * that is expected at one of those places, a cell is never resumed on the page it was left on,
+ * and at the end nothing may be left over on either side. Resolves to how many cells were read
+ * across a page break, or to nothing when the pages do not read as the text this way either.
+ */
+export function readSplitRows(
+  pages: string[][],
+  heads: string[],
+  expected: string,
+  regions: { start: number; end: number; table?: string }[],
+): number | undefined {
+  /** Where `line` ends if it is the text expected at `at`, within `limit`. A line break may stand for a space. */
+  const fits = (line: string, at: number, limit: number) => {
+    const from = at > 0 && expected[at] === ' ' ? at + 1 : at;
+    return from + line.length <= limit && expected.startsWith(line, from) ? from + line.length : -1;
+  };
+  let pos = 0;
+  /** What is left of a cell that was left unfinished, and the page it was left on. */
+  let left: { start: number; end: number; page: number }[] = [];
+  let split = 0;
+  for (const [page, lines] of pages.entries()) {
+    const skip = page ? repeatedHead(lines, heads, expected.slice(pos)) : 0;
+    for (const printed of lines.slice(skip)) {
+      let line = printed;
+      matching: while (line) {
+        // What an earlier page left of a cell comes first on a later one.
+        for (const rest of [...left]) {
+          if (rest.page >= page) continue;
+          const end = fits(line, rest.start, rest.end);
+          if (end >= 0) {
+            rest.start = end;
+            if (rest.start >= rest.end) left = left.filter((other) => other !== rest);
+            line = '';
+            continue matching;
+          }
+          // The last line of two cells can stand on one baseline, and is then read as one line:
+          // the end of this cell, a space, and what belongs to the next.
+          const from = expected[rest.start] === ' ' ? rest.start + 1 : rest.start;
+          const tail = expected.slice(from, rest.end);
+          if (tail && line.startsWith(tail + ' ')) {
+            left = left.filter((other) => other !== rest);
+            line = line.slice(tail.length + 1);
+            continue matching;
+          }
+          // Its part of this page is over, or has not come: it is not taken up again here.
+          rest.page = page;
+        }
+        const end = fits(line, pos, expected.length);
+        if (end >= 0) {
+          pos = end;
+          break;
+        }
+        // Not the text that follows. Inside a table cell, it may begin the table's next cell.
+        const at = regions.findIndex((r) => r.start <= pos && pos < r.end);
+        const cell = regions[at];
+        const following = regions[at + 1];
+        if (!cell?.table || following?.table !== cell.table) return undefined;
+        const begun = fits(line, following.start, expected.length);
+        if (begun < 0) return undefined;
+        left.push({ start: pos, end: cell.end, page });
+        split++;
+        pos = begun;
+        break;
+      }
+    }
+  }
+  return pos === expected.length && !left.length && split ? split : undefined;
+}
+
 export async function verifyPdf(bytes: Buffer, tree: SectionTree, includeAdoptionTable = false) {
   const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs');
   const task = pdfjs.getDocument({ data: new Uint8Array(bytes), useSystemFonts: false, verbosity: 0 });
@@ -486,7 +590,15 @@ export async function verifyPdf(bytes: Buffer, tree: SectionTree, includeAdoptio
         actual += printed;
       }
     }
-    const result = checkText(actual, expected);
+    let result: ReturnType<typeof checkText> = checkText(actual, expected);
+    // The plain reading failed. A table row taller than a page is printed in another order than
+    // the text, every character of it all the same: read the pages once more with that allowed.
+    let cellsAcrossPages: number | undefined;
+    if (!result.ok) {
+      const regions = cellRegions(tree, includeAdoptionTable, expected);
+      cellsAcrossPages = regions && readSplitRows(pages, heads, expected, regions);
+      if (cellsAcrossPages) result = { ok: true };
+    }
     const images = pictures(tree, includeAdoptionTable);
     const imagesOk = painted === images;
     const footerOk = !footerPage;
@@ -502,6 +614,8 @@ export async function verifyPdf(bytes: Buffer, tree: SectionTree, includeAdoptio
         footerOk,
         ...(footerPage && { footerPage }),
         ...((images || !imagesOk) && { images, imagesPrinted: painted }),
+        // Cells of a table row taller than a page, read across the page break that cuts them.
+        ...(cellsAcrossPages && { cellsAcrossPages }),
       },
       pageCount: pdf.numPages,
     };

@@ -13,7 +13,7 @@ const { DOMParser } = require('@xmldom/xmldom');
 const { ElectronViewDriver, pacedDriver } = require('../dist/browser/driver.js');
 const { Pacing } = require('../dist/browser/pacing.js');
 const { getSiteAdapter } = require('../dist/sites/registry.js');
-const { writeVerifiedArtifacts, treeToHtml, printPage } = require('../dist/document');
+const { writeVerifiedArtifacts, treeToHtml, printPage, verifyPdf } = require('../dist/document');
 const { BlockedError, PageTimeout, PICTURE_LIMIT } = require('../dist/sites/adapter.js');
 const { Store } = require('../dist/db/store');
 const { Library } = require('../dist/main/library');
@@ -2138,6 +2138,119 @@ check(
           );
         }
     }
+  },
+);
+
+// ───────── A table row taller than a page ─────────
+
+check(
+  'tables: a row taller than a page, cut across pages with its cells side by side, still verifies, and nothing else does',
+  async () => {
+    const words = 'sample placeholder duct fan damper grille filter intake exhaust plenum louver'.split(
+      ' ',
+    );
+    let next = 0;
+    const text = (n) => Array.from({ length: n }, () => words[next++ % words.length]).join(' ') + '.';
+    const cell = (value, extra = {}) => ({ text: value, ...extra });
+    const tableOf = (header, rows) => ({
+      id: id('t'),
+      depth: 0,
+      type: 'table',
+      caption: 'Table 401.3 Sample Provisions',
+      header: [header.map((h) => cell(h))],
+      rows,
+    });
+    const docOf = (table) => {
+      const blocks = [
+        heading401(),
+        para('Sample provisions are listed below.'),
+        table,
+        para('Sample text after the table.'),
+      ];
+      const rawLines = [
+        '401.1 Long Samples',
+        blocks[1].text,
+        table.caption,
+        ...[...table.header, ...table.rows].map((row) => row.map((c) => c.text).join(' ')),
+        blocks[3].text,
+      ];
+      return { tree: { schemaVersion: 1, meta: longMeta(), blocks }, rawLines };
+    };
+    const made = async (table) => {
+      const doc = docOf(table);
+      const result = await writeVerifiedArtifacts({
+        ...doc,
+        accountLabel: 'Fixture account',
+        appVersion: 'test',
+        boundaryConfirmed: true,
+        outputDir: path.join(work, 'out', 'tall-row-' + Date.now() + '-' + next),
+      });
+      return { ...doc, result, bytes: fs.readFileSync(result.pdfPath) };
+    };
+    const cases = {
+      'two long cells': tableOf(
+        ['Sample item', 'Sample provision'],
+        [[cell(text(700)), cell(text(700))]],
+      ),
+      'a long cell beside a short one': tableOf(
+        ['Sample item', 'Sample class'],
+        [
+          [cell(text(900)), cell('Sample class one.')],
+          [cell('Sample row two.'), cell('Sample class two.')],
+        ],
+      ),
+      'three long cells over three pages': tableOf(
+        ['Sample item', 'Sample provision', 'Sample note'],
+        [
+          [cell('Sample first row.'), cell('Short sample.'), cell('None.')],
+          [cell(text(520)), cell(text(470)), cell(text(505))],
+          [cell('Sample last row.'), cell('Short sample.'), cell('None.')],
+        ],
+      ),
+      'a long cell that spans three rows': tableOf(
+        ['Sample material', 'Sample class', 'Sample method'],
+        [
+          [cell(text(600), { rowspan: 3 }), cell('1'), cell(text(40))],
+          [cell('2'), cell(text(40))],
+          [cell('3'), cell(text(40))],
+          [cell('Sample last material.'), cell('4'), cell('Sample method four.')],
+        ],
+      ),
+    };
+    let kept;
+    for (const [name, table] of Object.entries(cases)) {
+      const doc = await made(table);
+      const { V2, V3 } = doc.result.report.checks;
+      assert.equal(V2.ok && V3.ok, true, name);
+      assert.ok(doc.result.report.stats.pdfPages >= 3, name + ': the row runs over pages');
+      // It was read the second way, and the report says so with a count, no text.
+      assert.ok(V2.details.cellsAcrossPages >= 1, name + ': ' + JSON.stringify(V2.details));
+      kept ??= doc;
+    }
+
+    // The same PDF is refused for any other text. A word changed deep in the second cell:
+    const changed = structuredClone(kept.tree);
+    const second = changed.blocks[2].rows[0][1];
+    second.text = second.text.replace(/damper(?=[^.]*\.$)/, 'dampers');
+    assert.notEqual(second.text, kept.tree.blocks[2].rows[0][1].text);
+    assert.equal((await verifyPdf(kept.bytes, changed)).ok, false, 'a changed word is not read past');
+    // A word missing from the end of the first cell:
+    const longer = structuredClone(kept.tree);
+    longer.blocks[2].rows[0][0].text += ' Sample addition.';
+    assert.equal((await verifyPdf(kept.bytes, longer)).ok, false, 'text that is not printed is missed');
+    // The two cells the other way round:
+    const swapped = structuredClone(kept.tree);
+    swapped.blocks[2].rows[0].reverse();
+    assert.equal((await verifyPdf(kept.bytes, swapped)).ok, false, 'cells in another order are refused');
+    // And a table on one page reads only in its own order: a cell left unfinished is taken up
+    // again only on a later page, never on the page it was left on.
+    const small = await made(
+      tableOf(['Sample item', 'Sample provision'], [[cell(text(60)), cell(text(60))]]),
+    );
+    assert.equal(small.result.report.checks.V2.details.cellsAcrossPages, undefined);
+    const turned = structuredClone(small.tree);
+    turned.blocks[2].rows[0].reverse();
+    assert.equal((await verifyPdf(small.bytes, turned)).ok, false, 'a one-page table is read in order');
   },
 );
 
