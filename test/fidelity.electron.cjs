@@ -2072,6 +2072,75 @@ check(
   },
 );
 
+// ───────── List markers wider than their column ─────────
+
+check(
+  'lists: a marker is never broken onto two lines, however wide, and its item reads in order across a page break',
+  async () => {
+    // A numbered item inside a numbered item prints "2.1.", which is wider than the column a
+    // lettered item needs. Broken as "2.1" and ".", it left its period on the next page whenever
+    // the item began on the last line of a page, and the PDF no longer read back as the text.
+    // Many items of many lengths put a page break at many places in an item.
+    let seed = 7;
+    const random = () => (seed = (seed * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff;
+    const words = 'sample placeholder duct fan damper grille filter intake exhaust plenum'.split(' ');
+    let next = 0;
+    const text = (n) => Array.from({ length: n }, () => words[next++ % words.length]).join(' ') + '.';
+    const cases = [
+      [2, ['2.1.', '2.2.', '3.1.']],
+      [3, ['2.1.', '10.']],
+      [1, ['10.10.', '2.10.', '12.']],
+      [2, ['10.', '12.', '(m)']],
+    ];
+    for (const [level, markers] of cases) {
+      const blocks = [heading401()];
+      const rawLines = ['401.1 Long Samples'];
+      for (let i = 0; i < 170; i++) {
+        const block =
+          random() < 0.15
+            ? para(text(5 + Math.floor(random() * 40)))
+            : {
+                ...item(markers[i % markers.length], text(1 + Math.floor(random() * 45)), level),
+                depth: 1 + Math.floor(random() * 3),
+              };
+        blocks.push(block);
+        rawLines.push(block.type === 'list_item' ? block.marker + ' ' + block.text : block.text);
+      }
+      const result = await writeVerifiedArtifacts({
+        tree: { schemaVersion: 1, meta: longMeta(), blocks },
+        rawLines,
+        accountLabel: 'Fixture account',
+        appVersion: 'test',
+        boundaryConfirmed: true,
+        outputDir: path.join(work, 'out', 'markers-' + level + '-' + Date.now()),
+      });
+      assert.equal(
+        result.report.checks.V2.ok && result.report.checks.V3.ok,
+        true,
+        'level ' + level + ' with ' + markers.join(' '),
+      );
+      const pdf = await readPdf(result.pdfPath);
+      assert.ok(pdf.length >= 6, 'the items run over several pages');
+      // Each marker is printed whole at the start of its item's first line: no line begins with a
+      // marker that lacks its last character, or with that character alone.
+      const lines = pdf.flatMap(pageLines);
+      const begun = lines.filter((line) => markers.some((m) => line.startsWith(m + ' '))).length;
+      assert.ok(begun > 100, 'the items were found: ' + begun);
+      for (const line of lines)
+        for (const m of markers) {
+          const [head, tail] = [m.slice(0, -1), m.slice(-1)];
+          assert.ok(
+            !line.startsWith(head + ' ') &&
+              line !== head &&
+              line !== tail &&
+              !line.startsWith(tail + ' '),
+            'a broken marker ' + m + ' in: ' + line.slice(0, 40),
+          );
+        }
+    }
+  },
+);
+
 // ───────── Stops that come late, pages that do not answer, many pictures ─────────
 
 check(
