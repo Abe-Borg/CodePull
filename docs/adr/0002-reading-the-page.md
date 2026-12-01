@@ -95,6 +95,15 @@ no `IntersectionObserver` callback, even with background throttling off, while t
 without focus runs all three. A page that loads as it is read therefore loads nothing more in a
 hidden window, whatever is scrolled.
 
+A shown window that other windows cover can stop drawing too. On 1 December 2026 the owner's
+diagnostics from a whole IBC 2021 run on Windows showed it: every chapter scrolled while they worked
+in other windows (the main window included) logged `page.scrolled` with no frames drawn and nothing
+loaded (`complete: false`, `waited: 0`) and ended **Needs review**; every chapter scrolled while the
+account window was in view was complete. Chromium on Windows treats a fully covered window as hidden
+(native window occlusion). The app therefore starts with `disable-backgrounding-occluded-windows` and
+the `CalculateNativeWinOcclusion` feature turned off (`src/main/index.ts`). This has not yet been
+confirmed on the owner's machine: a run with the window covered should now log `complete: true`.
+
 **Decision.** Before a whole chapter is read, and before a section is read when the section, its end
 (the next heading) or one of its pictures is not on the part of the page loaded so far, the page is
 scrolled through once (`loadWholePage`):

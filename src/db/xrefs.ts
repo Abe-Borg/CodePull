@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { findCrossReferences } from '../document/references';
-import { validateTree, type SectionTree } from '../document/tree';
+import { sectionMarker, validateTree, type SectionTree } from '../document/tree';
 import type { KnownReference, PlanItem, Target } from '../shared/bridge';
 import { exactKey, now, scopeOf, type Store } from './store';
 
@@ -12,11 +12,24 @@ function limit(value: unknown, fallback: number, maximum: number): number {
       : 0;
 }
 
+/** The section headings a pull prints, as cache identifiers. Its own text needs no second pull. */
+function heldSections(tree: SectionTree): Set<string> {
+  const held = new Set<string>();
+  for (const b of tree.blocks)
+    if (b.type === 'heading') held.add(sectionMarker(b.marker.replace(/\*$/, '')).toUpperCase());
+  return held;
+}
+
 function* referencedTargets(tree: SectionTree, parent: Target) {
+  const held = heldSections(tree);
   for (const ref of findCrossReferences(tree)) {
     if (ref.kind !== 'section' || !ref.sameCode || !ref.canonical) continue;
     const section = ref.canonical;
     if (parent.scope === 'section' && section.startsWith(parent.section + '(')) continue;
+    // A section printed in this pull, such as one a whole chapter refers to within itself, or a
+    // lettered item of one, is already in it.
+    const upper = section.toUpperCase();
+    if (held.has(upper) || held.has(upper.replace(/\(.*$/, ''))) continue;
     const scope = /^Article\s/i.test(ref.raw)
       ? 'article'
       : section.includes('(')

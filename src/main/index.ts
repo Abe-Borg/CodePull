@@ -13,6 +13,11 @@ import { sanitizeError } from '../agent';
 const smoke = process.argv.includes('--smoke');
 const smokeDir = smoke ? mkdtempSync(path.join(os.tmpdir(), 'codepull-smoke-')) : undefined;
 app.setName('CodePull');
+// An account window that other windows cover keeps drawing. Windows otherwise lets Chromium treat a
+// covered window as hidden: it draws no frames, a page that loads as it is read loads nothing, and a
+// chapter scrolled meanwhile ends "page not fully loaded". This changes nothing a page can see.
+app.commandLine.appendSwitch('disable-backgrounding-occluded-windows');
+app.commandLine.appendSwitch('disable-features', 'CalculateNativeWinOcclusion');
 if (smokeDir) app.setPath('userData', smokeDir);
 // Only one CodePull may hold the database. A second launch hands over to the first and does nothing else.
 const primary = smoke || app.requestSingleInstanceLock();

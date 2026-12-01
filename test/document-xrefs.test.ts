@@ -305,3 +305,65 @@ test('opt-in depth two expands a cached child and observes the total cap across 
     db.db.close();
   }
 });
+
+test('a reference to text the pull already holds, or to a federal regulation, is not followed', async () => {
+  const db = new Store(':memory:', path.resolve('src/db/migrations'));
+  try {
+    const account = db.addAccount('A');
+    const { item, plan } = projectDraft(db, account);
+    const base = await evidence();
+    const heading = (id: string, marker: string) => ({
+      id,
+      type: 'heading' as const,
+      depth: 0,
+      marker,
+      text: 'Invented heading',
+      spans: [],
+    });
+    const paragraph = (id: string, text: string) => ({
+      id,
+      type: 'paragraph' as const,
+      depth: 0,
+      variant: 'body' as const,
+      text,
+      spans: [],
+    });
+    const tree: SectionTree = {
+      ...base,
+      blocks: [
+        heading('h1', item.section),
+        paragraph(
+          'p1',
+          'See Section 102.4 and Section 102.4(2), kept below 29 CFR 1910.1000 and 1910.1200, and Section 303.1.',
+        ),
+        heading('h2', '102.4'),
+        paragraph('p2', 'Invented words.'),
+      ],
+    };
+    const refs = findCrossReferences(tree);
+    assert.ok(refs.some((r) => r.kind === 'external' && r.raw === '29 CFR 1910.1000 and 1910.1200'));
+    assert.ok(
+      !refs.some((r) => r.sameCode && r.canonical?.startsWith('1910')),
+      'a regulation is never a section of the code',
+    );
+    db.saveResult({
+      tree,
+      rawLines: ['Invented words.'],
+      isSample: false,
+      accountId: account,
+      accountLabel: 'A',
+      artifacts: [],
+      report: { status: 'verified', warnings: [] },
+      id: randomUUID(),
+      appVersion: 'test',
+      target: item,
+    });
+    assert.deepEqual(
+      knownReferences(db, plan.items).map((r) => r.target.section),
+      ['303.1'],
+      'sections printed in the pull itself are not offered again',
+    );
+  } finally {
+    db.db.close();
+  }
+});

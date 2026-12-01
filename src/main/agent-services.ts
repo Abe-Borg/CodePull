@@ -26,6 +26,7 @@ import { derivePartialSection } from '../document/partial';
 import { DeferError, type PullService } from '../pull/pull-service';
 import type { Fact, Plan, PlanItem, Pull, Settings, Target } from '../shared/bridge';
 import { flattenFacts, projectFactsSchema, type ProjectFacts } from '../shared/project-facts';
+import { chapterDesignation } from '../shared/harvest';
 import { budgetLimits, fact as factSchema, section as sectionSchema } from '../shared/validation';
 import { BlockedError, Halted, TakenByUser, type SiteAdapter } from '../sites/adapter';
 import type { Catalog } from '../sites/catalog';
@@ -579,7 +580,11 @@ export function createAgentServices(deps: AgentServiceDeps) {
                 jurisdiction: h.jurisdiction,
                 codeId: h.codeId,
                 edition,
-                section: h.chapter?.n ?? '1',
+                // A whole chapter or appendix is pulled by the designation its heading prints
+                // ("A"), not by its address ("appendix-a").
+                section: h.chapter
+                  ? (chapterDesignation(h.chapter.title, h.chapter.n) ?? h.chapter.n)
+                  : '1',
                 scope: 'chapter',
                 textBasis: 'jurisdiction_adopted',
               };

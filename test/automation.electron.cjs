@@ -940,6 +940,19 @@ async function exercise() {
       /## Reserved chapters[\s\S]*§ 6 — Printed as reserved on its page\./,
     );
 
+    // 13b. A whole chapter named by a section in it, as a plan may name Appendix A "A101", is
+    // that chapter, found from the contents already read, and the job's note says so.
+    const byFirstSection = await quick(A.id, target(N, 'A101', { scope: 'chapter' }), {
+      forceRefresh: true,
+    });
+    const appendixJob = await finished(byFirstSection);
+    assert.equal(
+      tree(appendixJob.pullId).blocks.find((x) => x.type === 'heading').marker,
+      'Appendix A',
+      'Appendix A, not a section numbered A101',
+    );
+    assert.match(appendixJob.note ?? '', /Asked for “A101” as a whole chapter.*Appendix A/);
+
     // 14. A capture interrupted by a crash returns to the queue for the same account.
     const interrupted = await quick(A.id, target(E, '700.16'), { forceRefresh: true });
     await finished(interrupted);

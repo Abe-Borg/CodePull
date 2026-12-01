@@ -9,7 +9,7 @@ import { Store } from '../src/db/store';
 import { parseExact, resolveTargets } from '../src/main/resolver';
 import { defaultSettings } from '../src/shared/validation';
 import { canonicalSection } from '../src/shared/section';
-import { Catalog } from '../src/sites/catalog';
+import { Catalog, namedChapter } from '../src/sites/catalog';
 import { savedAs } from '../src/pull/pull-service';
 import type { Target } from '../src/shared/bridge';
 import { upcodes } from '../src/sites/upcodes/adapter';
@@ -402,6 +402,103 @@ test('chapter addresses come from what the site has shown, then from numbering a
   assert.deepEqual(resolveUrl(t('90.1'), { chapters, outlines: [] }), []);
   assert.deepEqual(splitSection('695.4(B)(2)(a)'), { base: '695.4', path: ['(B)', '(2)', '(a)'] });
   assert.equal(anchorFor(t('695', 'article')), '');
+});
+test('a whole chapter is found by its address, its printed designation, or a section in it', () => {
+  const chapters = [
+    { n: '1', slug: 'sample-administration', title: 'Chapter 1 Sample Administration' },
+    { n: '8', slug: 'sample-wiring', title: 'Chapter 8 Sample Wiring' },
+    { n: '8b', slug: 'sample-wiring-continued', title: 'Chapter 8 Sample Wiring' },
+    { n: '12', slug: 'sample-interiors', title: 'Chapter 12 Sample Interiors' },
+    { n: 'appendix-a', slug: 'sample-appendix', title: 'Appendix A Sample Appendix' },
+  ];
+  const known = { chapters, outlines: [] };
+  const named = (section: string, view: Parameters<typeof namedChapter>[1] = known) => {
+    const found = namedChapter(section, view);
+    return found && [found.chapter.n, found.designation, found.bySection];
+  };
+  assert.deepEqual(named('1'), ['1', '1', false]);
+  assert.deepEqual(
+    named('A'),
+    ['appendix-a', 'A', false],
+    'an appendix by the letter its heading prints',
+  );
+  assert.deepEqual(named('8B'), ['8b', '8B', false], 'a continuation page by its own address');
+  assert.deepEqual(named('8'), ['8', '8', false], 'never the continuation that prints the same number');
+  // Named by a section in it, as a plan may name Chapter 1 "101".
+  assert.deepEqual(named('101'), ['1', '1', true]);
+  assert.deepEqual(named('1207.3'), ['12', '12', true]);
+  assert.deepEqual(named('A101'), ['appendix-a', 'A', true]);
+  assert.equal(named('3501'), undefined, 'a chapter the contents do not list is never guessed');
+  assert.equal(
+    named('A101', { chapters: chapters.slice(0, 4), outlines: [] }),
+    undefined,
+    'A101 is never Chapter 1, even where the contents have no Appendix A',
+  );
+  // A section a loaded page was seen to print outranks the numbering.
+  assert.deepEqual(
+    named('R301', {
+      chapters,
+      outlines: [
+        { chapter: chapters[3]!, sections: [{ marker: 'R301', title: 'Invented', kind: 'section' }] },
+      ],
+    }),
+    ['12', '12', true],
+  );
+  const chapter = (section: string) =>
+    resolveUrl({ ...target, section, scope: { kind: 'chapter' } }, known).map(
+      (r) => r.chapterUrl.split('/chapter/')[1],
+    );
+  assert.deepEqual(chapter('A'), ['appendix-a/sample-appendix']);
+  assert.deepEqual(chapter('101'), ['1/sample-administration']);
+  assert.deepEqual(chapter('8B'), ['8b/sample-wiring-continued']);
+  assert.deepEqual(chapter('36'), []);
+});
+test('a whole chapter in a plan is named as the contents print it, or refused with what they list', () => {
+  const db = new Store(':memory:', path.resolve('src/db/migrations'));
+  try {
+    const catalog = new Catalog(db);
+    const deps = { catalog, store: db, adapter: upcodes };
+    catalog.saveCodes('upcodes', 'wyoming', [
+      {
+        jurisdiction: 'wyoming',
+        codeId: 'ibc-2024',
+        title: 'International Building Code 2024 (IBC 2024)',
+        edition: '2024',
+      },
+    ]);
+    const chapter = (section: string) =>
+      resolveTargets(
+        { codeName: 'IBC', edition: '2024', jurisdiction: 'wyoming', section, scope: 'chapter' },
+        deps,
+      );
+    // Contents never read: kept as given. The pull reads them and decides then.
+    assert.equal(chapter('101').matches[0]?.target.section, '101');
+    catalog.saveToc('upcodes', 'wyoming', 'ibc-2024', [
+      { n: '1', slug: 'sample-administration', title: 'Chapter 1 Sample Administration' },
+      { n: '2', slug: 'sample-definitions', title: 'Chapter 2 Sample Definitions' },
+      { n: 'appendix-a', slug: 'sample-appendix', title: 'Appendix A Sample Appendix' },
+      { n: 'B', slug: '', title: 'Appendix B Sample Guidance', unlinked: true },
+    ]);
+    assert.deepEqual(
+      ['101', '201', 'A101', 'A', '2'].map((s) => chapter(s).matches[0]?.target.section),
+      ['1', '2', 'A', 'A', '2'],
+      'a chapter named by its first section is that chapter',
+    );
+    const absent = chapter('36');
+    assert.equal(absent.matches.length, 0);
+    assert.match(absent.hint ?? '', /list no chapter or appendix "36".* one of: 1, 2, A\.$/);
+    assert.match(chapter('B').hint ?? '', /without a page/);
+    // A section is never held to the chapter list.
+    assert.equal(
+      resolveTargets(
+        { codeName: 'IBC', edition: '2024', jurisdiction: 'wyoming', section: '3601.1' },
+        deps,
+      ).matches[0]?.target.section,
+      '3601.1',
+    );
+  } finally {
+    db.db.close();
+  }
 });
 test('rule_R15_pacing_enforced_below_agent: every page load waits, and the hard limits cannot be exceeded', async () => {
   const kv = new Map<string, unknown>();

@@ -191,6 +191,15 @@ original plan and any signed-in notes stay out of the repository (see `.gitignor
 - **A refusal can come after the load.** `open()` reports a navigation the guard stops while it is
   loading. One the page tries later is kept in `refused` and thrown by the site module's
   `stopIfBlocked`. New code that reads a page for long should end with that check.
+- **A whole chapter is found by the heading its page prints.** A chapter target's section is that
+  designation ("1", "11B", "A"), never its address (`appendix-a`) or its first section ("101").
+  `namedChapter` (`src/sites/catalog.ts`) places one; `resolveTargets` and `PullService.asChapter`
+  rename a chapter named by a section in it, once the contents are known. A letter is never
+  dropped: "A101" is Appendix A or nothing, never Chapter 1.
+- **A covered account window must keep drawing.** `src/main/index.ts` turns off Chromium's
+  occluded-window backgrounding (`disable-backgrounding-occluded-windows`,
+  `CalculateNativeWinOcclusion`). Without it, on Windows, a chapter scrolled behind other windows
+  draws no frames and ends `page_not_fully_loaded`.
 - **A contents entry with no link has no page.** `TocChapter.unlinked` entries live only in the
   catalog's `listing` and in a whole code's record as gaps. Never turn one into an address.
 - **Screenshot fallback:** Claude's tools there are pointing tools only (`src/agent/visual.ts`). Any
