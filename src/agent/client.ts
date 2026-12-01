@@ -7,11 +7,17 @@ import type { ModelPrice, Pricing } from './services';
 
 export type ClientFactory = (key: string) => Anthropic;
 export type ModelRole = 'agent' | 'planner';
-export type Effort = 'low' | 'medium' | 'high';
+export type Effort = NonNullable<Model['efforts']>[number];
+/** Every effort level, lowest first. */
+export const EFFORTS: readonly Effort[] = ['low', 'medium', 'high', 'xhigh', 'max'];
+/** What a model list saved before levels were recorded is read as offering. */
+const EARLIER_EFFORTS: readonly Effort[] = ['low', 'medium', 'high'];
 
 /** Shipped preferences. The user's own pick in Settings always wins over these. */
 export interface ModelDefaults {
   roles: Record<ModelRole, { prefer: string[]; effort: Effort }>;
+  /** One look at a page (the screenshot fallback): pointing at a number is a short, checked step. */
+  look: { effort: Effort };
   /** Per-model request options that only some model families accept. */
   models: Record<string, { fallbacks?: boolean }>;
 }
@@ -43,7 +49,12 @@ export async function listModels(
     seen.add(info.id);
     const model: Model = { id: info.id, name: info.display_name || info.id };
     if (positive(info.max_tokens)) model.maxOutputTokens = info.max_tokens;
-    if (info.capabilities?.effort?.supported === true) model.effort = true;
+    const effort = info.capabilities?.effort;
+    if (effort?.supported === true) {
+      model.effort = true;
+      const levels = EFFORTS.filter((level) => effort[level]?.supported === true);
+      if (levels.length) model.efforts = levels;
+    }
     const strict = info.capabilities?.structured_outputs?.supported;
     if (typeof strict === 'boolean') model.structuredOutputs = strict;
     models.push(model);
@@ -55,6 +66,36 @@ export function pickModel(role: ModelRole, available: Model[], defaults: ModelDe
   for (const id of defaults.roles[role]?.prefer ?? [])
     if (available.some((model) => model.id === id)) return id;
   return available[0]?.id ?? '';
+}
+
+/**
+ * The model a role uses: the user's own pick while the key offers it, otherwise the automatic
+ * choice. An empty pick means automatic (`Settings.model`).
+ */
+export function resolveModel(
+  role: ModelRole,
+  chosen: string,
+  available: Model[],
+  defaults: ModelDefaults,
+): string {
+  return chosen && available.some((model) => model.id === chosen)
+    ? chosen
+    : pickModel(role, available, defaults);
+}
+
+/**
+ * The effort to send for a wanted level: the highest level the model offers that is not above it.
+ * Nothing for a model without the effort control, which is then left at its own default.
+ */
+export function effortFor(
+  model: Pick<Model, 'effort' | 'efforts'> | undefined,
+  wanted: Effort,
+): Effort | undefined {
+  if (!model?.effort) return undefined;
+  const offered = model.efforts?.length ? model.efforts : EARLIER_EFFORTS;
+  for (let rank = EFFORTS.indexOf(wanted); rank >= 0; rank--)
+    if (offered.includes(EFFORTS[rank]!)) return EFFORTS[rank];
+  return undefined;
 }
 
 /** A message that is safe to show and to log. */
@@ -136,23 +177,26 @@ export function readPricing(raw: Record<string, unknown>): Pricing {
 }
 export function readModelDefaults(raw: Record<string, unknown>): ModelDefaults {
   const roles = (raw.roles ?? {}) as Record<string, { prefer?: unknown; effort?: unknown }>;
+  const level = (value: unknown, fallback: Effort): Effort =>
+    EFFORTS.includes(value as Effort) ? (value as Effort) : fallback;
   const role = (name: ModelRole, effort: Effort) => {
     const entry = roles[name] ?? {};
     return {
       prefer: Array.isArray(entry.prefer)
         ? entry.prefer.filter((id): id is string => typeof id === 'string')
         : [],
-      effort:
-        entry.effort === 'low' || entry.effort === 'medium' || entry.effort === 'high'
-          ? entry.effort
-          : effort,
+      effort: level(entry.effort, effort),
     };
   };
   const models: ModelDefaults['models'] = {};
   for (const [id, entry] of Object.entries((raw.models ?? {}) as Record<string, unknown>))
     if (entry && typeof entry === 'object')
       models[id] = { fallbacks: (entry as { fallbacks?: unknown }).fallbacks === true };
-  return { roles: { agent: role('agent', 'medium'), planner: role('planner', 'high') }, models };
+  return {
+    roles: { agent: role('agent', 'high'), planner: role('planner', 'xhigh') },
+    look: { effort: level((raw.look as { effort?: unknown } | undefined)?.effort, 'medium') },
+    models,
+  };
 }
 
 /** The assets directory beside the compiled or source tree, in development and inside the package. */

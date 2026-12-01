@@ -16,7 +16,7 @@ export const askUser = defineTool({
     options: z.array(shortText(120)).max(6).optional(),
     allow_free_text: z.boolean().default(true),
   }),
-  maxResultBytes: 3000,
+  maxResultBytes: 24000,
   sideEffects: 'asks_user',
   run: () => {
     throw new ServiceError('needs_user', 'The run is waiting for the user.');
@@ -29,7 +29,7 @@ export const recordProjectFacts = defineTool({
   description:
     "Store structured code-driving facts extracted from the user's project description. Call it once, before drafting a plan. Mark unknowns explicitly and never invent a value. A fact the user stated must quote the user's own words in source_quote; a reasoned conclusion is 'inferred'. Give every fact a short unique id so plan items can cite it.",
   schema: projectFactsSchema,
-  maxResultBytes: 3000,
+  maxResultBytes: 24000,
   sideEffects: 'writes_queue',
   run: (facts, ctx) => {
     const { fact_ids } = ctx.services.recordProjectFacts(facts, ctx.call);
@@ -60,7 +60,7 @@ export const planPulls = defineTool({
     title: shortText(120),
     items: z.array(planItem).min(1).max(60),
   }),
-  maxResultBytes: 6000,
+  maxResultBytes: 48000,
   sideEffects: 'writes_queue',
   run: (args, ctx) => ({ ...ctx.services.planPulls(args, ctx.call) }),
   progress: (args) =>
@@ -87,7 +87,7 @@ export const enqueue = defineTool({
     .refine((args) => !!args.plan_id !== !!args.single, {
       message: 'Give exactly one of plan_id or single.',
     }),
-  maxResultBytes: 2000,
+  maxResultBytes: 16000,
   sideEffects: 'writes_queue',
   run: (args, ctx) => {
     if (args.single) useAccount(ctx, args.single.account_id);

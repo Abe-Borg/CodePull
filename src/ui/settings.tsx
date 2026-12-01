@@ -1,4 +1,6 @@
 import {
+  ChevronDown,
+  ChevronRight,
   Database,
   Download,
   Gauge,
@@ -8,6 +10,7 @@ import {
   RefreshCw,
   Save,
   ShieldCheck,
+  SlidersHorizontal,
   Trash2,
   Wrench,
 } from 'lucide-react';
@@ -15,9 +18,16 @@ import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } fr
 import type { Budgets, Pacing, Settings, TextSharing, UpdateCheck } from '../shared/bridge';
 import { Badge, Busy, Confirm, Modal, Notice, PageTitle } from './components';
 import { useWorkspace } from './context';
-import { pullCeiling } from '../shared/claude-cost';
+import { advancedShown, setAdvancedShown } from './advanced';
 import { calendarDate, dateTime, money } from './format';
-import { budgetLimits, fasterThanDefault, libraryLimits, pacingLimits, type Limit } from './limits';
+import {
+  budgetLimits,
+  fasterThanDefault,
+  libraryLimits,
+  pacingLimits,
+  spendLimit,
+  type Limit,
+} from './limits';
 
 /** The page's working copy. Numbers stay as typed until Save, so a half-typed value is not lost. */
 interface Form {
@@ -30,6 +40,7 @@ interface Form {
   autoRefreshStale: boolean;
   stalenessDays: string;
   keepVersions: string;
+  spendLimitUsd: string;
   pacing: Record<keyof Pacing, string>;
   budgets: Record<keyof Budgets, string>;
 }
@@ -48,6 +59,7 @@ const toForm = (s: Settings): Form => ({
   autoRefreshStale: s.autoRefreshStale,
   stalenessDays: String(s.stalenessDays),
   keepVersions: String(s.keepVersions),
+  spendLimitUsd: String(s.spendLimitUsd),
   pacing: typed(s.pacing),
   budgets: typed(s.budgets),
 });
@@ -122,32 +134,6 @@ const budgetFields: { key: keyof Budgets; label: string; unit: string; help: str
     help: 'The most sections Claude may put in one plan. Sections past it are left out of the draft, and Claude is told which. You still review every item, and each one can cost page loads.',
   },
 ];
-/**
- * What Claude can cost on one queued pull with the model and the look-at-the-page switch as chosen.
- * The queue's search for a page and the look have fixed token budgets; requests and plans have none.
- */
-function QueueCeiling({ model, lookOn }: { model: string; lookOn: boolean }) {
-  const { state } = useWorkspace();
-  if (!model) return null;
-  const ceiling = pullCeiling(state.claude, lookOn, model);
-  return (
-    <p className="hint" data-ceiling>
-      {ceiling ? (
-        <>
-          In the pull queue, Claude&rsquo;s search for a page CodePull cannot find by itself has a fixed
-          token budget: at most {money(ceiling.search)} a pull with {model}
-          {lookOn && <>, and a look at the page adds at most {money(ceiling.look)}</>}. Most pulls do not
-          need Claude at all.
-        </>
-      ) : (
-        <>
-          The price list in the app has no price for {model}, so what Claude can cost on a pull cannot be
-          estimated.
-        </>
-      )}
-    </p>
-  );
-}
 const sharing: { value: TextSharing; title: string; sent: string }[] = [
   {
     value: 'none',
@@ -353,14 +339,19 @@ export function SettingsPage() {
   const [clearWord, setClearWord] = useState('');
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [form, setForm] = useState<Form>(() => toForm(state.settings));
+  const [advanced, setAdvanced] = useState(advancedShown);
+  const showAdvanced = (shown: boolean) => {
+    setAdvanced(shown);
+    setAdvancedShown(shown);
+  };
   const saved = toForm(state.settings);
   const savedKey = JSON.stringify(saved);
   const offered = state.models.map((m) => m.id).join('|');
   const adopted = useRef(savedKey);
   useEffect(() => {
     // Follow what is stored, unless edits are in progress. Edits keep everything but a model
-    // the key no longer offers.
-    const ids = offered ? offered.split('|') : [];
+    // the key no longer offers. An empty pick is the automatic choice and always stands.
+    const ids = ['', ...(offered ? offered.split('|') : [])];
     const before = adopted.current;
     adopted.current = savedKey;
     setForm((current) =>
@@ -388,7 +379,7 @@ export function SettingsPage() {
     setKey('');
     void run('Checking API key…', async () => {
       await window.codepull.key('set', value);
-      notify('API key saved. The models it can use are listed below.');
+      notify('API key saved. CodePull chose the Claude model for you.');
     });
   }
   function save(event: FormEvent) {
@@ -410,8 +401,11 @@ export function SettingsPage() {
     ) as unknown as Budgets;
     const stalenessDays = read('stalenessDays', form.stalenessDays, libraryLimits.stalenessDays);
     const keepVersions = read('keepVersions', form.keepVersions, libraryLimits.keepVersions);
+    const spendLimitUsd = read('spendLimitUsd', form.spendLimitUsd, spendLimit);
     setErrors(problems);
     if (Object.keys(problems).length) {
+      // A value outside its limits may sit in the part that is hidden. Show it.
+      if (Object.keys(problems).some((name) => name !== 'spendLimitUsd')) showAdvanced(true);
       requestAnimationFrame(() =>
         document.querySelector<HTMLElement>('.settings-stack [aria-invalid="true"]')?.focus(),
       );
@@ -428,12 +422,14 @@ export function SettingsPage() {
         autoRefreshStale: form.autoRefreshStale,
         stalenessDays,
         keepVersions,
+        spendLimitUsd,
         pacing,
         budgets,
       });
       notify('Settings saved.');
     });
   }
+  const modelName = (id: string) => state.models.find((m) => m.id === id)?.name ?? id;
   const modelPicker = (role: 'model' | 'plannerModel', label: string, help: string) => (
     <label className="field">
       {label}
@@ -443,7 +439,11 @@ export function SettingsPage() {
         value={form[role]}
         onChange={(e) => set({ [role]: e.target.value })}
       >
-        {state.models.length === 0 && <option value="">Add a key to list its models</option>}
+        {state.models.length === 0 ? (
+          <option value="">Add a key to list its models</option>
+        ) : (
+          <option value="">Automatic: {modelName(state.claude.automatic[role])}</option>
+        )}
         {state.models.map((m) => (
           <option key={m.id} value={m.id}>
             {m.name}
@@ -460,11 +460,13 @@ export function SettingsPage() {
   const limitNote = (limit: Limit, unit: string) =>
     `${range(limit)} ${unit} · default ${limit.initial.toLocaleString()}`;
   const problemCount = Object.keys(errors).length;
+  const spend = state.claude.spend;
+  const inUse = state.claude;
   return (
     <>
       <PageTitle
         title="Settings"
-        subtitle="Claude, access to your source, pacing, the library and what leaves this computer."
+        subtitle="Your Anthropic API key and a spending limit. CodePull has chosen everything else."
       />
       <form className="settings-stack stack" noValidate onSubmit={save}>
         <section className="panel" aria-label="Claude">
@@ -525,6 +527,123 @@ export function SettingsPage() {
                 <>
                   <button
                     type="button"
+                    className="button danger"
+                    disabled={!!busy}
+                    onClick={() => setRemoveKey(true)}
+                  >
+                    <Trash2 size={14} />
+                    Remove key
+                  </button>
+                </>
+              )}
+            </div>
+            <div className="rule" />
+            <p className="hint" data-in-use>
+              {!state.models.length ? (
+                <>Once a key is saved, CodePull picks the Claude model for you.</>
+              ) : inUse.model === inUse.plannerModel ? (
+                <>
+                  CodePull uses <strong>{modelName(inUse.model)}</strong> for your requests and your
+                  project plans. You do not need to choose anything.
+                </>
+              ) : (
+                <>
+                  CodePull uses <strong>{modelName(inUse.model)}</strong> for requests and{' '}
+                  <strong>{modelName(inUse.plannerModel)}</strong> for project plans. You do not need to
+                  choose anything.
+                </>
+              )}
+            </p>
+            <NumberField
+              name="spendLimitUsd"
+              label="Monthly spending limit for Claude, in US dollars"
+              value={form.spendLimitUsd}
+              limit={spendLimit}
+              error={errors.spendLimitUsd}
+              note={
+                <>
+                  When this month&rsquo;s estimated cost reaches it, every call to Claude stops:
+                  requests, plans and the queue&rsquo;s own. Nothing calls Claude again until you raise
+                  the limit or the month ends. Pulls that need no help from Claude carry on. 0 means no
+                  limit. Allowed: {limitNote(spendLimit, 'dollars')}. The estimate comes from the price
+                  list in the app, so a model with no listed price counts as nothing.
+                </>
+              }
+              change={(spendLimitUsd) => setNumber('spendLimitUsd', { spendLimitUsd })}
+            />
+            {spend.reached && (
+              <Notice tone="warn">
+                <strong>Claude is stopped.</strong> This month&rsquo;s estimated cost reached your limit
+                of {money(spend.limitUsd)}. Raise the limit above and save to go on, or wait for next
+                month.
+              </Notice>
+            )}
+            <div className="usage" role="status">
+              <strong>This month</strong>
+              <span>
+                {state.usage.input.toLocaleString()} input tokens · {state.usage.output.toLocaleString()}{' '}
+                output tokens · estimated cost {money(state.usage.estCostUsd)}
+                {spend.limitUsd > 0 && <> of your {money(spend.limitUsd)} limit</>}
+              </span>
+              <small>
+                The cost is an estimate from the price list in the app, not a bill. Your Anthropic
+                account shows what you are charged.
+              </small>
+            </div>
+          </div>
+        </section>
+        <section className="panel" aria-label="Advanced settings">
+          <div className="panel-body">
+            <div className="row-between">
+              <div className="grow">
+                <strong>Advanced settings</strong>
+                <p className="hint">
+                  Models, what Claude may see, limits, pacing, the library, diagnostics and deleting
+                  data. CodePull has chosen values that work. You do not need to change any of them.
+                </p>
+              </div>
+              <button
+                type="button"
+                className="button"
+                aria-expanded={advanced}
+                data-advanced-toggle
+                onClick={() => showAdvanced(!advanced)}
+              >
+                {advanced ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+                {advanced ? 'Hide advanced settings' : 'Show advanced settings'}
+              </button>
+            </div>
+          </div>
+        </section>
+        {advanced && (
+          <section className="panel" aria-label="Claude, advanced">
+            <div className="panel-heading">
+              <div className="inline">
+                <SlidersHorizontal size={17} />
+                <h2>Claude: models, sharing and limits</h2>
+              </div>
+            </div>
+            <div className="panel-body stack">
+              <div className="grid-two">
+                {modelPicker(
+                  'model',
+                  'Model for requests',
+                  'Works out the code and section of a plain-language request, and finds a page the queue could not.',
+                )}
+                {modelPicker(
+                  'plannerModel',
+                  'Model for project plans',
+                  'Reads project notes and drafts the plan.',
+                )}
+              </div>
+              <div className="row-between">
+                <p className="hint grow">
+                  Automatic follows the choice CodePull ships with. The lists hold the models your key
+                  can use, as reported by Anthropic.
+                </p>
+                {state.hasKey && (
+                  <button
+                    type="button"
                     className="button"
                     disabled={!!busy}
                     onClick={() =>
@@ -537,228 +656,198 @@ export function SettingsPage() {
                     <RefreshCw size={14} />
                     Refresh models
                   </button>
-                  <button
-                    type="button"
-                    className="button danger"
-                    disabled={!!busy}
-                    onClick={() => setRemoveKey(true)}
+                )}
+              </div>
+              <fieldset className="choice-group">
+                <legend>Text sharing: what Claude may see from a page</legend>
+                {sharing.map((option) => (
+                  <Choice
+                    key={option.value}
+                    name="textSharing"
+                    value={option.value}
+                    current={form.textSharing}
+                    title={option.title}
+                    change={(textSharing) => set({ textSharing })}
                   >
-                    <Trash2 size={14} />
-                    Remove key
-                  </button>
-                </>
-              )}
-            </div>
-            <div className="rule" />
-            <div className="grid-two">
-              {modelPicker(
-                'model',
-                'Model for requests',
-                'Works out the code and section of a plain-language request.',
-              )}
-              {modelPicker(
-                'plannerModel',
-                'Model for project plans',
-                'Reads project notes and drafts the plan.',
-              )}
-            </div>
-            <p className="hint">The lists hold the models your key can use, as reported by Anthropic.</p>
-            <fieldset className="choice-group">
-              <legend>Text sharing: what Claude may see from a page</legend>
-              {sharing.map((option) => (
-                <Choice
-                  key={option.value}
-                  name="textSharing"
-                  value={option.value}
-                  current={form.textSharing}
-                  title={option.title}
-                  change={(textSharing) => set({ textSharing })}
-                >
-                  {option.sent}
-                </Choice>
-              ))}
-            </fieldset>
-            <p className="hint">
-              Your request and your project notes are always sent when you use Claude. Whole sections are
-              never sent at any setting. This keeps the code text you license on this computer, keeps
-              wording on a page from steering Claude, and keeps each step small: Claude needs section
-              numbers and headings to choose what to pull, never the text itself.
-            </p>
-            <label className="checkline">
-              <input
-                type="checkbox"
-                name="visualFallback"
-                checked={form.visualFallback}
-                onChange={(e) => set({ visualFallback: e.target.checked })}
-              />
-              <span>
-                Let Claude look at the page when CodePull cannot find a section on it
-                <small>
-                  When the page reader cannot place a section or its chapter, CodePull sends Claude
-                  screenshots of the page with numbered marks, and Claude points to the right place. The
-                  screenshots show code text, so they go to the Anthropic API. They are never saved. The
-                  section&rsquo;s text is still read from the page, never from Claude.
-                </small>
-              </span>
-            </label>
-            <div className="rule" />
-            <h3>Limits for one piece of work</h3>
-            <p className="hint">
-              Tokens are not capped for your requests and plans: each call may use the model&rsquo;s
-              whole output. These limits stop a request that goes in circles. When one is reached,
-              CodePull stops and asks whether to continue with another allowance of the same size. A
-              request also pauses to ask after 15 minutes of work.
-            </p>
-            <div className="grid-two">
-              {budgetFields.map((f) => (
-                <NumberField
-                  key={f.key}
-                  name={'budgets.' + f.key}
-                  label={f.label}
-                  value={form.budgets[f.key]}
-                  limit={budgetLimits[f.key]}
-                  error={errors['budgets.' + f.key]}
-                  note={
-                    <>
-                      {f.help} Allowed: {limitNote(budgetLimits[f.key], f.unit)}.
-                    </>
-                  }
-                  change={(value) =>
-                    setNumber('budgets.' + f.key, { budgets: { ...form.budgets, [f.key]: value } })
-                  }
+                    {option.sent}
+                  </Choice>
+                ))}
+              </fieldset>
+              <p className="hint">
+                Your request and your project notes are always sent when you use Claude. Whole sections
+                are never sent as text at any setting. This keeps the code text you license on this
+                computer, keeps wording on a page from steering Claude, and keeps each step small: Claude
+                needs section numbers and headings to choose what to pull, never the text itself.
+              </p>
+              <label className="checkline">
+                <input
+                  type="checkbox"
+                  name="visualFallback"
+                  checked={form.visualFallback}
+                  onChange={(e) => set({ visualFallback: e.target.checked })}
                 />
-              ))}
+                <span>
+                  Let Claude look at the page when CodePull cannot find a section on it
+                  <small>
+                    On unless you turn it off. When the page reader cannot place a section or its
+                    chapter, CodePull sends Claude screenshots of the page with numbered marks, and
+                    Claude points to the right place. The screenshots show code text, so they go to the
+                    Anthropic API. They are never saved. The section&rsquo;s text is still read from the
+                    page, never from Claude, and the pull is marked for your review.
+                  </small>
+                </span>
+              </label>
+              <div className="rule" />
+              <h3>Limits for one piece of work</h3>
+              <p className="hint">
+                Tokens are not capped for anything Claude does: each call may use the model&rsquo;s whole
+                output. These limits stop a request that goes in circles. When one is reached, CodePull
+                stops and asks whether to continue with another allowance of the same size. A request
+                also pauses to ask after 60 minutes of work. What bounds the money is the monthly
+                spending limit above.
+              </p>
+              <div className="grid-two">
+                {budgetFields.map((f) => (
+                  <NumberField
+                    key={f.key}
+                    name={'budgets.' + f.key}
+                    label={f.label}
+                    value={form.budgets[f.key]}
+                    limit={budgetLimits[f.key]}
+                    error={errors['budgets.' + f.key]}
+                    note={
+                      <>
+                        {f.help} Allowed: {limitNote(budgetLimits[f.key], f.unit)}.
+                      </>
+                    }
+                    change={(value) =>
+                      setNumber('budgets.' + f.key, { budgets: { ...form.budgets, [f.key]: value } })
+                    }
+                  />
+                ))}
+              </div>
             </div>
-            <QueueCeiling model={form.model} lookOn={form.visualFallback} />
-            <div className="rule" />
-            <div className="usage" role="status">
-              <strong>This month</strong>
-              <span>
-                {state.usage.input.toLocaleString()} input tokens · {state.usage.output.toLocaleString()}{' '}
-                output tokens · estimated cost {money(state.usage.estCostUsd)}
-              </span>
-              <small>
-                The cost is an estimate from the price list in the app, not a bill. Your Anthropic
-                account shows what you are charged.
-              </small>
-            </div>
-          </div>
-        </section>
-        <section className="panel" aria-label="Pulling">
-          <div className="panel-heading">
-            <div className="inline">
-              <ShieldCheck size={17} />
-              <h2>Pulling</h2>
-            </div>
-          </div>
-          <div className="panel-body stack">
-            <p className="hint">
-              CodePull opens each page for you in your own signed-in session, reads the section, checks
-              it and saves it. It keeps to the pacing below and stops whenever the site asks for sign-in,
-              a human check or a subscription. It never buys, starts a trial or signs up for anything,
-              and never moves a pull to another account by itself.
-            </p>
-            <label className="checkline">
-              <input
-                type="checkbox"
-                name="showBrowser"
-                checked={form.showBrowser}
-                onChange={(e) => set({ showBrowser: e.target.checked })}
-              />
-              Show the account window while CodePull is pulling
-            </label>
-            <label className="checkline">
-              <input
-                type="checkbox"
-                name="includeAdoptionTable"
-                checked={form.includeAdoptionTable}
-                onChange={(e) => set({ includeAdoptionTable: e.target.checked })}
-              />
-              Capture the adopting-agency table and print it in documents, when a section has one
-            </label>
-          </div>
-        </section>
-        <section className="panel" aria-label="Pacing">
-          <div className="panel-heading">
-            <div className="inline">
-              <Gauge size={17} />
-              <h2>Pacing</h2>
-            </div>
-          </div>
-          <div className="panel-body stack">
-            <p className="hint">
-              Automated pulls load pages about as often as one person reading the site. Every limit below
-              is counted for each account by itself. The hard limits are built in and cannot be passed by
-              any setting, plan or request.
-            </p>
-            {fast.length > 0 && (
-              <Notice tone="warn">
-                <strong>Faster than the defaults.</strong> {fast.map((f) => f.label).join(', ')}
-                {fast.length === 1 ? ' is' : ' are'} set to load pages more often than CodePull ships
-                with. Slower is safer: a site may limit or close an account that loads pages quickly.
-              </Notice>
-            )}
-            <div className="grid-two">
-              {pacingFields.map((f) => (
-                <NumberField
-                  key={f.key}
-                  name={'pacing.' + f.key}
-                  label={f.label}
-                  value={form.pacing[f.key]}
-                  limit={pacingLimits[f.key]}
-                  error={errors['pacing.' + f.key]}
-                  note={
-                    <>
-                      {f.hard} Allowed: {limitNote(pacingLimits[f.key], f.unit)}. {f.help}
-                    </>
-                  }
-                  change={(value) =>
-                    setNumber('pacing.' + f.key, { pacing: { ...form.pacing, [f.key]: value } })
-                  }
-                />
-              ))}
-            </div>
-          </div>
-        </section>
-        <section className="panel" aria-label="Library">
-          <div className="panel-heading">
-            <div className="inline">
-              <Database size={17} />
-              <h2>Library</h2>
-            </div>
-          </div>
-          <div className="panel-body stack">
-            <div className="grid-two">
-              <NumberField
-                name="stalenessDays"
-                label="Days until a pull counts as stale"
-                value={form.stalenessDays}
-                limit={libraryLimits.stalenessDays}
-                error={errors.stalenessDays}
-                note={`${range(libraryLimits.stalenessDays)} days. 0 means a saved section never goes stale.`}
-                change={(stalenessDays) => setNumber('stalenessDays', { stalenessDays })}
-              />
-              <NumberField
-                name="keepVersions"
-                label="Earlier versions kept for each section"
-                value={form.keepVersions}
-                limit={libraryLimits.keepVersions}
-                error={errors.keepVersions}
-                note={`${range(libraryLimits.keepVersions)}. Prune history in the Library removes older ones.`}
-                change={(keepVersions) => setNumber('keepVersions', { keepVersions })}
-              />
-            </div>
-            <label className="checkline">
-              <input
-                type="checkbox"
-                name="autoRefreshStale"
-                checked={form.autoRefreshStale}
-                onChange={(e) => set({ autoRefreshStale: e.target.checked })}
-              />
-              Pull a section again when the saved copy is stale
-            </label>
-          </div>
-        </section>
+          </section>
+        )}
+        {advanced && (
+          <>
+            <section className="panel" aria-label="Pulling">
+              <div className="panel-heading">
+                <div className="inline">
+                  <ShieldCheck size={17} />
+                  <h2>Pulling</h2>
+                </div>
+              </div>
+              <div className="panel-body stack">
+                <p className="hint">
+                  CodePull opens each page for you in your own signed-in session, reads the section,
+                  checks it and saves it. It keeps to the pacing below and stops whenever the site asks
+                  for sign-in, a human check or a subscription. It never buys, starts a trial or signs up
+                  for anything, and never moves a pull to another account by itself.
+                </p>
+                <label className="checkline">
+                  <input
+                    type="checkbox"
+                    name="showBrowser"
+                    checked={form.showBrowser}
+                    onChange={(e) => set({ showBrowser: e.target.checked })}
+                  />
+                  Show the account window while CodePull is pulling
+                </label>
+                <label className="checkline">
+                  <input
+                    type="checkbox"
+                    name="includeAdoptionTable"
+                    checked={form.includeAdoptionTable}
+                    onChange={(e) => set({ includeAdoptionTable: e.target.checked })}
+                  />
+                  Capture the adopting-agency table and print it in documents, when a section has one
+                </label>
+              </div>
+            </section>
+            <section className="panel" aria-label="Pacing">
+              <div className="panel-heading">
+                <div className="inline">
+                  <Gauge size={17} />
+                  <h2>Pacing</h2>
+                </div>
+              </div>
+              <div className="panel-body stack">
+                <p className="hint">
+                  Automated pulls load pages about as often as one person reading the site. Every limit
+                  below is counted for each account by itself. The hard limits are built in and cannot be
+                  passed by any setting, plan or request.
+                </p>
+                {fast.length > 0 && (
+                  <Notice tone="warn">
+                    <strong>Faster than the defaults.</strong> {fast.map((f) => f.label).join(', ')}
+                    {fast.length === 1 ? ' is' : ' are'} set to load pages more often than CodePull ships
+                    with. Slower is safer: a site may limit or close an account that loads pages quickly.
+                  </Notice>
+                )}
+                <div className="grid-two">
+                  {pacingFields.map((f) => (
+                    <NumberField
+                      key={f.key}
+                      name={'pacing.' + f.key}
+                      label={f.label}
+                      value={form.pacing[f.key]}
+                      limit={pacingLimits[f.key]}
+                      error={errors['pacing.' + f.key]}
+                      note={
+                        <>
+                          {f.hard} Allowed: {limitNote(pacingLimits[f.key], f.unit)}. {f.help}
+                        </>
+                      }
+                      change={(value) =>
+                        setNumber('pacing.' + f.key, { pacing: { ...form.pacing, [f.key]: value } })
+                      }
+                    />
+                  ))}
+                </div>
+              </div>
+            </section>
+            <section className="panel" aria-label="Library">
+              <div className="panel-heading">
+                <div className="inline">
+                  <Database size={17} />
+                  <h2>Library</h2>
+                </div>
+              </div>
+              <div className="panel-body stack">
+                <div className="grid-two">
+                  <NumberField
+                    name="stalenessDays"
+                    label="Days until a pull counts as stale"
+                    value={form.stalenessDays}
+                    limit={libraryLimits.stalenessDays}
+                    error={errors.stalenessDays}
+                    note={`${range(libraryLimits.stalenessDays)} days. 0 means a saved section never goes stale.`}
+                    change={(stalenessDays) => setNumber('stalenessDays', { stalenessDays })}
+                  />
+                  <NumberField
+                    name="keepVersions"
+                    label="Earlier versions kept for each section"
+                    value={form.keepVersions}
+                    limit={libraryLimits.keepVersions}
+                    error={errors.keepVersions}
+                    note={`${range(libraryLimits.keepVersions)}. Prune history in the Library removes older ones.`}
+                    change={(keepVersions) => setNumber('keepVersions', { keepVersions })}
+                  />
+                </div>
+                <label className="checkline">
+                  <input
+                    type="checkbox"
+                    name="autoRefreshStale"
+                    checked={form.autoRefreshStale}
+                    onChange={(e) => set({ autoRefreshStale: e.target.checked })}
+                  />
+                  Pull a section again when the saved copy is stale
+                </label>
+              </div>
+            </section>
+          </>
+        )}
         <div className="save-bar">
           <span className="hint" role="status">
             {problemCount
@@ -788,84 +877,86 @@ export function SettingsPage() {
             </button>
           </div>
         </div>
-        <section className="panel" aria-label="Advanced">
-          <div className="panel-heading">
-            <div className="inline">
-              <Wrench size={17} />
-              <h2>Advanced</h2>
-            </div>
-          </div>
-          <div className="panel-body stack">
-            <div className="row-between">
-              <div className="grow">
-                <strong>Export diagnostics</strong>
-                <p className="hint">
-                  Saves a ZIP with the app version, your settings, the state of the queue and the
-                  activity log. It holds no code text, no passwords and no API key.
-                </p>
+        {advanced && (
+          <section className="panel" aria-label="Data and diagnostics">
+            <div className="panel-heading">
+              <div className="inline">
+                <Wrench size={17} />
+                <h2>Data and diagnostics</h2>
               </div>
-              <button
-                type="button"
-                className="button"
-                disabled={!!busy}
-                onClick={() =>
-                  void run('Exporting diagnostics…', async () => {
-                    if (await window.codepull.diagnostics('export')) notify('Diagnostics saved.');
-                  })
-                }
-              >
-                Export diagnostics
-              </button>
             </div>
-            <div className="rule" />
-            <div className="row-between">
-              <div className="grow">
-                <strong>Delete all content</strong>
-                <p className="hint">
-                  Deletes every pull and document, every plan, the pull queue, every request and the
-                  activity log. Keeps your settings, your API key, your accounts with their saved
-                  passwords and sign-ins, and the code lists CodePull has read. Files you exported
-                  elsewhere are not touched. CodePull keeps running.
-                </p>
+            <div className="panel-body stack">
+              <div className="row-between">
+                <div className="grow">
+                  <strong>Export diagnostics</strong>
+                  <p className="hint">
+                    Saves a ZIP with the app version, your settings, the state of the queue and the
+                    activity log. It holds no code text, no passwords and no API key.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  className="button"
+                  disabled={!!busy}
+                  onClick={() =>
+                    void run('Exporting diagnostics…', async () => {
+                      if (await window.codepull.diagnostics('export')) notify('Diagnostics saved.');
+                    })
+                  }
+                >
+                  Export diagnostics
+                </button>
               </div>
-              <button
-                type="button"
-                className="button danger"
-                disabled={!!busy}
-                onClick={() => {
-                  setClearWord('');
-                  setClear(true);
-                }}
-              >
-                <Trash2 size={14} />
-                Delete all content…
-              </button>
-            </div>
-            <div className="rule" />
-            <div className="row-between">
-              <div className="grow">
-                <strong>Wipe all data</strong>
-                <p className="hint">
-                  Deletes every pull and document, every plan, the activity log, your saved API key and
-                  the browser sessions of all accounts, then restarts CodePull. Files you exported
-                  elsewhere are not touched.
-                </p>
+              <div className="rule" />
+              <div className="row-between">
+                <div className="grow">
+                  <strong>Delete all content</strong>
+                  <p className="hint">
+                    Deletes every pull and document, every plan, the pull queue, every request and the
+                    activity log. Keeps your settings, your API key, your accounts with their saved
+                    passwords and sign-ins, and the code lists CodePull has read. Files you exported
+                    elsewhere are not touched. CodePull keeps running.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  className="button danger"
+                  disabled={!!busy}
+                  onClick={() => {
+                    setClearWord('');
+                    setClear(true);
+                  }}
+                >
+                  <Trash2 size={14} />
+                  Delete all content…
+                </button>
               </div>
-              <button
-                type="button"
-                className="button danger"
-                disabled={!!busy}
-                onClick={() => {
-                  setWipeWord('');
-                  setWipe(true);
-                }}
-              >
-                <Trash2 size={14} />
-                Wipe all data…
-              </button>
+              <div className="rule" />
+              <div className="row-between">
+                <div className="grow">
+                  <strong>Wipe all data</strong>
+                  <p className="hint">
+                    Deletes every pull and document, every plan, the activity log, your saved API key and
+                    the browser sessions of all accounts, then restarts CodePull. Files you exported
+                    elsewhere are not touched.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  className="button danger"
+                  disabled={!!busy}
+                  onClick={() => {
+                    setWipeWord('');
+                    setWipe(true);
+                  }}
+                >
+                  <Trash2 size={14} />
+                  Wipe all data…
+                </button>
+              </div>
             </div>
-          </div>
-        </section>
+          </section>
+        )}
         <section className="panel" aria-label="About">
           <div className="panel-heading">
             <div className="inline">
@@ -890,13 +981,16 @@ export function SettingsPage() {
             <ul className="list-clean">
               <li>
                 <strong>Requests to UpCodes</strong>, made in your own signed-in session: the pages
-                opened to pull a section, at the pace set above.
+                opened to pull a section, at the pace in the advanced settings.
               </li>
               <li>
                 <strong>Anthropic API calls</strong>, only when you use Claude: your request, your
                 project notes and details of each step Claude takes, such as code names and section
                 numbers. What it may see from a page follows the text-sharing setting, now “
                 {sharing.find((s) => s.value === state.settings.textSharing)?.title}”.
+                {state.settings.visualFallback
+                  ? ' When CodePull cannot find a section on a page, it also sends screenshots of that page, which show code text. You can turn that off in the advanced settings.'
+                  : ' Screenshots of a page are not sent: looking at the page is turned off.'}
               </li>
               <li>
                 <strong>One request to GitHub</strong>, only when you choose Check for updates: it asks

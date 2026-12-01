@@ -214,6 +214,7 @@ export function App() {
           tokens: state.usage.input + state.usage.output,
           cost: state.usage.estCostUsd,
           working: state.runs.some((r) => r.status === 'running') || state.jobs.some(claudeWorking),
+          stopped: state.claude.spend.reached,
         }}
       >
         {error && (

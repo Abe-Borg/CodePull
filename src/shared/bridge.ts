@@ -237,7 +237,10 @@ export interface Pacing {
   /** Accounts that may pull at the same time (hard maximum 4). */
   activeWorkers: number;
 }
-/** Claude's working limits. Tokens are not capped: a run is bounded by its steps and its time. */
+/**
+ * Claude's working limits. Tokens are not capped anywhere: a run is bounded by its steps and its
+ * time, and all of Claude's work by the month's spending limit (`Settings.spendLimitUsd`).
+ */
 export interface Budgets {
   /** Model calls one plain-language request may make before it stops and asks to continue. */
   requestIterations: number;
@@ -247,9 +250,12 @@ export interface Budgets {
   maxPlanItems: number;
 }
 export interface Settings {
-  /** Model for the request loop and fallback navigation. */
+  /**
+   * Model for the request loop and fallback navigation. Empty means automatic: the first model the
+   * shipped preferences name that the key offers (`resolveModel` in `src/agent/client.ts`).
+   */
   model: string;
-  /** Model for project fact extraction and plan drafting. */
+  /** Model for project fact extraction and plan drafting. Empty means automatic, as for `model`. */
   plannerModel: string;
   stalenessDays: number;
   autoRefreshStale: boolean;
@@ -258,9 +264,16 @@ export interface Settings {
   textSharing: TextSharing;
   /**
    * Let Claude look at screenshots of a page when the reader cannot find a section or its chapter.
-   * Screenshots show code text, so this is off until the user turns it on.
+   * Screenshots show code text. On by default since 1 December 2026, the owner's decision; the
+   * user can turn it off.
    */
   visualFallback: boolean;
+  /**
+   * The most Claude may cost in one calendar month, in whole US dollars by the app's price list.
+   * Once the month's estimate reaches it, no call to Claude is made by anything until the user
+   * raises it or the month ends. 0 means no limit.
+   */
+  spendLimitUsd: number;
   pacing: Pacing;
   budgets: Budgets;
   /** Show the account's browser window while the queue is pulling. */
@@ -275,6 +288,11 @@ export interface Model {
   maxOutputTokens?: number;
   /** Whether the Models API reports support for the effort control. */
   effort?: boolean;
+  /**
+   * The effort levels the Models API reports for it. Absent in a list saved by an earlier version,
+   * which is then read as offering low, medium and high.
+   */
+  efforts?: ('low' | 'medium' | 'high' | 'xhigh' | 'max')[];
   /** Whether the Models API reports support for strict tool schemas. Absent when not reported. */
   structuredOutputs?: boolean;
 }
@@ -282,7 +300,7 @@ export interface RunQuestion {
   text: string;
   options: string[];
   allowFreeText: boolean;
-  /** `budget` asks whether to continue after a spending limit was reached. */
+  /** `budget` asks whether to continue after a step, time or spending limit was reached. */
   kind: 'question' | 'budget';
 }
 export interface RunUsage {
@@ -306,22 +324,24 @@ export interface ModelPrice {
  * the figures with `src/shared/claude-cost.ts`.
  */
 export interface ClaudeOutlook {
-  /** The model the queue's Claude runs use (`Settings.model`). */
+  /** The model the queue's Claude runs and requests use: `Settings.model`, or the automatic choice. */
   model: string;
+  /** The model project plans use: `Settings.plannerModel`, or the automatic choice. */
+  plannerModel: string;
+  /** What "Automatic" stands for now, for each role. Empty when the key offers no model. */
+  automatic: { model: string; plannerModel: string };
   /**
    * Prices from the price list in the app for the models the key offers, keyed by model ID. A model
    * the list has no price for is missing: its cost is unknown, not nothing.
    */
   prices: Record<string, ModelPrice>;
-  /** The queue can call Claude: a key and a model the key offers. */
+  /** The queue can call Claude: a key, a model the key offers, and the month's limit not reached. */
   available: boolean;
   /**
-   * The fixed token budgets of the queue's search for a page (`QUEUE_SEARCH_TOKENS`), and what one of
-   * its requests may ask for: the model's whole output. No setting changes them.
+   * The month's estimated cost against the user's limit (`Settings.spendLimitUsd`; 0 is no limit).
+   * `reached` stops every call to Claude. A model with no listed price counts as nothing here.
    */
-  search: { inputTokens: number; outputTokens: number; perCall: number };
-  /** Hard limits of one look at the page (`VISUAL_LIMITS`), with its output for every step. */
-  look: { inputTokens: number; outputTokens: number };
+  spend: { monthUsd: number; limitUsd: number; reached: boolean };
   /**
    * The last finished pulls (at most `HISTORY_PULLS`), how many Claude helped with, and its cost.
    * A pull Claude worked on with a model that had no listed price is left out: its cost is unknown.

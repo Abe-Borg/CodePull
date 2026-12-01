@@ -11,6 +11,7 @@ import {
   type VisualDeps,
   type VisualPage,
 } from '../src/agent/visual';
+import { fallbackTokensPerCall, spendState } from '../src/agent/budget';
 import { BlockedError, Halted, type SourceCapture } from '../src/sites/adapter';
 import type { PageMark } from '../src/extract/marks';
 
@@ -40,6 +41,7 @@ function setup(
   modelInfo?: VisualDeps['modelInfo'],
   usage = { input_tokens: 10, output_tokens: 2 },
   target: Partial<VisualDeps['target']> = {},
+  extra: Partial<VisualDeps> = {},
 ) {
   const calls: Body[] = [];
   const replies: object[][] = [];
@@ -100,6 +102,7 @@ function setup(
       permitted: (href) => !href.includes('pricing'),
       progress: () => {},
       usage: () => {},
+      ...extra,
     });
   const lastResult = () =>
     calls
@@ -176,24 +179,36 @@ test('Claude chooses each step with strict pointing tools, one call at most, and
       // Strict schemas take no numeric or length bounds; app code checks those.
       assert.doesNotMatch(JSON.stringify(tool.input_schema), /minimum|maxLength/, tool.name);
     }
-    // Thinking cannot be turned off on current models, so a step has room for it.
-    assert.equal(body.max_tokens, VISUAL_LIMITS.maxTokens);
-    assert.equal(body.max_tokens, 16_000);
-    assert.equal(body.output_config, undefined, 'no effort for a model that does not report it');
+    // Thinking cannot be turned off on current models, so a step has room for it: no output cap
+    // of the app's own, and 64,000 only because this model's own limit is not known.
+    assert.equal(body.max_tokens, fallbackTokensPerCall);
+    assert.equal(body.max_tokens, 64_000);
+    assert.equal(body.output_config, undefined, 'no effort unless one was fitted to the model');
   }
   assert.deepEqual(calls[0]!.tools, calls[1]!.tools, 'the tools stay the same for the whole look');
 });
 
 test("the model's own limits and controls shape each step", async () => {
-  const small = setup([start, end], async () => captured, { maxOutputTokens: 8_192, effort: true });
+  const small = setup(
+    [start, end],
+    async () => captured,
+    { maxOutputTokens: 8_192 },
+    undefined,
+    {},
+    { effort: 'medium' },
+  );
   await small.run();
   for (const body of small.calls) {
     assert.equal(body.max_tokens, 8_192, 'never more than the model can write');
-    assert.deepEqual(body.output_config, { effort: 'low' });
+    assert.deepEqual(body.output_config, { effort: 'medium' });
   }
   const large = setup([start, end], async () => captured, { maxOutputTokens: 128_000 });
   await large.run();
-  assert.equal(large.calls[0]!.max_tokens, 16_000, 'never more than one step needs');
+  assert.equal(
+    large.calls[0]!.max_tokens,
+    128_000,
+    'the model’s whole output, with no cap of the app’s',
+  );
   const loose = setup([start, end], async () => captured, { structuredOutputs: false });
   await loose.run();
   assert.ok(
@@ -250,7 +265,7 @@ test('a step cut off at its output limit is a give-up, and nothing in it is carr
     ],
     async () => captured,
   );
-  await assert.rejects(run(), /reached its limit of 16,000 output tokens for one step/);
+  await assert.rejects(run(), /reached the most this model can write in one step/);
   assert.equal(calls.length, 1);
   assert.deepEqual(opened, []);
 });
@@ -344,41 +359,64 @@ test('a choice whose arguments do not fit its tool is refused, and Claude is tol
   );
 });
 
-test('a look never sends past its input limit, so what it can cost has a ceiling', async () => {
+test('a look has no token limit: it stops at its steps, however much it has sent', async () => {
   const scroll = { name: 'scroll', input: { direction: 'down' } };
-  // Two requests of 40,000 fit in 100,000; a third would not, so it is never sent.
-  const { run, calls } = setup([scroll, scroll, scroll, scroll], async () => captured, undefined, {
-    input_tokens: 40_000,
-    output_tokens: 2,
+  const steps = Array.from({ length: VISUAL_LIMITS.actions + 5 }, () => scroll);
+  const { run, calls } = setup(steps, async () => captured, undefined, {
+    input_tokens: 400_000,
+    output_tokens: 60_000,
   });
   await assert.rejects(
     run(),
-    (error) => error instanceof VisualGiveUp && /token limit/.test(error.message),
+    (error) => error instanceof VisualGiveUp && /within 40 steps/.test(error.message),
   );
-  assert.equal(calls.length, 2);
-  assert.ok(2 * 40_000 <= VISUAL_LIMITS.inputTokens);
+  assert.equal(calls.length, VISUAL_LIMITS.actions);
+  assert.equal(VISUAL_LIMITS.actions, 40);
+  assert.deepEqual(Object.keys(VISUAL_LIMITS).sort(), ['actions', 'marks', 'pageLoads']);
 });
 
-test('a larger screenshot counts toward the next request before it is sent', async () => {
+test('the month’s spending limit stops a look before its next request', async () => {
   const scroll = { name: 'scroll', input: { direction: 'down' } };
-  const png = (width: number, height: number) => {
-    const bytes = Buffer.alloc(24);
-    bytes.write('\x89PNG\r\n\x1a\n', 0, 'latin1');
-    bytes.write('IHDR', 12, 'ascii');
-    bytes.writeUInt32BE(width, 16);
-    bytes.writeUInt32BE(height, 20);
-    return bytes;
-  };
-  const usage = { input_tokens: 40_000, output_tokens: 2 };
-  const same = setup([scroll, scroll, scroll], async () => captured, undefined, usage);
-  same.page.screenshot = async () => png(1000, 800);
-  await assert.rejects(same.run(), VisualGiveUp);
-  assert.equal(same.calls.length, 2);
-  // The window grew: its next screenshot adds (4000 x 4000 - 1000 x 800) / 750 tokens, which leaves
-  // no room for a second request of the same size.
-  const shots = [png(1000, 800), png(4000, 4000)];
-  const grown = setup([scroll, scroll, scroll], async () => captured, undefined, usage);
-  grown.page.screenshot = async () => shots.shift() ?? png(4000, 4000);
-  await assert.rejects(grown.run(), VisualGiveUp);
-  assert.equal(grown.calls.length, 1);
+  let spent = 10;
+  const spend = () => spendState(spent, 200);
+  // Reached before the first request: nothing is sent.
+  spent = 200;
+  const never = setup([start, end], async () => captured, undefined, undefined, {}, { spend });
+  await assert.rejects(
+    never.run(),
+    (error) =>
+      error instanceof VisualGiveUp &&
+      /Claude is stopped: this month's estimated cost/.test(error.message),
+  );
+  assert.equal(never.calls.length, 0);
+  // Reached while it looks: the step in flight finishes, and the next is not sent.
+  spent = 10;
+  const live = setup(
+    [scroll, scroll, start, end],
+    async () => captured,
+    undefined,
+    undefined,
+    {},
+    {
+      spend,
+      usage: (total) => {
+        if (total.iterations === 2) spent = 200;
+      },
+    },
+  );
+  await assert.rejects(live.run(), /reached your limit of \$200/);
+  assert.equal(live.calls.length, 2);
+  // No limit set, or not reached: the look runs its course.
+  spent = 1_000_000;
+  const free = setup(
+    [start, end],
+    async () => captured,
+    undefined,
+    undefined,
+    {},
+    {
+      spend: () => spendState(spent, 0),
+    },
+  );
+  assert.equal(await free.run(), captured);
 });

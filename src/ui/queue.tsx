@@ -27,6 +27,7 @@ import {
   PageTitle,
   ProgressBar,
 } from './components';
+import { setAdvancedShown } from './advanced';
 import { useWorkspace } from './context';
 import {
   accountStatus,
@@ -219,7 +220,14 @@ export function QueuePage() {
           <section aria-label="Pacing">
             <div className="section-heading">
               <h2>Pacing</h2>
-              <button className="plain-link" onClick={() => navigate('Settings')}>
+              <button
+                className="plain-link"
+                onClick={() => {
+                  // Pacing is one of the settings CodePull chose: it sits in the advanced part.
+                  setAdvancedShown(true);
+                  navigate('Settings');
+                }}
+              >
                 Change pacing <ArrowRight size={12} />
               </button>
             </div>

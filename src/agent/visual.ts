@@ -3,7 +3,8 @@ import { z } from 'zod';
 import type { PageMark } from '../extract/marks';
 import type { Model, RunUsage } from '../shared/bridge';
 import { BlockedError, type CaptureTarget, type SourceCapture } from '../sites/adapter';
-import { addUsage } from './budget';
+import { addUsage, fallbackTokensPerCall, type SpendState, spendStopMessage } from './budget';
+import type { Effort } from './client';
 import { sanitizeUntrusted, scanOutbound } from './safety';
 import type { Pricing } from './services';
 
@@ -16,20 +17,15 @@ interface Message {
 }
 
 /**
- * Hard limits for one look at a page. No setting raises them. `maxTokens` is the most one step may
- * ask for, thinking included; a model whose own cap is lower gets its own cap. `inputTokens` is what
- * the look may send in all, checked before each request, so what one look can cost has a ceiling the
- * queue can show.
+ * Limits for one look at a page. No setting raises them. They stop a look that goes in circles and
+ * keep it to a few paced page loads; none of them is a token limit. Each step may use the model's
+ * whole output, thinking included, and what bounds the money is the month's spending limit.
  */
 export const VISUAL_LIMITS = Object.freeze({
-  actions: 15,
+  actions: 40,
   marks: 80,
-  maxTokens: 16_000,
   pageLoads: 4,
-  inputTokens: 100_000,
 });
-/** Pointing at a number is a short step. Sent only to a model that reports the effort control. */
-export const VISUAL_EFFORT = 'low';
 
 /** What the navigator may do on the page. Every action is carried out and checked by app code. */
 export interface VisualPage {
@@ -54,11 +50,14 @@ export interface VisualDeps {
   client: Anthropic;
   model: string;
   /**
-   * What the Models API reported for `model`: its output cap, whether it takes the effort control,
-   * and whether it keeps to a strict tool schema. Unknown values fall back to the hard limits,
-   * no effort setting, and strict tools.
+   * What the Models API reported for `model`: its output cap and whether it keeps to a strict tool
+   * schema. Unknown values fall back to `fallbackTokensPerCall` and strict tools.
    */
-  modelInfo?: Pick<Model, 'maxOutputTokens' | 'effort' | 'structuredOutputs'>;
+  modelInfo?: Pick<Model, 'maxOutputTokens' | 'structuredOutputs'>;
+  /** The effort for each step, already fitted to the model (`effortFor`). Nothing: its default. */
+  effort?: Effort;
+  /** The month's spending against the user's limit, read before every request. */
+  spend?: () => SpendState;
   /** The key and any other values no request may carry. */
   secrets: string[];
   pricing?: Pricing;
@@ -256,14 +255,6 @@ export async function lookForSection(deps: VisualDeps): Promise<SourceCapture> {
   };
   let started = false;
   let loads = 0;
-  /**
-   * An upper bound on the input of the next request, so the look never sends past its input limit:
-   * the last request, its reply, and the text added since. Each request carries one screenshot of
-   * the same window, which replaces the one before; a larger one adds its extra pixels at the
-   * documented rate of one token per 750. Leaving out older reasoning only makes a request smaller.
-   */
-  let nextInput = 0;
-  let shotPixels = 0;
   const transcript: Message[] = [];
   let note = 'This is the page CodePull has open.';
 
@@ -275,10 +266,6 @@ export async function lookForSection(deps: VisualDeps): Promise<SourceCapture> {
     } finally {
       await page.clearMarks();
     }
-    // Compared with the screenshot in the last request, which this one replaces.
-    const pixels = pngPixels(png);
-    if (pixels > shotPixels && shotPixels) nextInput += Math.ceil((pixels - shotPixels) / 750);
-    if (pixels) shotPixels = pixels;
     const openable = marks.filter((m) => m.kind === 'link' && m.href && deps.permitted(m.href));
     const text = [
       note,
@@ -301,7 +288,8 @@ export async function lookForSection(deps: VisualDeps): Promise<SourceCapture> {
   };
 
   const info = deps.modelInfo;
-  const maxTokens = Math.min(info?.maxOutputTokens ?? VISUAL_LIMITS.maxTokens, VISUAL_LIMITS.maxTokens);
+  // No output cap of the app's own: a step that thinks long still gets to point.
+  const maxTokens = info?.maxOutputTokens ?? fallbackTokensPerCall;
   const toolDefinitions = visualTools(info?.structuredOutputs !== false);
 
   let view = await look();
@@ -310,9 +298,9 @@ export async function lookForSection(deps: VisualDeps): Promise<SourceCapture> {
     deps.signal?.throwIfAborted();
     if (step > VISUAL_LIMITS.actions)
       throw new VisualGiveUp(`Claude did not find the section within ${VISUAL_LIMITS.actions} steps.`);
-    const sent = usage.input + usage.cacheRead + usage.cacheWrite;
-    if (sent + nextInput > VISUAL_LIMITS.inputTokens)
-      throw new VisualGiveUp('Claude did not find the section within the token limit for one look.');
+    // The kill switch: at the month's spending limit nothing is sent.
+    const spend = deps.spend?.();
+    if (spend?.reached) throw new VisualGiveUp(spendStopMessage(spend));
     const messages = outgoing(transcript);
     const body: StreamParams = {
       model: deps.model,
@@ -322,7 +310,7 @@ export async function lookForSection(deps: VisualDeps): Promise<SourceCapture> {
       // A forced tool choice is refused by some models. The system prompt asks for exactly one
       // call, strict schemas keep its arguments to the tool's shape, and no call is a give-up.
       tool_choice: { type: 'auto', disable_parallel_tool_use: true },
-      ...(info?.effort ? { output_config: { effort: VISUAL_EFFORT } } : {}),
+      ...(deps.effort ? { output_config: { effort: deps.effort } } : {}),
       messages: messages as StreamParams['messages'],
     };
     // The screenshot is base64 image data; the scan reads every text part of the request.
@@ -331,16 +319,11 @@ export async function lookForSection(deps: VisualDeps): Promise<SourceCapture> {
     usage = addUsage(usage, reply.usage, deps.model, deps.pricing);
     usage.iterations += 1;
     deps.usage(usage);
-    nextInput =
-      (reply.usage.input_tokens ?? 0) +
-      (reply.usage.cache_read_input_tokens ?? 0) +
-      (reply.usage.cache_creation_input_tokens ?? 0) +
-      (reply.usage.output_tokens ?? 0);
     if (reply.stop_reason === 'refusal') throw new VisualGiveUp('Claude declined to look at this page.');
     // A step cut short may hold a tool call with half its arguments. Nothing from it is acted on.
     if (reply.stop_reason === 'max_tokens')
       throw new VisualGiveUp(
-        `Claude reached its limit of ${maxTokens.toLocaleString('en-US')} output tokens for one step before pointing at anything.`,
+        'Claude reached the most this model can write in one step before pointing at anything.',
       );
     if (reply.stop_reason === 'model_context_window_exceeded')
       throw new VisualGiveUp('The look at this page grew past what Claude can read in one request.');
@@ -440,15 +423,7 @@ export async function lookForSection(deps: VisualDeps): Promise<SourceCapture> {
       ],
     };
     transcript.push(answer);
-    // A token is never shorter than a byte. The line that replaces the earlier screenshot is counted too.
-    nextInput += Buffer.byteLength(JSON.stringify(withoutImages(answer))) + 64;
   }
-}
-
-/** Width times height of a PNG, from its header. 0 when the bytes are not a PNG. */
-function pngPixels(png: Buffer): number {
-  if (png.length < 24 || png.toString('ascii', 12, 16) !== 'IHDR') return 0;
-  return png.readUInt32BE(16) * png.readUInt32BE(20);
 }
 
 /** The reader refused the selection itself: a boundary Claude can move. Never a stop. */

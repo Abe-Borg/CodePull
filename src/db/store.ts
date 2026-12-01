@@ -218,26 +218,19 @@ export class Store {
       : [];
   }
   /**
-   * Save the model list. A role whose saved choice is no longer offered falls back to `pick`,
-   * which reads the shipped role defaults. No model ID is fixed in source.
+   * Save the model list. A model the user picked by hand that is no longer offered goes back to
+   * automatic (an empty pick), which follows the shipped role defaults. No model ID is fixed in
+   * source, and none is written here: the automatic choice is worked out when it is used.
    */
-  setModels(
-    models: Model[],
-    pick: (role: 'agent' | 'planner', available: Model[]) => string = () => '',
-  ) {
+  setModels(models: Model[]) {
     const settings = this.settings();
-    const offered = (id: string) => models.some((m) => m.id === id);
-    const choose = (current: string, role: 'agent' | 'planner') => {
-      if (offered(current)) return current;
-      const preferred = models.length ? pick(role, models) : '';
-      return offered(preferred) ? preferred : (models[0]?.id ?? '');
-    };
+    const keep = (current: string) => (models.some((m) => m.id === current) ? current : '');
     this.tx(() => {
       this.set('models', models);
       this.set('preferences', {
         ...settings,
-        model: choose(settings.model, 'agent'),
-        plannerModel: choose(settings.plannerModel, 'planner'),
+        model: keep(settings.model),
+        plannerModel: keep(settings.plannerModel),
       });
     });
   }
@@ -610,6 +603,20 @@ export class Store {
       const claude = readSpend(r);
       return claude ? { ...job, claude } : job;
     });
+  }
+  /**
+   * What Claude has cost in the calendar month of `monthStart` (any ISO date in it), by the price
+   * list. The month's spending limit is checked against this, and it is the same figure the top bar
+   * shows. Each reply is counted in the month it was recorded (`claude_months`, kept by
+   * `runs.save`), so a run begun last month and continued in this one counts here for what it
+   * costs here. Deleting content does not touch it.
+   */
+  monthSpend(monthStart: string): { input: number; output: number; estCostUsd: number } {
+    const r = this.one(
+      'SELECT input_tokens i,output_tokens o,est_cost_usd c FROM claude_months WHERE month=?',
+      monthStart.slice(0, 7),
+    );
+    return { input: Number(r?.i ?? 0), output: Number(r?.o ?? 0), estCostUsd: Number(r?.c ?? 0) };
   }
   /**
    * The last finished pulls, newest first: how many there were, how many Claude was asked to help
@@ -1217,6 +1224,29 @@ export class Store {
     },
     save: (r) => {
       const plan = r.result.planId && this.one('SELECT id FROM plans WHERE id=?', r.result.planId);
+      // What this save adds to the run's usage is counted in the month it is recorded in. A run's
+      // usage only grows; a smaller figure than the one stored adds nothing.
+      const before = this.one(
+        'SELECT input_tokens+cache_read_tokens+cache_write_tokens i,output_tokens o,est_cost_usd c FROM agent_runs WHERE id=?',
+        r.id,
+      );
+      const grown = (now: number, was: unknown) => Math.max(0, now - Number(was ?? 0));
+      const added = {
+        input: grown(r.usage.input + r.usage.cacheRead + r.usage.cacheWrite, before?.i),
+        output: grown(r.usage.output, before?.o),
+        cost: grown(r.usage.estCostUsd, before?.c),
+      };
+      if (added.input || added.output || added.cost)
+        this.run(
+          `INSERT INTO claude_months(month,input_tokens,output_tokens,est_cost_usd) VALUES(?,?,?,?)
+           ON CONFLICT(month) DO UPDATE SET input_tokens=input_tokens+excluded.input_tokens,
+             output_tokens=output_tokens+excluded.output_tokens,
+             est_cost_usd=est_cost_usd+excluded.est_cost_usd`,
+          r.updatedAt.slice(0, 7),
+          added.input,
+          added.output,
+          added.cost,
+        );
       this.run(
         `UPDATE agent_runs SET status=?,request_text=?,plan_id=?,messages_json=?,pending_question_json=?,model=?,
          iterations=?,input_tokens=?,output_tokens=?,cache_read_tokens=?,cache_write_tokens=?,est_cost_usd=?,

@@ -20,10 +20,12 @@ export const pacingLimits: Record<keyof Pacing, Limit> = {
   activeWorkers: { min: 1, max: 4, initial: 2 },
 };
 export const budgetLimits: Record<keyof Budgets, Limit> = {
-  requestIterations: { min: 2, max: 40, initial: 14 },
-  planIterations: { min: 2, max: 60, initial: 24 },
-  maxPlanItems: { min: 1, max: 60, initial: 30 },
+  requestIterations: { min: 2, max: 200, initial: 40 },
+  planIterations: { min: 2, max: 200, initial: 60 },
+  maxPlanItems: { min: 1, max: 60, initial: 60 },
 };
+/** The month's spending limit for Claude, in whole US dollars. 0 means no limit. */
+export const spendLimit: Limit = { min: 0, max: 100_000, initial: 200 };
 /** Cross-reference caps on a project plan. `initial` is what applies when a plan carries none. */
 export const referenceCaps = {
   maxXrefDepth: { min: 0, max: 2, initial: 1 },

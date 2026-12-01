@@ -227,28 +227,52 @@ access to the library or the catalog, and is recorded as a `fallback_nav` run fo
 
 ## What Claude costs while the queue works
 
-A pull calls Claude at most twice, and only when the app cannot place it: a `fallback_nav` search,
-then the look at the page within `VISUAL_LIMITS`. Unlike requests and plans, which have no token
-limit, both have fixed token budgets: the search `QUEUE_SEARCH_TOKENS` (`Limits.tokens`, set only for
-`fallback_nav`), the look `VISUAL_LIMITS.inputTokens` and its per-step output. Both check the input
-budget against the request they are about to send, not only against what was sent before, and the
-queue's search is never granted another allowance. So one pull has a cost ceiling, and
-`src/shared/claude-cost.ts` works out, from those budgets and the model's listed prices:
+A pull calls Claude at most twice, and only when the app cannot place it: a `fallback_nav` search
+(`QUEUE_SEARCH_STEPS` steps), then the look at the page within `VISUAL_LIMITS`. Neither has a token
+budget, and neither do requests and plans ([decision 11](adr/0011-chosen-for-the-user.md)), so one
+pull has no ceiling of its own. `src/shared/claude-cost.ts` works out:
 
-- the ceiling for one pull (`pullCeiling`), priced with every input token at the dearest input rate;
-- the most the pulls still to run can cost (that ceiling times the waiting and running pulls);
-- what they are likely to cost, at the average Claude cost per pull over the last 200 finished pulls
-  (`Store.claudeHistory`), once at least 10 have finished;
 - what was spent, from each job's runs (`Job.claude`, summed in `Store.jobs`), each job counted once
   although the job list holds a job shared by two plans once for each (`uniqueJobs`). Tokens of runs
   costed at nothing, on a model with no listed price, are kept apart as unpriced, so the spend shows
-  as unknown rather than free.
+  as unknown rather than free;
+- what the pulls still to run are likely to cost (`likelyFor`), at the average Claude cost per pull
+  over the last 200 finished pulls (`Store.claudeHistory`), once at least 10 have finished;
+- what is left under the month's spending limit (`leftUnderLimit`).
 
-`Workspace.state` sends the inputs (`State.claude`: the model, the prices of the models the key
-offers, the search and look budgets with the output one request may ask for, and the history); the
-screens do the arithmetic, so the Settings screen can show the ceiling for a model the user has not
-saved yet. A run saves its usage after every reply and
+`Workspace.state` sends the inputs (`State.claude`: the model in use for each role and what
+automatic stands for, the prices of the models the key offers, the month's spending against the
+limit, and the history); the screens do the arithmetic. A run saves its usage after every reply and
 the screens are told, so the figures move while the queue runs.
+
+## The month's spending limit
+
+`Settings.spendLimitUsd` (whole dollars, 0 for none, $200 by default) is a kill switch on every call
+to Claude ([decision 11](adr/0011-chosen-for-the-user.md)).
+
+- `Workspace.spend()` is `spendState(Store.monthSpend(first of the month), limit)`: the estimated
+  cost of every reply recorded this month, from `claude_months`, against the limit. `runs.save`
+  adds what each save added to a run's usage to the month of the save, so a run continued in a
+  later month counts there.
+- It is read before a run starts and before each model call in `runtime.ts` (`RuntimeDeps.spend`;
+  `heldAtSpendLimit`, also before a request is sent again, after its partial usage is saved),
+  before each step in `visual.ts` (`VisualDeps.spend`), and before `findPage`, `lookAtPage` and
+  `startRun` begin anything.
+- Reached: a tool-loop run suspends with a `budget` question (`Header.spendStop`; Continue checks
+  again and uses up no allowance), a look gives up, a new run is refused, and the scheduler
+  (`SchedulerDeps.claudeStopped`) puts the stop message on the pull and leaves its `searched` and
+  `looked` marks unset so a retry may ask Claude later.
+- Pulls that need no help from Claude are not stopped by it.
+- It is checked before a call, so the call that crosses it finishes; and it counts by
+  `assets/pricing.json`, so a model with no price there is not seen by it.
+
+## Settings the app chose
+
+Settings shows the API key, the model in use, the spending limit and About. The rest renders only
+while the advanced part is shown (`src/ui/advanced.ts`; `localStorage`), and saving a refused value
+in the hidden part shows it. An empty model setting is automatic (`resolveModel`, with
+`assets/models.default.json`); effort per kind of work is in the same file and fitted to the model
+(`effortFor`). Migration 0010 moves an existing install to the new defaults once.
 
 ## Claude's context
 
@@ -256,13 +280,13 @@ A run is one conversation, sent whole with every step (`src/agent/runtime.ts`). 
 while live, because reasoning blocks must go back unchanged. What keeps it small:
 
 - Tool results are refs, counts and short titles, never section text. Each tool has a byte cap
-  (`maxResultBytes`, 1 to 8 KB); `boundResult` shortens the longest lists until the result fits.
+  (`maxResultBytes`, 8 to 64 KB); `boundResult` shortens the longest lists until the result fits.
 - Site notes are cut to 4 KB (`boundSiteNotes`). The system prompt and tools are a frozen prefix
   with a cache marker, and the conversation uses automatic caching, so repeated input is billed at
   cache-read rates.
 - Steps are capped per run (`limitsFor`). A run the user continues gets another allowance of the
-  same size and keeps its conversation. Only the queue's search for a page also has token budgets
-  (see above).
+  same size and keeps its conversation. The queue's search for a page has its own step limit and
+  cannot be continued. No run has a token budget.
 - `max_tokens` is the model's own output maximum from the Models API (64,000 when it reports none).
 - On `max_tokens` or `model_context_window_exceeded` the run ends with a message to split the
   request. There is no compaction or context editing during a run.

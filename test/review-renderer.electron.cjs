@@ -13,7 +13,7 @@ const { ZodError } = require('zod');
 const { Store } = require('../dist/db/store');
 const { Workspace } = require('../dist/main/workspace');
 const { sanitizeError } = require('../dist/agent');
-const { pacingLimits, budgetLimits } = require('../dist/shared/validation');
+const { pacingLimits, budgetLimits, spendLimit } = require('../dist/shared/validation');
 const { pageTexts } = require('../dist/document/combine');
 const fixture = require('./fixtures/site.cjs');
 const { createOldWorkspace } = require('./fixtures/old-workspace.cjs');
@@ -623,26 +623,98 @@ async function exercise() {
       );
     }
 
-    // 2. Settings: the key and its models, the limits, a refused value, and no notice.
+    // 2. Settings. Nothing to choose: the key, a spending limit, and everything else behind
+    // "Show advanced settings" with the values CodePull chose.
     const fields = await ui(async (key) => {
       const t = window.t;
       await t.click('Add key');
       await t.waitFor('the Settings page', () => t.find('h1', (el) => t.text(el) === 'Settings'));
       const model = () => document.querySelector('select[name="model"]');
       const planner = () => document.querySelector('select[name="plannerModel"]');
-      if (!model().disabled || !t.has('Add a key to list its models'))
-        throw Error('Models are offered before a key is saved.');
+      const inUse = () => t.text(t.find('[data-in-use]'));
+      const toggle = () => t.find('[data-advanced-toggle]');
+      // The first look at the page: a key field, a spending limit and no setting to choose.
+      const hidden = [
+        'select[name="model"]',
+        'select[name="plannerModel"]',
+        'input[name="textSharing"]',
+        'input[name="visualFallback"]',
+        'input[name="budgets.requestIterations"]',
+        'input[name="pacing.minDelaySec"]',
+        'input[name="stalenessDays"]',
+        'input[name="showBrowser"]',
+      ];
+      const shownEarly = hidden.filter((selector) => document.querySelector(selector));
+      if (shownEarly.length) throw Error('Shown before advanced settings were asked for: ' + shownEarly);
+      for (const words of ['Export diagnostics', 'Wipe all data', 'Refresh models', 'Pacing'])
+        if (t.has(words)) throw Error('Shown before advanced settings were asked for: ' + words);
+      if (toggle().getAttribute('aria-expanded') !== 'false' || !t.has('Show advanced settings'))
+        throw Error('The advanced settings do not start hidden.');
+      t.expect([
+        'Your Anthropic API key and a spending limit. CodePull has chosen everything else.',
+        'Once a key is saved, CodePull picks the Claude model for you.',
+        'CodePull has chosen values that work. You do not need to change any of them.',
+        'Monthly spending limit for Claude, in US dollars',
+        'every call to Claude stops',
+        'What leaves this computer',
+      ]);
+      const limit = document.querySelector('input[name="spendLimitUsd"]');
+      if (limit.value !== '200') throw Error('The spending limit starts at ' + limit.value);
       await t.fill('Anthropic API key', key);
       await t.click('Save key');
-      await t.waitFor('the saved key', () => t.has('API key saved.') && !model().disabled);
-      const offered = [...model().options].map((o) => o.value);
-      if (offered.join() !== 'claude-opus-5-5,claude-sonnet-5-5')
-        throw Error('The model list is not the list the key offers: ' + offered);
-      if (model().value !== 'claude-sonnet-5-5' || planner().value !== 'claude-opus-5-5')
-        throw Error('Unexpected role defaults: ' + model().value + ', ' + planner().value);
-      t.expect(['Key saved', 'Model for requests', 'Model for project plans']);
+      await t.waitFor('the saved key', () =>
+        t.has('API key saved. CodePull chose the Claude model for you.'),
+      );
+      // An Opus for requests and for plans, without the user choosing anything.
+      await t.waitFor('the model in use', () =>
+        /^CodePull uses claude-opus-5-5 for your requests and your project plans\./.test(inUse()),
+      );
+      t.expect(['Key saved', 'of your $200.00 limit']);
+      if (model()) throw Error('Saving a key showed the model lists.');
       if (JSON.stringify(await window.codepull.state()).includes(key))
         throw Error('The key reached the renderer.');
+
+      // The spending limit is the one value on the first page. A refused value stays in place and
+      // does not open the advanced settings.
+      t.type(limit, '-1');
+      await t.click('Save settings');
+      await t.waitFor('the refused limit', () =>
+        t.find('.field-error', (el) => t.text(el) === 'Enter a whole number from 0 to 100,000.'),
+      );
+      if (model()) throw Error('A refused spending limit opened the advanced settings.');
+      t.type(limit, '350');
+      await t.click('Save settings');
+      await t.waitFor(
+        'the saved limit',
+        () => t.has('Settings saved.') && t.has('of your $350.00 limit'),
+      );
+      await t.idle();
+      t.type(limit, '200');
+      await t.click('Save settings');
+      await t.waitFor('the limit as it was', () => t.has('of your $200.00 limit'));
+      await t.idle();
+
+      // Everything else is one click away, and is remembered.
+      toggle().click();
+      await t.waitFor('the advanced settings', () => model() && !model().disabled);
+      if (toggle().getAttribute('aria-expanded') !== 'true' || !t.has('Hide advanced settings'))
+        throw Error('The toggle does not say the advanced settings are shown.');
+      const stillHidden = hidden.filter((selector) => !document.querySelector(selector));
+      if (stillHidden.length) throw Error('Missing from the advanced settings: ' + stillHidden);
+      if (localStorage.getItem('codepull.settings.advanced') !== '1')
+        throw Error('Showing the advanced settings was not remembered.');
+      const offered = [...model().options].map((o) => o.value);
+      if (offered.join() !== ',claude-opus-5-5,claude-sonnet-5-5')
+        throw Error('The model list is not Automatic and the list the key offers: ' + offered);
+      // Both are automatic, and each says what automatic stands for now.
+      if (model().value !== '' || planner().value !== '')
+        throw Error(
+          'A model was picked for the user by name: ' + model().value + ', ' + planner().value,
+        );
+      for (const select of [model(), planner()])
+        if (t.text(select.options[0]) !== 'Automatic: claude-opus-5-5')
+          throw Error('Automatic reads: ' + t.text(select.options[0]));
+      t.expect(['Model for requests', 'Model for project plans', 'Refresh models']);
 
       // What Claude may see, one sentence each.
       const sharing = t.all('input[name="textSharing"]');
@@ -654,34 +726,46 @@ async function exercise() {
         'up to 800 characters at a time',
         'The cost is an estimate',
       ]);
-      // The most Claude can cost on one queued pull follows the model and the look-at-the-page switch
-      // as they are chosen, before they are saved.
-      const ceiling = () => t.text(t.find('[data-ceiling]'));
-      const before = ceiling();
-      if (!/fixed token budget: at most \$\d+\.\d\d a pull with claude-sonnet-5-5\./.test(before))
-        throw Error('Unexpected ceiling line: ' + before);
-      const look = document.querySelector('input[name="visualFallback"]');
-      look.click();
-      await t.waitFor('the look counted', () =>
-        /a look at the page adds at most \$\d+\.\d\d/.test(ceiling()),
+      // No pull has a ceiling of its own any more: the monthly limit is what bounds Claude.
+      if (document.querySelector('[data-ceiling]') || t.has('fixed token budget'))
+        throw Error('A token budget is still described.');
+      // A model picked by hand wins over automatic, and automatic can be chosen again.
+      t.type(model(), 'claude-sonnet-5-5');
+      await t.waitFor('the unsaved pick', () => t.has('You have unsaved changes.'));
+      await t.click('Save settings');
+      await t.waitFor('the model picked by hand', () =>
+        /^CodePull uses claude-sonnet-5-5 for requests and claude-opus-5-5 for project plans\./.test(
+          inUse(),
+        ),
       );
-      look.click();
-      await t.waitFor('the ceiling as it was', () => ceiling() === before);
-      const chosen = document.querySelector('select[name="model"]');
-      t.type(chosen, 'claude-opus-5-5');
-      await t.waitFor('the other model', () => /a pull with claude-opus-5-5/.test(ceiling()));
-      t.type(chosen, 'claude-sonnet-5-5');
-      await t.waitFor('the ceiling as it was again', () => ceiling() === before);
+      await t.idle();
+      t.type(model(), '');
+      await t.click('Save settings');
+      await t.waitFor('automatic again', () => /for your requests and your project plans/.test(inUse()));
+      await t.idle();
 
       // A value below the hard limit is refused in place, and nothing is saved.
-      const delay = document.querySelector('input[name="pacing.minDelaySec"]');
-      t.type(delay, '3');
+      t.type(document.querySelector('input[name="pacing.minDelaySec"]'), '3');
       await t.click('Save settings');
       await t.waitFor('the refused value', () =>
         t.find('.field-error', (el) => t.text(el) === 'Enter a whole number from 6 to 600.'),
       );
-      if (delay.getAttribute('aria-invalid') !== 'true') throw Error('The field is not marked invalid.');
+      if (
+        document.querySelector('input[name="pacing.minDelaySec"]').getAttribute('aria-invalid') !==
+        'true'
+      )
+        throw Error('The field is not marked invalid.');
       t.expect('1 value is outside the limits. Nothing was saved.');
+      // A refused value in the hidden part is never refused out of sight: the part is shown again.
+      toggle().click();
+      await t.waitFor('the hidden advanced settings', () => !model());
+      await t.click('Save settings');
+      await t.waitFor('the refused value, shown again', () =>
+        t.find('.field-error', (el) => t.text(el) === 'Enter a whole number from 6 to 600.'),
+      );
+      if (toggle().getAttribute('aria-expanded') !== 'true')
+        throw Error('The advanced settings stayed hidden over a refused value.');
+      const delay = document.querySelector('input[name="pacing.minDelaySec"]');
       // The main process refuses the same value by itself.
       const refusal = await window.codepull.settings({ pacing: { minDelaySec: 3 } }).then(
         () => 'accepted',
@@ -702,8 +786,8 @@ async function exercise() {
         note: t.text(input.closest('label').querySelector('small')),
       }));
 
-      // There is one way of working and no notice to accept. The screenshot fallback is off until
-      // the user turns it on.
+      // There is one way of working and no notice to accept. Looking at the page is on unless the
+      // user turns it off, and the page says what that sends.
       if (t.find('label.choice', (el) => /^(Assisted|Automated)/.test(t.text(el))))
         throw Error('An access-mode choice is still offered.');
       if (document.querySelector('input[name="acceptedTerms"]') || t.has('Source-access notice'))
@@ -711,18 +795,21 @@ async function exercise() {
       t.expect([
         'CodePull opens each page for you in your own signed-in session',
         'Let Claude look at the page when CodePull cannot find a section on it',
+        'On unless you turn it off.',
+        'it also sends screenshots of that page, which show code text',
       ]);
       // Tokens are not capped. Steps and the plan size are, and each one says what it means.
       if (document.querySelector('input[name$="InputTokens"], input[name$="OutputTokens"]'))
         throw Error('A token limit is still offered.');
       t.expect([
-        'Tokens are not capped',
+        'Tokens are not capped for anything Claude does',
+        'pauses to ask after 60 minutes of work',
         'A step is one call to Claude',
         'The most sections Claude may put in one plan.',
         'keeps wording on a page from steering Claude',
       ]);
-      if (document.querySelector('input[name="visualFallback"]').checked)
-        throw Error('The screenshot fallback starts on.');
+      if (!document.querySelector('input[name="visualFallback"]').checked)
+        throw Error('Looking at the page does not start on.');
       const refusedMode = await window.codepull.settings({ automationMode: 'automated' }).then(
         () => 'accepted',
         (e) => e.message,
@@ -768,6 +855,15 @@ async function exercise() {
       return numbers;
     }, KEY);
     // Every limit the page shows is the limit the main process enforces.
+    {
+      const field = fields.find((f) => f.name === 'spendLimitUsd');
+      assert.ok(field, 'the spending limit is on the Settings page');
+      assert.deepEqual(
+        [field.min, field.max, field.value],
+        [spendLimit.min, spendLimit.max, spendLimit.initial],
+      );
+      assert.match(field.note, /0 means no limit\. Allowed: 0 to 100,000 dollars · default 200\./);
+    }
     for (const [group, limits] of [
       ['pacing', pacingLimits],
       ['budgets', budgetLimits],
@@ -788,7 +884,11 @@ async function exercise() {
       }
     assert.equal(store.settings().pacing.minDelaySec, 12, 'the refused value was not saved');
     assert.ok(!('acceptedTerms' in store.settings()));
-    assert.equal(store.settings().visualFallback, false);
+    assert.equal(store.settings().visualFallback, true);
+    assert.equal(store.settings().spendLimitUsd, 200);
+    assert.equal(store.settings().model, '', 'no model is stored as the user’s pick');
+    assert.equal((await ws.state()).claude.model, 'claude-opus-5-5');
+    assert.equal((await ws.state()).claude.plannerModel, 'claude-opus-5-5');
 
     // 3. An account: added, signed in by hand in its own window, confirmed with Done.
     await ui(async () => {
@@ -992,7 +1092,7 @@ async function exercise() {
         [
           'You answered: 2022',
           'Queued § 695.4(B). It will appear in the library when the pull finishes.',
-          /Claude · claude-sonnet-5-5 · 4 steps · [\d.,]+K? tokens · est\. /,
+          /Claude · claude-opus-5-5 · 4 steps · [\d.,]+K? tokens · est\. /,
         ],
         t.panel(),
       );
@@ -1037,7 +1137,7 @@ async function exercise() {
         [
           'This run reached its limit of 2 steps. Continue with another allowance of the same size?',
           'Reached a limit. Waiting for your decision.',
-          'You can change these limits in Settings, under Claude.',
+          'You can change these limits in Settings: the monthly spending limit, and the step limits under the advanced settings.',
         ],
         fresh(),
       );
@@ -1052,7 +1152,50 @@ async function exercise() {
       );
     });
     assert.equal(claude.state.turns.length, 0);
-    await ws.settings({ budgets: { requestIterations: 14 } });
+    await ws.settings({ budgets: { requestIterations: budgetLimits.requestIterations.initial } });
+
+    // The month's spending limit is a kill switch. With the month's estimate at the limit, nothing
+    // calls Claude: the top bar and the form say so, a request does not start, and a pull by
+    // section number still does. Raising the limit lifts it.
+    const thisMonth = new Date().toISOString().slice(0, 7);
+    store.run('UPDATE claude_months SET est_cost_usd=est_cost_usd+5 WHERE month=?', thisMonth);
+    await ws.settings({ spendLimitUsd: 5 });
+    assert.equal((await ws.state()).claude.spend.reached, true);
+    assert.equal((await ws.state()).claude.available, false);
+    const sentBeforeStop = claude.state.calls.length;
+    await ui(async () => {
+      const t = window.t;
+      const meter = () => t.text(t.find('.token-meter'));
+      await t.go('New request');
+      await t.waitFor('the stopped top bar', () => meter().startsWith('Claude stopped at your limit'));
+      t.expect([
+        "Claude is stopped: this month's estimated cost reached your limit of $5. Raise the limit in Settings to go on, or wait for next month.",
+        'type an exact request such as',
+        'Raise the limit in Settings',
+      ]);
+      await t.fill('Your request', 'What do I have about sample pumps?');
+      await t.click('Start');
+      await t.waitFor('the refusal at the limit', () =>
+        t.find('.global-message', (el) => t.text(el).includes('Claude is stopped')),
+      );
+      t.find('.global-message button').click();
+      await t.fill('Your request', '');
+      // Settings says so beside the limit, and against the month's usage.
+      await t.go('Settings');
+      t.expect(['Claude is stopped.', 'of your $5.00 limit']);
+    });
+    assert.equal(claude.state.calls.length, sentBeforeStop, 'nothing was sent past the limit');
+    store.run('UPDATE claude_months SET est_cost_usd=est_cost_usd-5 WHERE month=?', thisMonth);
+    await ws.settings({ spendLimitUsd: spendLimit.initial });
+    assert.equal((await ws.state()).claude.spend.reached, false);
+    await ui(async () => {
+      const t = window.t;
+      await t.waitFor('the top bar as it was', () =>
+        t.text(t.find('.token-meter')).startsWith('Claude ·'),
+      );
+      if (t.has('Claude is stopped.')) throw Error('Settings still says Claude is stopped.');
+      await t.go('New request');
+    });
 
     // A working request can be stopped, and a stopped or refused request can be picked up again.
     claude.state.turns = [() => hang];
@@ -1305,7 +1448,7 @@ async function exercise() {
         'Cross-references can add up to 3 more, about 48 seconds more at most.',
         'References to other standards are listed in each pull and never followed.',
         // What Claude may cost on the pulls, cross-references included, and what drafting cost.
-        /Claude: nothing for a section CodePull finds by itself\. At most \$\d+\.\d\d if every one needed its help/,
+        /Claude: nothing for a section CodePull finds by itself.*\$\d+\.\d\d is left under this month’s limit\./,
         /Drafting this plan cost est\. (under )?\$[\d.]+\./,
       ]);
       await t.click('Save draft');
@@ -1928,10 +2071,23 @@ async function exercise() {
       t.plainCopy();
       await t.go('Settings');
       t.expect(/input tokens · [\d,]+ output tokens · estimated cost (under )?\$[\d.]+/);
+      // The page as a user first meets it: the advanced settings hidden.
+      t.find('[data-advanced-toggle]').click();
+      await t.waitFor('the short Settings page', () => !document.querySelector('select[name="model"]'));
       window.scrollTo(0, 0);
     });
     await shot('08-settings.png');
     await shot('08-settings-whole.png', true);
+    await ui(async () => {
+      const t = window.t;
+      t.find('[data-advanced-toggle]').click();
+      await t.waitFor('the advanced settings again', () =>
+        document.querySelector('select[name="model"]'),
+      );
+      t.plainCopy();
+      window.scrollTo(0, 0);
+    });
+    await shot('08b-settings-advanced-whole.png', true);
 
     // 12. The rest of each screen: the sample, a finished plan and its bundle, the other account
     // actions, diagnostics, and the app without a key.

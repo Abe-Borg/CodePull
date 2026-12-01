@@ -9,13 +9,17 @@ import {
   emptyUsage,
   type Limits,
   limitsFor,
+  type SpendState,
+  spendStopMessage,
 } from './budget';
 import {
   type AgentAssets,
   type ClientFactory,
   clientFor,
+  effortFor,
   loadAgentAssets,
   publicApiError,
+  resolveModel,
 } from './client';
 import { buildSystemPrompt, firstUserMessage, promptHash } from './prompts';
 import {
@@ -53,7 +57,10 @@ export interface RunSpec {
   /** JSON-serializable data placed after the request in the first user message (e.g. previous facts). */
   context?: Record<string, unknown>;
   options: RunRecord['options'];
-  /** Default: `settings().model`, or `settings().plannerModel` for a project plan. */
+  /**
+   * Default: the user's pick for the kind of run (`settings().model`, or `plannerModel` for a
+   * project plan) while the key offers it, otherwise the automatic choice.
+   */
   model?: string;
   /** The queue job the run works for, so what it costs shows on that job. */
   jobId?: string;
@@ -74,6 +81,11 @@ export type RuntimeDeps = AgentDeps & {
   assets?: Pick<AgentAssets, 'systemPrompt' | 'modelDefaults'>;
   /** The models the saved key can call. Without it, model limits and effort support are unknown. */
   models?: () => Model[];
+  /**
+   * The month's spending against the user's limit, read before a run starts and before every call
+   * to Claude. While it is reached, nothing is sent. Without it there is no limit.
+   */
+  spend?: () => SpendState;
 };
 
 /**
@@ -93,6 +105,8 @@ interface Header {
   pinnedAccountId?: string;
   /** Set when the API rejected the fallback opt-in, so later calls leave it out. */
   fallbacksOff?: boolean;
+  /** The run is waiting at the month's spending limit, not at a limit of its own. */
+  spendStop?: boolean;
   /** A turn that asked the user: its other results, in call order, with a gap for the answer. */
   pending?: { toolUseId: string; results: (ToolResultBlock | null)[] };
   /** The transcript was reduced after the run ended and can no longer be resumed. */
@@ -108,12 +122,6 @@ interface Live {
   controller: AbortController;
   /** When the current stretch of work began, for the wall-clock limit. */
   since: number;
-  /**
-   * An upper bound on the input tokens of the next request: the last request's input, its reply,
-   * and the bytes of what was added after it (a token is never shorter than a byte). Unknown, and
-   * 0, before the first reply of this stretch of work.
-   */
-  nextInput?: number;
 }
 
 const fallbackBeta = 'server-side-fallback-2026-07-01';
@@ -405,15 +413,43 @@ export function createRuntime(deps: RuntimeDeps): AgentRuntime {
     return checked.def.progress(checked.args as never);
   }
 
-  /** One model call. Re-issues a turn whose streamed tool input could not be parsed. */
+  /**
+   * The kill switch: at the month's spending limit the run stops and waits, and nothing is sent.
+   * True when it did. Asked before every request, a request sent again included.
+   */
+  function heldAtSpendLimit(state: Live): boolean {
+    const spend = deps.spend?.();
+    if (!spend?.reached) return false;
+    state.header.spendStop = true;
+    suspend(
+      state,
+      {
+        text: spendStopMessage(spend) + ' Then choose Continue.',
+        options: ['Continue', 'Stop'],
+        allowFreeText: false,
+        kind: 'budget',
+      },
+      'Reached the spending limit for this month. Waiting for your decision.',
+    );
+    return true;
+  }
+
+  /**
+   * One model call. Re-issues a turn whose streamed tool input could not be parsed. Resolves to
+   * nothing when the month's spending limit was reached before it could be sent again: the run is
+   * then waiting for the user.
+   */
   async function request(
     state: Live,
     client: Anthropic,
     body: StreamParams,
     pricing: ReturnType<AgentDeps['pricing']>,
-  ): Promise<Anthropic.Beta.BetaMessage> {
+  ): Promise<Anthropic.Beta.BetaMessage | undefined> {
     const signal = state.controller.signal;
     for (let attempt = 0; ; attempt++) {
+      // A request sent again is a request: the limit may have been reached by the attempt before
+      // it, or by other work meanwhile.
+      if (attempt > 0 && heldAtSpendLimit(state)) return undefined;
       const { fallbacks: _fallbacks, betas: _betas, ...plain } = body;
       const params = state.header.fallbacksOff ? (plain as StreamParams) : body;
       let stream: ReturnType<typeof client.beta.messages.stream> | undefined;
@@ -421,9 +457,13 @@ export function createRuntime(deps: RuntimeDeps): AgentRuntime {
         stream = client.beta.messages.stream(params, { signal });
         return await stream.finalMessage();
       } catch (error) {
-        // An interrupted stream can still carry usage the provider bills.
+        // An interrupted stream can still carry usage the provider bills. It is recorded at once,
+        // so the month's spending counts it before anything else is sent.
         const partial = stream?.currentMessage?.usage;
-        if (partial) state.run.usage = addUsage(state.run.usage, partial, state.run.model, pricing);
+        if (partial) {
+          state.run.usage = addUsage(state.run.usage, partial, state.run.model, pricing);
+          persist(state);
+        }
         if (signal.aborted) throw error;
         if (
           error instanceof Anthropic.BadRequestError &&
@@ -461,9 +501,10 @@ export function createRuntime(deps: RuntimeDeps): AgentRuntime {
     }
     const model = deps.models?.().find((entry) => entry.id === run.model);
     const defaults = assets().modelDefaults;
-    const effort = model?.effort
-      ? defaults.roles[run.kind === 'project_plan' ? 'planner' : 'agent'].effort
-      : undefined;
+    const effort = effortFor(
+      model,
+      defaults.roles[run.kind === 'project_plan' ? 'planner' : 'agent'].effort,
+    );
     // No output cap of the app's own: each call may use the model's whole output.
     const maxTokens = model?.maxOutputTokens ?? limits.fallbackTokensPerCall;
     const fallbacks = defaults.models[run.model]?.fallbacks === true;
@@ -484,12 +525,13 @@ export function createRuntime(deps: RuntimeDeps): AgentRuntime {
           'Text sharing was lowered while this request was running. Start it again: nothing gathered under the old setting is sent again.',
         );
       header.sharing = sharing;
+      // The kill switch: at the month's spending limit nothing is sent, whatever the run is for.
+      if (heldAtSpendLimit(state)) return;
       const stop: BudgetStop | undefined = budgetStop(
         run.usage,
         limits,
         header.allowances,
         activeMs(state),
-        state.nextInput,
       );
       if (stop)
         return suspend(
@@ -517,14 +559,9 @@ export function createRuntime(deps: RuntimeDeps): AgentRuntime {
       };
       scanOutbound(body, secrets);
       const message = await request(state, client, body, pricing);
+      if (!message) return;
       run.usage = addUsage(run.usage, message.usage, run.model, pricing);
       run.usage.iterations += 1;
-      // The next request carries all of this one and its reply, then whatever is added below.
-      state.nextInput =
-        (message.usage.input_tokens ?? 0) +
-        (message.usage.cache_read_input_tokens ?? 0) +
-        (message.usage.cache_creation_input_tokens ?? 0) +
-        (message.usage.output_tokens ?? 0);
       if (message.stop_reason === 'refusal') return finish(state, 'failed', refusalMessage);
       if (
         message.stop_reason === 'max_tokens' ||
@@ -548,7 +585,6 @@ export function createRuntime(deps: RuntimeDeps): AgentRuntime {
       const results = await runTurn(state, turn.calls, settings);
       if (!results) return;
       state.api.push({ role: 'user', content: results });
-      state.nextInput += Buffer.byteLength(JSON.stringify(results));
       persist(state);
       if (header.errorStreak >= limits.maxToolErrorsInARow)
         return finish(
@@ -588,9 +624,15 @@ export function createRuntime(deps: RuntimeDeps): AgentRuntime {
   function start(spec: RunSpec) {
     const settings = deps.settings();
     const at = iso();
+    const known = deps.models?.();
+    const planning = spec.kind === 'project_plan';
+    const picked = planning ? settings.plannerModel : settings.model;
+    // An empty pick is the automatic choice; so is a pick the key no longer offers.
     const model =
       spec.model ||
-      (spec.kind === 'project_plan' ? settings.plannerModel || settings.model : settings.model);
+      (known
+        ? resolveModel(planning ? 'planner' : 'agent', picked, known, assets().modelDefaults)
+        : picked || settings.model);
     const toolDefinitions = apiTools(spec.kind);
     const notes = deps.siteNotes();
     const system = buildSystemPrompt(assets().systemPrompt, notes, settings);
@@ -631,14 +673,16 @@ export function createRuntime(deps: RuntimeDeps): AgentRuntime {
     run.messages = [state.header, ...state.api];
     deps.runs.create(run);
     notify();
-    const known = deps.models?.();
+    const spend = deps.spend?.();
     const refusal = credential
       ? credentialInRequest
       : !spec.userText.trim()
         ? 'Enter a request or project description.'
         : !model || (known && !known.some((entry) => entry.id === model))
-          ? 'Refresh models in Settings and select an available Claude model.'
-          : undefined;
+          ? 'No Claude model is available to your API key. Choose Refresh models in Settings.'
+          : spend?.reached
+            ? spendStopMessage(spend)
+            : undefined;
     if (refusal) {
       if (credential) note(run, 'secret_scan_blocked');
       finish(state, 'failed', refusal);
@@ -669,8 +713,14 @@ export function createRuntime(deps: RuntimeDeps): AgentRuntime {
         finish(state, 'cancelled', 'Stopped at the limit.');
         return { done: Promise.resolve(run) };
       }
-      header.allowances += 1;
-      note(run, 'Continuing with another allowance.');
+      if (header.spendStop) {
+        // Nothing of the run's own was used up. The loop checks the month's limit again.
+        header.spendStop = undefined;
+        note(run, 'Continuing.');
+      } else {
+        header.allowances += 1;
+        note(run, 'Continuing with another allowance.');
+      }
     } else {
       if (!question.allowFreeText && !option) throw Error('Choose one of the offered answers.');
       const pending = header.pending;

@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import Anthropic from '@anthropic-ai/sdk';
 import { allowedTools, compactTranscript, createRuntime, readTurn, type RunSpec } from '../src/agent';
-import { QUEUE_SEARCH_TOKENS } from '../src/agent/budget';
+import { QUEUE_SEARCH_STEPS, spendState } from '../src/agent/budget';
 import {
   harness,
   type ModelCall,
@@ -46,30 +46,111 @@ test('a run started for a queued pull records the pull, so its cost shows on it'
   assert.ok(!('jobId' in h.runs.get(other)!), 'a request is not tied to a pull');
 });
 
-test('the queue’s search for a page never sends past its input budget; a watched request has none', async () => {
-  const script = () =>
+test('no run has a token budget: the queue’s search stops at its own steps, whatever it has sent', async () => {
+  const heavy = () =>
     scriptedClient([
-      { calls: [lookup('a')], usage: { input_tokens: 60_000 } },
-      { calls: [lookup('b')], usage: { input_tokens: 70_000 } },
-      { text: 'Done.', usage: { input_tokens: 80_000 } },
+      { calls: [lookup('a')], usage: { input_tokens: 600_000, output_tokens: 90_000 } },
+      { calls: [lookup('b')], usage: { input_tokens: 700_000, output_tokens: 90_000 } },
+      { text: 'Done.', usage: { input_tokens: 800_000 } },
     ]);
-  const sent = (run: { usage: { input: number; cacheRead: number; cacheWrite: number } }) =>
-    run.usage.input + run.usage.cacheRead + run.usage.cacheWrite;
-  const searchClient = script();
-  const search = await createRuntime(harness().deps(searchClient)).start(
+  for (const spec of [
+    request('Find § 1.1', { kind: 'fallback_nav', jobId: 'job-1' }),
+    request('x 1.1'),
+  ]) {
+    const client = heavy();
+    const run = await createRuntime(harness().deps(client)).start(spec).done;
+    assert.equal(client.calls.length, 3, spec.kind + ' is not stopped by tokens');
+    assert.equal(run.status, 'complete');
+    assert.equal(run.usage.input, 2_100_000);
+  }
+
+  // The search has its own step limit, which the user's step setting does not change: nobody
+  // watches it, and each step may spend a paced page load.
+  const rounds: Turn[] = Array.from({ length: QUEUE_SEARCH_STEPS + 5 }, (_, i) => [lookup('q' + i)]);
+  const h = harness({ budgets: { requestIterations: 2 } as never });
+  const client = scriptedClient(rounds);
+  const search = await createRuntime(h.deps(client)).start(
     request('Find § 1.1', { kind: 'fallback_nav', jobId: 'job-1' }),
   ).done;
-  // The third request would carry the second (70,000), its reply and the new results: past 150,000.
-  assert.equal(searchClient.calls.length, 2);
+  assert.equal(client.calls.length, QUEUE_SEARCH_STEPS);
   assert.equal(search.status, 'awaiting_user');
-  assert.match(search.question?.text ?? '', /budget of 150,000 input tokens/);
-  assert.ok(sent(search) <= QUEUE_SEARCH_TOKENS.input, String(sent(search)));
+  assert.match(search.question?.text ?? '', /limit of 24 steps/);
+});
 
-  const requestClient = script();
-  const watched = await createRuntime(harness().deps(requestClient)).start(request('x 1.1')).done;
-  assert.equal(requestClient.calls.length, 3, 'a request has no token budget');
-  assert.equal(watched.status, 'complete');
-  assert.ok(sent(watched) > QUEUE_SEARCH_TOKENS.input);
+test('the month’s spending limit is a kill switch: nothing is sent while it is reached', async () => {
+  // Reached before the run starts: it fails at once, with what to do, and Claude is not called.
+  let spent = 250;
+  const spend = () => spendState(spent, 200);
+  const h = harness();
+  const refused = scriptedClient(['unreachable']);
+  const never = await createRuntime(h.deps(refused, { spend })).start(request('CEC 695.3')).done;
+  assert.equal(never.status, 'failed');
+  assert.match(
+    never.summary ?? '',
+    /Claude is stopped: this month's estimated cost reached your limit of \$200/,
+  );
+  assert.equal(refused.calls.length, 0);
+
+  // Reached while a run works: the next call is not made, whatever kind of run it is.
+  for (const kind of ['request', 'project_plan', 'fallback_nav'] as const) {
+    spent = 10;
+    const live = harness();
+    const client = scriptedClient([
+      { calls: [lookup('a')], before: () => (spent = 200) },
+      [lookup('b')],
+      'Done.',
+    ]);
+    const runtime = createRuntime(live.deps(client, { spend }));
+    const held = await runtime.start(request('CEC 2022 695.3', { kind })).done;
+    assert.equal(client.calls.length, 1, kind);
+    assert.equal(held.status, 'awaiting_user', kind);
+    assert.equal(held.question?.kind, 'budget');
+    assert.deepEqual(held.question?.options, ['Continue', 'Stop']);
+    assert.match(held.question?.text ?? '', /reached your limit of \$200\. Raise the limit in Settings/);
+    // Continue while the limit still stands sends nothing and asks again.
+    const still = await runtime.answer(held.id, 'Continue').done;
+    assert.equal(still.status, 'awaiting_user', kind);
+    assert.equal(client.calls.length, 1, kind);
+    // Once the user has raised the limit, Continue goes on, and no step allowance was used up.
+    spent = 10;
+    const done = await runtime.answer(held.id, 'Continue').done;
+    assert.equal(done.status, 'complete', kind);
+    assert.equal(client.calls.length, 3, kind);
+    assert.ok(!done.log.some((line) => /another allowance/.test(line.text)), kind);
+  }
+
+  // A request that failed part-way is not sent again past the limit. What the interrupted reply
+  // already cost is recorded at once, so the month's spending counts it before anything is sent.
+  const dropped = () => [
+    { error: Error('The connection dropped.'), partial: { input_tokens: 0, output_tokens: 1_000 } },
+    'Done on the second attempt.',
+  ];
+  const tight = harness();
+  const recorded = () => tight.runs.list(50).reduce((sum, run) => sum + run.usage.estCostUsd, 0);
+  const once = scriptedClient(dropped());
+  // 1,000 output tokens of the test model cost $0.01: past a limit of half a cent.
+  const cut = await createRuntime(
+    tight.deps(once, { spend: () => spendState(recorded(), 0.005) }),
+  ).start(request('CEC 2022 695.3')).done;
+  assert.equal(once.calls.length, 1, 'the failed request was sent again past the limit');
+  assert.equal(cut.status, 'awaiting_user');
+  assert.match(cut.question?.text ?? '', /Claude is stopped/);
+  assert.equal(cut.usage.output, 1_000);
+  assert.equal(tight.runs.get(cut.id)!.usage.output, 1_000, 'the partial usage was recorded');
+  // Below the limit, the same failure is sent again as before.
+  const twice = scriptedClient(dropped());
+  const retried = await createRuntime(
+    harness().deps(twice, { spend: () => spendState(0.01, 200) }),
+  ).start(request('CEC 2022 695.3')).done;
+  assert.equal(twice.calls.length, 2);
+  assert.equal(retried.status, 'complete');
+
+  // No limit set: nothing stops, however much was spent.
+  const free = scriptedClient([[lookup('a')], 'Done.']);
+  const open = await createRuntime(
+    harness().deps(free, { spend: () => spendState(1_000_000, 0) }),
+  ).start(request('x 1.1')).done;
+  assert.equal(open.status, 'complete');
 });
 
 test('a request loop sends a frozen, cached prefix and an append-only transcript', async () => {
@@ -175,6 +256,31 @@ test("a project plan uses the planner model, its own tools and that model's whol
   assert.equal(explicit.model, 'model-agent');
 });
 
+test('with nothing picked, each kind of work runs on the model chosen for it', async () => {
+  // An empty setting is automatic: the shipped preference for the role, among what the key offers.
+  const h = harness({ model: '', plannerModel: '' });
+  const asked = scriptedClient(['Done.']);
+  const quick = await createRuntime(h.deps(asked)).start(request('CEC 695.3')).done;
+  assert.equal(quick.status, 'complete');
+  assert.equal(quick.model, 'model-agent');
+  assert.equal(asked.calls[0]!.body.model, 'model-agent');
+  const planned = scriptedClient(['Drafted.']);
+  const plan = await createRuntime(h.deps(planned)).start(
+    request('A lab building in Sacramento', { kind: 'project_plan' }),
+  ).done;
+  assert.equal(plan.model, 'model-planner');
+  // A plan thinks harder than a request, at the level set for planning.
+  assert.deepEqual(planned.calls[0]!.body.output_config, { effort: 'high' });
+  assert.deepEqual(asked.calls[0]!.body.output_config, { effort: 'medium' });
+  // A pick by hand the key no longer offers is not used either.
+  const gone = harness({ model: 'model-retired' });
+  const again = scriptedClient(['Done.']);
+  assert.equal(
+    (await createRuntime(gone.deps(again)).start(request('x 1.1')).done).model,
+    'model-agent',
+  );
+});
+
 test('a run that cannot start fails at once without calling Claude', async () => {
   const cases: [
     Parameters<typeof harness>[0],
@@ -183,8 +289,7 @@ test('a run that cannot start fails at once without calling Claude', async () =>
     RegExp,
   ][] = [
     [{}, { apiKey: async () => undefined }, 'CEC 695.3', /Add your Anthropic API key/],
-    [{ model: '' }, {}, 'CEC 695.3', /select an available Claude model/],
-    [{ model: 'model-retired' }, {}, 'CEC 695.3', /select an available Claude model/],
+    [{}, { models: () => [] }, 'CEC 695.3', /No Claude model is available to your API key/],
     [{}, {}, '   ', /Enter a request/],
   ];
   for (const [settings, deps, text, message] of cases) {
@@ -426,11 +531,11 @@ test('a run that reaches a limit asks before spending more', async () => {
 
   const slow = harness();
   const dawdle = scriptedClient([
-    { calls: [lookup('a')], before: () => (slow.clock.now += 16 * 60_000) },
+    { calls: [lookup('a')], before: () => (slow.clock.now += 61 * 60_000) },
     'unreachable',
   ]);
   const overTime = await createRuntime(slow.deps(dawdle)).start(request('x 1.1')).done;
-  assert.match(overTime.question?.text ?? '', /time limit of 15 minutes/);
+  assert.match(overTime.question?.text ?? '', /time limit of 60 minutes/);
   // Time spent waiting for the answer is not charged to the next allowance.
   slow.clock.now += 3 * 60 * 60_000;
   const resumedClient = scriptedClient(['Finished after the wait.']);

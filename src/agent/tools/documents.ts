@@ -12,7 +12,7 @@ export const verify = defineTool({
   schema: z
     .strictObject({ candidate_id: handle.optional(), pull_id: handle.optional() })
     .refine(oneId, oneIdMessage),
-  maxResultBytes: 3000,
+  maxResultBytes: 24000,
   sideEffects: 'none',
   run: (args, ctx) => ({ ...ctx.services.verify(args) }),
   progress: () => 'Verifying…',
@@ -36,7 +36,7 @@ export const renderDocument = defineTool({
       include_adoption_table: z.boolean().optional(),
     })
     .refine(oneId, oneIdMessage),
-  maxResultBytes: 1500,
+  maxResultBytes: 12000,
   sideEffects: 'writes_library',
   run: async (args, ctx) => ({ ...(await ctx.services.renderDocument(args, ctx.call)) }),
   progress: () => 'Rendering the document…',
@@ -64,7 +64,7 @@ export const savePull = defineTool({
       .optional()
       .describe('A short remark for the library. Never document text.'),
   }),
-  maxResultBytes: 1000,
+  maxResultBytes: 8000,
   sideEffects: 'writes_library',
   run: async (args, ctx) => ({
     // `identity_confirmed` is a gate for Claude, not something the service stores.

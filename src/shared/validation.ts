@@ -148,13 +148,19 @@ export const pacingLimits = {
 } as const satisfies Record<keyof Pacing, { min: number; max: number; initial: number }>;
 /**
  * Claude's working limits. Tokens are not capped by the app: a run ends when Claude is done, at its
- * step limit, or at its time limit, and at a limit it asks whether to continue.
+ * step limit, or at its time limit, and at a limit it asks whether to continue. The defaults are
+ * generous on purpose (1 December 2026): a normal request or plan should never reach one.
  */
 export const budgetLimits = {
-  requestIterations: { min: 2, max: 40, initial: 14 },
-  planIterations: { min: 2, max: 60, initial: 24 },
-  maxPlanItems: { min: 1, max: 60, initial: 30 },
+  requestIterations: { min: 2, max: 200, initial: 40 },
+  planIterations: { min: 2, max: 200, initial: 60 },
+  maxPlanItems: { min: 1, max: 60, initial: 60 },
 } as const satisfies Record<keyof Budgets, { min: number; max: number; initial: number }>;
+/**
+ * The month's spending limit for Claude, in whole US dollars. 0 means no limit. When the month's
+ * estimated cost reaches it, nothing calls Claude until the user raises it or the month ends.
+ */
+export const spendLimit = { min: 0, max: 100_000, initial: 200 } as const;
 
 const bounded = <K extends string>(limits: Record<K, { min: number; max: number }>) =>
   z
@@ -180,8 +186,10 @@ export const defaultSettings: Settings = {
   autoRefreshStale: false,
   keepVersions: 3,
   textSharing: 'outline',
-  // Screenshots carry code text to Claude, so they are never sent until the user allows it (R9).
-  visualFallback: false,
+  // On by default since 1 December 2026 (the owner's decision, R9): a section the reader cannot
+  // place is found by looking at the page, without the user having to turn anything on.
+  visualFallback: true,
+  spendLimitUsd: spendLimit.initial,
   pacing: initial(pacingLimits),
   budgets: initial(budgetLimits),
   showBrowser: false,
@@ -196,6 +204,7 @@ export const settingsPatch = z
     keepVersions: z.number().int().min(1).max(50),
     textSharing: z.enum(['none', 'outline', 'excerpts']),
     visualFallback: z.boolean(),
+    spendLimitUsd: z.number().int().min(spendLimit.min).max(spendLimit.max),
     pacing: bounded(pacingLimits),
     budgets: bounded(budgetLimits),
     showBrowser: z.boolean(),

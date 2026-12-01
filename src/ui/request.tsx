@@ -18,6 +18,8 @@ import {
 import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import type { AgentRun, CatalogCode, CatalogJurisdiction, RunRequest, Target } from '../shared/bridge';
 import { Badge, Busy, dateTime, Empty, Notice, PageTitle, SampleCard, type Page } from './components';
+import { spendStopMessage } from '../shared/claude-cost';
+import { setAdvancedShown } from './advanced';
 import { useWorkspace } from './context';
 import { accountStatus, isUserRun, readable, runStatus, runToShow } from './format';
 import { RunPanel } from './run';
@@ -724,6 +726,17 @@ export function RequestPage() {
                     </button>
                   </Notice>
                 )}
+                {!explicit && state.hasKey && state.claude.spend.reached && (
+                  <Notice tone="warn" live={false}>
+                    {spendStopMessage(state.claude.spend)}{' '}
+                    {mode === 'project'
+                      ? 'A project plan needs Claude. '
+                      : 'You can still paste an UpCodes page address, type an exact request such as “CEC 2022 695.3”, or choose Enter exact section. '}
+                    <button type="button" className="plain-link" onClick={() => navigate('Settings')}>
+                      Raise the limit in Settings <ArrowRight size={12} />
+                    </button>
+                  </Notice>
+                )}
                 {mode === 'quick' && !explicit && state.hasKey && (
                   <p className="hint">
                     Your request is sent to the Anthropic API so Claude can work out the code and
@@ -892,8 +905,15 @@ export function RequestPage() {
                 CodePull never buys, starts a trial or signs up for anything, and never switches a pull
                 to another account by itself.
               </p>
-              <button className="plain-link" onClick={() => navigate('Settings')}>
-                Change in Settings <ChevronRight size={13} />
+              <button
+                className="plain-link"
+                onClick={() => {
+                  // Pacing is one of the settings CodePull chose: it sits in the advanced part.
+                  setAdvancedShown(true);
+                  navigate('Settings');
+                }}
+              >
+                Change in the advanced settings <ChevronRight size={13} />
               </button>
             </div>
           </section>

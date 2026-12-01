@@ -507,7 +507,7 @@ test('what an ended run gathered is not kept, and a stored value that does not f
   );
   assert.deepEqual(w.store.plan(drafted.plan_id).facts, []);
   // Other settings are untouched by any of this.
-  assert.equal(w.store.settings().budgets.maxPlanItems, 30);
+  assert.equal(w.store.settings().budgets.maxPlanItems, 60);
   await after.dispose();
 });
 

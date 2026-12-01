@@ -84,7 +84,8 @@ test('the registry holds the sixteen planned tools, in a fixed order, with hygie
     for (const banned of ['$ref', 'oneOf', 'anyOf', 'allOf', '$schema'])
       assert.ok(!(banned in schema), `${tool.name} has ${banned} at its root`);
     assert.ok(tool.description.length > 40, tool.name);
-    assert.ok(tool.maxResultBytes > 0 && tool.maxResultBytes <= 8000, tool.name);
+    // Large enough that a code list or a long outline arrives whole, and still bounded.
+    assert.ok(tool.maxResultBytes >= 8000 && tool.maxResultBytes <= 64_000, tool.name);
   }
   // The definitions are deterministic, so the cached request prefix is byte-identical between calls.
   assert.equal(JSON.stringify(apiTools('request')), JSON.stringify(apiTools('request')));
@@ -217,19 +218,26 @@ test('service errors map to the tool error taxonomy and unexpected errors are sc
 
 test('results are size-bounded by shortening lists, never by cutting a value', async () => {
   const { ctx, services } = context();
-  const long = Array.from({ length: 60 }, (_, i) => ({
-    marker: '903.' + i,
-    untrusted_title: 'Heading '.repeat(30) + i,
-    depth: 1,
-  }));
-  services.on('getSection', async () => section({ outline: long }));
+  const headings = (count: number) =>
+    Array.from({ length: count }, (_, i) => ({
+      marker: '903.' + i,
+      untrusted_title: 'Heading '.repeat(30) + i,
+      depth: 1,
+    }));
+  // A long section's outline arrives whole: Claude checks its subsections against it.
+  services.on('getSection', async () => section({ outline: headings(60) }));
+  const whole = await executeTool('request', 'get_section', { account_id: 'a1', ref: 'r_1' }, ctx);
+  assert.equal((whole.result as Record<string, any>).outline.length, 60);
+  assert.ok(!('truncated' in whole.result));
+  // One far past the cap is shortened.
+  services.on('getSection', async () => section({ outline: headings(600) }));
   const outcome = await executeTool('request', 'get_section', { account_id: 'a1', ref: 'r_1' }, ctx);
   assert.equal(outcome.result.ok, true);
   const text = JSON.stringify(outcome.result);
-  assert.ok(Buffer.byteLength(text) <= 6000, String(Buffer.byteLength(text)));
+  assert.ok(Buffer.byteLength(text) <= 48_000, String(Buffer.byteLength(text)));
   const result = outcome.result as Record<string, any>;
   assert.equal(result.truncated, true);
-  assert.ok(result.outline.length > 0 && result.outline.length < 60);
+  assert.ok(result.outline.length > 60 && result.outline.length < 600);
   // Titles were capped whole (with an ellipsis), then entries were dropped from the end.
   for (const entry of result.outline) assert.ok(Array.from(entry.untrusted_title).length <= 100);
   assert.equal(result.outline[0].marker, '903.0');

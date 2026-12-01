@@ -212,13 +212,18 @@ test('rule_R9: the screenshot fallback can only point, and app code checks every
   assert.deepEqual(names.sort(), ['give_up', 'mark_end', 'mark_start', 'open_link', 'scroll']);
   assert.ok(!/(?:url|href|path|address|text)\s*:\s*\{\s*type: 'string'/.test(visual));
   assert.ok(visual.includes('deps.permitted(chosen.href)'));
-  assert.match(visual, /actions: 15/);
+  // A look is bounded by its steps and its page loads, and by the month's spending limit.
+  assert.match(visual, /actions: 40/);
+  assert.match(visual, /pageLoads: 4/);
+  assert.ok(visual.includes('if (spend?.reached) throw new VisualGiveUp(spendStopMessage(spend));'));
   // The workspace opens a pointed-to link only if app code may open that page by itself, paced.
   const ws = read('src/main/workspace.ts');
   const look = ws.slice(ws.indexOf('private async lookAtPage('), ws.indexOf('private watchSignIn('));
   assert.ok(look.includes('if (!this.adapter.permittedAutomated(url)) return false;'));
   assert.ok(look.includes('ctx.driver.open(accountId, url'), 'a load bypasses the paced driver');
+  // The user can turn it off, and then nothing is looked at.
   assert.ok(look.includes('if (!settings.visualFallback) return;'));
+  assert.ok(look.includes('this.spend().reached'), 'a look starts past the spending limit');
   // The section is read from the page by the same reader as a capture by hand, never from Claude.
   assert.ok(look.includes('this.adapter.captureSelection(ctx, t)'));
   assert.ok(look.includes("read.tree.meta.heuristicsUsed = ['visual_section_boundary']"));

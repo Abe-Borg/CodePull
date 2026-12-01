@@ -9,7 +9,7 @@ export const listAccounts = defineTool({
   schema: z.strictObject({
     site_id: handle.optional().describe("e.g. 'upcodes'. Omit to list every site."),
   }),
-  maxResultBytes: 2000,
+  maxResultBytes: 16000,
   sideEffects: 'none',
   // Only these fields ever reach Claude. A login hint, cookie or credential is never one of them.
   run: (args, ctx) => ({
@@ -38,7 +38,7 @@ export const searchLibrary = defineTool({
     section: handle.optional(),
     limit: z.number().int().min(1).max(25).default(10),
   }),
-  maxResultBytes: 6000,
+  maxResultBytes: 48000,
   sideEffects: 'none',
   run: (args, ctx) => ({ hits: ctx.services.searchLibrary(args) }),
   progress: () => 'Checking the library…',
@@ -49,7 +49,7 @@ export const listXrefs = defineTool({
   description:
     'List cross-reference candidates found in a saved pull: section references in the same code, NFPA extract locators and external standards. Context around each reference is included only when the user enabled text sharing. Extract locators and external standards are listed for the reader and are never followed.',
   schema: z.strictObject({ pull_id: handle }),
-  maxResultBytes: 6000,
+  maxResultBytes: 48000,
   sideEffects: 'none',
   run: (args, ctx) => {
     const refs = ctx.services.listXrefs(args.pull_id);
@@ -68,7 +68,7 @@ export const readExcerpt = defineTool({
   description:
     "Return a bounded excerpt (at most 800 characters) of a saved pull's text by block range, ONLY if the user enabled text sharing. Use it for relevance judgments, never for reproduction. Returns an error if text sharing is off.",
   schema: z.strictObject({ pull_id: handle, from_block: handle, to_block: handle }),
-  maxResultBytes: 2000,
+  maxResultBytes: 16000,
   sideEffects: 'none',
   run: (args, ctx) => {
     if (ctx.settings.textSharing !== 'excerpts')

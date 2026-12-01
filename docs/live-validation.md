@@ -100,8 +100,8 @@ runs. The section text is never in the status log.
 
 ## 8. The screenshot fallback (needs an Anthropic API key)
 
-Turn on **Settings → Claude → Let Claude look at the page when CodePull cannot find a section on it**.
-Then request a section the app cannot place by itself: one whose chapter address does not follow the
+**Let Claude look at the page when CodePull cannot find a section on it** is on unless it was turned
+off (**Settings → Show advanced settings**). Request a section the app cannot place by itself: one whose chapter address does not follow the
 usual numbering, for example a section in an appendix or a continued chapter.
 
 | Check | Expected |
@@ -111,7 +111,8 @@ usual numbering, for example a section in an appendix or a continued chapter.
 | Nothing but code, chapter and code-list pages was opened | Check the window's address while it works |
 | While Claude looks, **Pull queue → Claude cost** names the pull and its cost grows with each step | Note the pull's final cost and tokens |
 | That cost is close to what the Anthropic Console shows for the same minutes | Usage there can lag by a few minutes. The app's figure is an estimate from its price list |
-| The pull's cost is below the panel's ceiling for one pull (search plus look, shown in Settings) | Yes |
+| **Left under your limit** on the panel fell by about the pull's cost | Yes. It is the monthly spending limit in Settings less the month's estimate |
+| With the monthly spending limit set below the month's estimate, a retry of a pull the app cannot place stops with **Claude is stopped**, and nothing is sent | Yes. Set the limit back afterwards, then **Retry** |
 
 If Claude gives up, the pull says why in one line. Capture it by hand instead.
 
@@ -234,7 +235,7 @@ Tick **Show the account window while CodePull is pulling** for the first two.
 | Check | Expected |
 |---|---|
 | Pull a whole long chapter (NFPA 13 or NFPA 70 has several) | The window scrolls from the top of the page to its end once, a screen at a time, then returns. Note how long it took |
-| Does the page grow as it scrolls? | **Settings → Advanced → Export diagnostics**: the activity log's `page.scrolled` line says `grew: true` if the page loaded more as it scrolled, and `complete: true` if the end stayed the end. Note both |
+| Does the page grow as it scrolls? | **Settings → Show advanced settings → Export diagnostics**: the activity log's `page.scrolled` line says `grew: true` if the page loaded more as it scrolled, and `complete: true` if the end stayed the end. Note both |
 | Pull a section near the end of a long chapter, by number, after the app restarts | It is found. If the page loads as it is read, the log shows one `page.scrolled` for it, with `scope: section` |
 | Pull another section from the same chapter page | No second scroll: the log shows no new `page.scrolled` |
 | Choose **Pause all** while a chapter page is scrolling | The scrolling stops at once and the pull goes back to waiting |
@@ -282,7 +283,7 @@ was broken, with its period left on the next page
 
 ## When something is wrong
 
-**Settings → Advanced → Export diagnostics** saves a zip with the app's version, settings, queue
+**Settings → Show advanced settings → Export diagnostics** saves a zip with the app's version, settings, queue
 states and activity log. It holds no code text, no page content, no passwords and no API key.
 
 **Accounts → Save page outline** (with that account's window on the problem page) saves the page's

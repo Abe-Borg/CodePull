@@ -171,19 +171,37 @@ async function exercise() {
       state.models.map((m) => [m.id, m.maxOutputTokens, m.effort]),
       claude.state.models.map((id) => [id, 64000, true]),
     );
-    assert.equal(
-      state.settings.model,
-      'claude-sonnet-5-5',
-      'the shipped preference for the request role',
-    );
-    assert.equal(state.settings.plannerModel, 'claude-opus-5-5', 'the shipped preference for planning');
+    // Nothing is stored as the user's pick: both roles are automatic, and automatic is the shipped
+    // preference among what the key offers. An Opus for requests and for plans.
+    assert.equal(state.settings.model, '');
+    assert.equal(state.settings.plannerModel, '');
+    assert.equal(state.claude.model, 'claude-opus-5-5', 'the shipped preference for requests');
+    assert.equal(state.claude.plannerModel, 'claude-opus-5-5', 'the shipped preference for planning');
+    assert.deepEqual(state.claude.automatic, {
+      model: 'claude-opus-5-5',
+      plannerModel: 'claude-opus-5-5',
+    });
+    // A model picked by hand wins while the key offers it, and automatic says what it would be.
     await ws.settings({ plannerModel: 'claude-fable-5-2' });
+    state = await ws.state();
+    assert.equal(state.claude.plannerModel, 'claude-fable-5-2');
+    assert.equal(state.claude.automatic.plannerModel, 'claude-opus-5-5');
     await assert.rejects(ws.settings({ model: 'claude-made-up' }), /Select a model/);
+    // A key that no longer offers the pick, or the preferred model: back to automatic, which is
+    // then the next preference the key does offer.
+    claude.state.models = ['claude-sonnet-5-5', 'claude-haiku-5-5'];
+    await ws.key('models');
+    state = await ws.state();
+    assert.equal(state.settings.plannerModel, '');
+    assert.equal(state.claude.model, 'claude-sonnet-5-5');
+    assert.equal(state.claude.plannerModel, 'claude-sonnet-5-5');
     claude.state.models = ['claude-opus-5-5'];
     await ws.key('models');
     state = await ws.state();
-    assert.equal(state.settings.model, 'claude-opus-5-5');
-    assert.equal(state.settings.plannerModel, 'claude-opus-5-5');
+    assert.equal(state.claude.model, 'claude-opus-5-5');
+    assert.equal(state.claude.plannerModel, 'claude-opus-5-5');
+    // The month's spending limit is set from the start, and nothing has been spent.
+    assert.deepEqual(state.claude.spend, { monthUsd: 0, limitUsd: 200, reached: false });
     claude.state.models = [];
     await assert.rejects(ws.key('models'), /cannot see any Claude model/);
     claude.state.models = ['claude-opus-5-5', 'claude-sonnet-5-5'];
@@ -444,6 +462,8 @@ async function exercise() {
         return 'Drafted 2 items for the Sacramento lab building. The plan awaits your approval.';
       },
     ];
+    // Plans have their own model setting. Picked by hand here, so the two roles can be told apart.
+    await ws.settings({ plannerModel: 'claude-sonnet-5-5' });
     const planRunId = await ws.startRun({
       mode: 'project',
       request: notes,
@@ -455,9 +475,14 @@ async function exercise() {
     assert.equal(claude.state.turns.length, 0);
     assert.equal(
       claude.state.calls.at(-1).model,
-      'claude-opus-5-5',
+      'claude-sonnet-5-5',
       'the planning role has its own model',
     );
+    // Plans think harder than requests. This model reports no levels, so the effort is lowered
+    // to the highest an earlier list is read as offering.
+    assert.deepEqual(claude.state.calls.at(-1).output_config, { effort: 'high' });
+    await ws.settings({ plannerModel: '' });
+    assert.equal((await ws.state()).claude.plannerModel, 'claude-opus-5-5');
     const draft = (await ws.state()).plans.find((p) => p.id === planned.planId);
     assert.equal(draft.status, 'draft');
     assert.equal(draft.mode, 'project');

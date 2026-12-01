@@ -156,7 +156,9 @@ async function exercise() {
     ws.start();
     await ws.key('set', KEY);
     await ws.settings({ model: MODEL });
-    assert.equal((await ws.state()).settings.visualFallback, false, 'the fallback starts off');
+    // On unless the user turns it off (the owner's decision, 1 December 2026).
+    assert.equal((await ws.state()).settings.visualFallback, true, 'the fallback starts on');
+    await ws.settings({ visualFallback: false });
     await ws.account('add', '', 'Work subscription');
     [A] = (await ws.state()).accounts;
     const site = fixture.createSite();
@@ -166,7 +168,7 @@ async function exercise() {
     await ws.account('open', A.id);
     await ws.account('done', A.id);
 
-    // 1. With the fallback off, a section the reader cannot place stops, and says it could help.
+    // 1. Turned off by the user, a section the reader cannot place stops, and says it could help.
     const off = await quick(target('810.4'));
     const stopped = await finished(off, 'blocked');
     assert.ok(['not_found', 'layout_changed'].includes(stopped.blockedReason), stopped.blockedReason);
@@ -226,8 +228,8 @@ async function exercise() {
       assert.ok(
         body.tools.every((t) => t.strict === true && t.input_schema.additionalProperties === false),
       );
-      assert.equal(body.max_tokens, 16000, 'room to think, below the model’s own 64,000');
-      assert.deepEqual(body.output_config, { effort: 'low' });
+      assert.equal(body.max_tokens, 64000, 'the model’s whole output: no cap of the app’s own');
+      assert.deepEqual(body.output_config, { effort: 'medium' });
     }
     // Reasoning goes back exactly as returned while nothing before it changes. A new screenshot
     // replaces the one before it, and the reasoning from before that edit is left out.

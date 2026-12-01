@@ -1,7 +1,10 @@
 # 8. Screenshot fallback: Claude points, the reader reads
 
 **Status:** accepted, 19 November 2026. Requests revised the same day for models that refuse a forced
-tool choice and always think (see "Requests to current models").
+tool choice and always think (see "Requests to current models"). Revised on 1 December 2026 by
+[decision 11](0011-chosen-for-the-user.md): the fallback is **on by default**, it has no token
+limits, and it stops at the month's spending limit. Where the text below says otherwise, decision 11
+stands; the section at the end lists what changed here.
 
 ## Context
 
@@ -13,7 +16,7 @@ navigate; the reader, not the model, extracts the text.
 
 ## Decision
 
-- **Off by default** (Settings → Claude → "Let Claude look at the page when CodePull cannot find a
+- **Off by default** until 1 December 2026, and on by default since (see the end) (Settings → Claude → "Let Claude look at the page when CodePull cannot find a
   section on it"). Screenshots show code text, and rule 9 keeps section text from Claude unless the
   user allows it.
 - When a pull stops with `not_found` or `layout_changed` and the setting is on, the queue runs it
@@ -105,3 +108,18 @@ and refuse it, and the reader keeps its role as the only source of text (rule 1)
   is and where one starts and ends. A section saved by a look records the adapter version and
   follows the adopting-agency table setting; one with far less text than the saved pull is refused
   as the queue's own would be.
+
+## Changed 1 December 2026 ([decision 11](0011-chosen-for-the-user.md))
+
+- **On by default.** The owner's decision, and a change to rule 9. It is still a setting
+  (Settings → Show advanced settings), the user can turn it off, and an install that had it off as
+  the earlier default is moved to on once. What Claude can do is unchanged: it points, app code
+  checks, the reader reads.
+- **Bounds:** 40 steps and 4 page loads. No output cap per step (each asks for the model's own
+  output maximum, 64,000 when unknown) and no input budget. The month's spending limit is read
+  before every step (`VisualDeps.spend`); reached, the look ends as a give-up with the stop message.
+- **Effort:** medium, from `assets/models.default.json` (`look.effort`), fitted to the model and
+  passed in by the workspace (`VisualDeps.effort`). The model in use is the one for requests, now an
+  Opus by default.
+- A step that ends at `max_tokens` is still a give-up; its message no longer names a figure.
+- A whole chapter is still not looked for (`cannotLook`): 40 steps do not reach across one either.

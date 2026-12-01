@@ -271,6 +271,10 @@ small {
   font-size: 11px;
   font-weight: 500;
 }
+.token-meter-stopped {
+  color: #8a5a00;
+  font-weight: 600;
+}
 .account-indicator {
   gap: 7px;
 }
@@ -449,6 +453,17 @@ input[type='checkbox'] {
   color: #344238;
   cursor: pointer;
   font-weight: 440;
+}
+/* A checkbox with an explanation: the explanation sits under its label, not run on after it. */
+.checkline:has(small) {
+  align-items: flex-start;
+}
+.checkline small {
+  display: block;
+  margin-top: 2px;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 400;
 }
 .grid-two,
 .grid-three {

@@ -321,6 +321,8 @@ export type Turn =
       usage?: Record<string, unknown>;
       /** Reject instead of answering. */
       error?: unknown;
+      /** Usage the interrupted stream already carried when it was rejected. */
+      partial?: Record<string, unknown>;
       /** Never answer until the request is aborted. */
       hang?: boolean;
       /** Runs when the model is asked for this turn. */
@@ -386,7 +388,9 @@ export function scriptedClient(script: Turn[], calls: ModelCall[] = []) {
                 usage: { ...baseUsage, ...(spec.usage ?? {}) },
               };
             };
-            return { finalMessage, currentMessage: undefined };
+            const partial =
+              turn && typeof turn === 'object' && !Array.isArray(turn) ? turn.partial : undefined;
+            return { finalMessage, currentMessage: partial ? { usage: partial } : undefined };
           },
         },
       },
@@ -454,6 +458,7 @@ export function harness(patch: Partial<Settings> = {}): Harness {
               agent: { prefer: ['model-agent'], effort: 'medium' },
               planner: { prefer: ['model-planner'], effort: 'high' },
             },
+            look: { effort: 'medium' },
             models: { 'model-agent': { fallbacks: false }, 'model-safe': { fallbacks: true } },
           },
         },
