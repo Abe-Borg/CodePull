@@ -223,8 +223,13 @@ export function runToShow(runs: readonly AgentRun[], chosen: string): AgentRun |
  */
 export const removedNotice = (outcome: LibraryOutcome | void) =>
   outcome?.restoredPullId
-    ? 'Pull removed. The earlier version of this section is current again.'
-    : 'Pull removed from the library.';
+    ? 'Pull moved to the trash. The earlier version of this section is current again.'
+    : 'Pull moved to the trash. You can put it back from the Library’s Trash.';
+/** What putting a pull back from the trash did. */
+export const putBackNotice = (outcome: LibraryOutcome | void) =>
+  outcome?.putBack === 'earlier'
+    ? 'Pull put back as an earlier version. A newer pull of this section is current.'
+    : 'Pull put back in the library.';
 
 /** How far a set of jobs has got. Cancelled jobs are left out of the total. */
 export function progress(jobs: Job[]) {

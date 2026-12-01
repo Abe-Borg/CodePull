@@ -293,6 +293,85 @@ test('one damaged document among many is named by its code, unit and jurisdictio
   );
 });
 
+test('a removed pull waits in the trash with its documents and can be put back until it is emptied', async (t) => {
+  const { store, library, folders, save } = setup(t);
+  const on = (iso: string) => {
+    const c = capture(10);
+    c.tree.meta.pulledAt = iso;
+    return c;
+  };
+  const first = await save(on('2026-01-01T00:00:00.000Z'));
+  const second = await save(on('2026-02-01T00:00:00.000Z'));
+  const trash = () => store.trash().map((p) => p.id);
+
+  // Removing the current pull puts it in the trash, files and all; the earlier one is current.
+  assert.equal(store.deletePull(second), first);
+  assert.deepEqual(trash(), [second]);
+  assert.ok(store.trash()[0]!.removedAt, 'the trash says when it was removed');
+  assert.ok(folders().includes(second), 'its documents are still on disk');
+  assert.equal(store.cache(target)!.id, first);
+
+  // Put back, it is current again, and the earlier one steps down as it did before.
+  assert.deepEqual(store.putBack(second), { current: true });
+  assert.equal(store.cache(target)!.id, second);
+  assert.equal(store.pullRow(first).status, 'superseded');
+  assert.equal(store.pullRow(first).superseded_by, second);
+  assert.equal(store.pullRow(second).removed_at, null);
+  assert.deepEqual(trash(), []);
+
+  // An earlier version comes back as an earlier version.
+  store.deletePull(first);
+  assert.deepEqual(store.putBack(first), { current: false });
+  assert.equal(store.cache(target)!.id, second);
+  assert.equal(store.pullRow(first).status, 'superseded');
+
+  // A pull saved since it was removed is newer, and stays current.
+  store.deletePull(second);
+  const third = await save(on('2026-03-01T00:00:00.000Z'));
+  assert.deepEqual(store.putBack(second), { current: false });
+  assert.equal(store.cache(target)!.id, third);
+  assert.equal(store.pullRow(second).status, 'superseded');
+  assert.throws(() => store.putBack(third), /not in the trash/);
+
+  // Pruning the history deletes the versions it drops and leaves what the user removed alone.
+  store.deletePull(first);
+  await library.prune(0);
+  assert.deepEqual(trash(), [first], 'the removed pull is still in the trash');
+  assert.ok(folders().includes(first));
+  assert.ok(!folders().includes(second), 'the pruned version is gone');
+  assert.deepEqual(
+    store.pulls().map((p) => p.id),
+    [third],
+  );
+
+  // Emptying the trash deletes its documents, and then it can no longer be put back.
+  assert.equal(await library.emptyTrash(), 1);
+  assert.deepEqual(trash(), []);
+  assert.deepEqual(folders(), [third], 'only the library is left');
+  assert.throws(() => store.putBack(first), /deleted when the trash was emptied/);
+  assert.equal(await library.emptyTrash(), 0, 'an empty trash empties nothing');
+});
+
+test('a pull put back while the trash is being emptied is either kept whole or refused', async (t) => {
+  const { store, library, folders, save } = setup(t);
+  const kept = await save(capture(10));
+  const section: Target = { ...target, section: '40.2', scope: 'section' };
+  const late = await save(capture(9, section), {}, section);
+  store.deletePull(kept);
+  store.deletePull(late);
+
+  // Put back before the trash is emptied: it is not in the trash any more, and keeps its files.
+  store.putBack(kept);
+  // Put back while the folders are still being deleted: the trash was already emptied.
+  const emptying = library.emptyTrash();
+  assert.throws(() => store.putBack(late), /deleted when the trash was emptied/);
+  assert.equal(await emptying, 1);
+  assert.deepEqual(folders(), [kept]);
+  assert.equal(store.cache(target)!.id, kept);
+  for (const kind of ['pdf', 'docx', 'tree_json', 'verify_report'])
+    assert.ok(existsSync(library.file(kept, kind)), kind);
+});
+
 test('deleting every document goes on past a folder another program holds', async (t) => {
   const { library, folders, save } = setup(t);
   const held = await save(capture(12));

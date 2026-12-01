@@ -455,10 +455,16 @@ only some parts (with your reason, which is recorded), or remove it.
   can be found.
 - **Removing the current pull of a section** makes the earlier version current again, if one is
   kept: the library lists it and new requests reuse it. The app says so when it happens.
+- **Removed pulls go to the trash.** **Remove** takes a pull out of the library, but its PDF and Word
+  files stay on disk. The Library's **Trash** button shows how many pulls are in it and opens a list of
+  them, with when each was removed. **Put back** returns one to the library: it is current again
+  unless a newer pull of its section was saved since, in which case it comes back as an earlier
+  version. **Empty trash…** asks first, then deletes the files of the pulls in the trash; it never
+  touches the pulls in the library or files you exported, and once emptied, a pull cannot be put back.
 
 **Export index** writes a spreadsheet of what you hold: code, edition, jurisdiction, section, date and
-account. It contains no code text. **Prune history** drops old versions beyond the number you keep.
-Removed pulls go to a trash you empty yourself.
+account. It contains no code text. **Prune history** deletes old versions beyond the number you keep;
+it leaves the trash alone.
 
 ### Combine pulls into one PDF
 

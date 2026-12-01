@@ -1899,6 +1899,12 @@ textarea:disabled {
 tr.row-picked td {
   background: #f4f9f1;
 }
+/* Library: the trash. */
+.cell-action {
+  width: 1%;
+  white-space: nowrap;
+  text-align: right;
+}
 .library-bar {
   margin-top: 14px;
 }

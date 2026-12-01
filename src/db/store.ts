@@ -14,6 +14,7 @@ import type {
   PullReview,
   Settings,
   Target,
+  TrashedPull,
 } from '../shared/bridge';
 import { HISTORY_PULLS } from '../shared/claude-cost';
 import { completedPullDetail } from '../shared/pull-status';
@@ -99,6 +100,22 @@ export interface StoredResult {
   appVersion: string;
 }
 const active = "status='active' AND verify_status IN ('verified','verified_with_warnings')";
+/** What a list of pulls reads of each row (`Store.summary`). */
+const listed = `id, pulled_at, needs_review, reviewed_at, jurisdiction, code_id, edition,
+  target_canonical, scope_kind, custom_scope_json, text_basis, code_title, header_line, source_url,
+  account_label, is_sample, is_model_text, verify_status, text_changed, dismissed_at,
+  coalesce(json_extract(verify_report_json, '$.stats.gaps'), 0) AS gap_count`;
+/** The columns that make a pull's exact key (rule 7), and the condition that matches one. */
+const keyColumns = [
+  'site_id',
+  'jurisdiction',
+  'code_id',
+  'edition',
+  'target_canonical',
+  'scope_kind',
+  'scope_hash',
+] as const;
+const sameKey = keyColumns.map((c) => c + '=?').join(' AND ');
 function readPullReview(r: Row, id: string): PullReview {
   return {
     id,
@@ -663,11 +680,7 @@ export class Store {
   }
   pulls(query = '') {
     const words = [...new Set(query.match(/[\p{L}\p{N}]+/gu))];
-    const select = `SELECT id, pulled_at, needs_review, reviewed_at, jurisdiction, code_id, edition,
-      target_canonical, scope_kind, custom_scope_json, text_basis, code_title, header_line, source_url,
-      account_label, is_sample, is_model_text, verify_status, text_changed, dismissed_at,
-      coalesce(json_extract(verify_report_json, '$.stats.gaps'), 0) AS gap_count
-      FROM pulls WHERE ${active}`;
+    const select = `SELECT ${listed} FROM pulls WHERE ${active}`;
     return (
       words.length
         ? this.all(
@@ -804,29 +817,77 @@ export class Store {
    * Remove a pull from the library. When it was the current revision of its exact key, the newest
    * earlier revision of that key that is still kept becomes current again, in the same step: the
    * library and reuse fall back to it instead of holding nothing. Resolves to that revision's ID.
+   * The pull's documents stay on disk, in the trash, until the user empties it.
    */
   deletePull(id: string): string | undefined {
     return this.tx(() => {
       const row = this.pullRow(id);
-      this.run("UPDATE pulls SET status='deleted' WHERE id=?", id);
+      this.run("UPDATE pulls SET status='deleted',removed_at=? WHERE id=?", now(), id);
       if (row.status !== 'active') return undefined;
       const earlier = this.one(
         `SELECT id FROM pulls WHERE status='superseded' AND verify_status IN ('verified','verified_with_warnings')
-         AND site_id=? AND jurisdiction=? AND code_id=? AND edition=? AND target_canonical=? AND scope_kind=? AND scope_hash=?
+         AND ${sameKey}
          ORDER BY (superseded_by IS ?) DESC, pulled_at DESC LIMIT 1`,
-        str(row, 'site_id'),
-        str(row, 'jurisdiction'),
-        str(row, 'code_id'),
-        str(row, 'edition'),
-        str(row, 'target_canonical'),
-        str(row, 'scope_kind'),
-        str(row, 'scope_hash'),
+        ...keyColumns.map((c) => str(row, c)),
         // The revision this one replaced comes first; otherwise the newest that is left.
         id,
       );
       if (!earlier) return undefined;
       this.run("UPDATE pulls SET status='active',superseded_by=NULL WHERE id=?", str(earlier, 'id'));
       return str(earlier, 'id');
+    });
+  }
+  /**
+   * The trash: pulls removed from the library whose documents are still on disk, the one removed
+   * last first. Emptying the trash deletes those documents (`Library.emptyTrash`); until then each
+   * can be put back (`putBack`).
+   */
+  trash(): TrashedPull[] {
+    return this.all(
+      `SELECT ${listed}, removed_at FROM pulls p WHERE status='deleted'
+       AND EXISTS (SELECT 1 FROM artifacts a WHERE a.pull_id=p.id)
+       ORDER BY removed_at IS NULL, removed_at DESC, pulled_at DESC`,
+    ).map((r) => ({
+      ...this.summary(r),
+      removedAt: r.removed_at ? str(r, 'removed_at') : undefined,
+    }));
+  }
+  /**
+   * Put a pull from the trash back in the library. It is the current pull of its section again
+   * when it is newer than the one that is current now, or when the section has none; the one it
+   * takes over from becomes an earlier version, as when a newer pull is saved. Otherwise it comes
+   * back as an earlier version. Its documents were never touched, so nothing is made again.
+   */
+  putBack(id: string): { current: boolean } {
+    return this.tx(() => {
+      const row = this.one("SELECT * FROM pulls WHERE id=? AND status='deleted'", id);
+      if (!row) throw Error('This pull is not in the trash.');
+      if (!this.one('SELECT 1 FROM artifacts WHERE pull_id=?', id))
+        throw Error(
+          'The documents of this pull were deleted when the trash was emptied. Pull the section again.',
+        );
+      const current = this.one(
+        `SELECT id, pulled_at FROM pulls WHERE status='active' AND ${sameKey}`,
+        ...keyColumns.map((c) => str(row, c)),
+      );
+      const verified = ['verified', 'verified_with_warnings'].includes(str(row, 'verify_status'));
+      if (verified && (!current || str(row, 'pulled_at') > str(current, 'pulled_at'))) {
+        // Exactly one pull of a key is current: the one it takes over from steps down first.
+        if (current)
+          this.run(
+            "UPDATE pulls SET status='superseded',superseded_by=? WHERE id=?",
+            id,
+            str(current, 'id'),
+          );
+        this.run("UPDATE pulls SET status='active',superseded_by=NULL,removed_at=NULL WHERE id=?", id);
+        return { current: true };
+      }
+      this.run(
+        "UPDATE pulls SET status='superseded',superseded_by=coalesce(superseded_by,?),removed_at=NULL WHERE id=?",
+        current ? str(current, 'id') : null,
+        id,
+      );
+      return { current: false };
     });
   }
   artifact(id: string, kind: string) {

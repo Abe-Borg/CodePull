@@ -1746,12 +1746,48 @@ async function exercise() {
       await t.waitFor('the prune dialog', () => t.has('keeps the newest 3 earlier versions'));
       await t.click('Prune history');
       await t.waitFor('the pruned history', () => t.has('Older versions pruned.'));
-      await t.click('Empty trash');
-      await t.waitFor('the trash dialog', () =>
-        t.has('This deletes the documents of pulls you removed'),
+      // The trash says what it is, even with nothing in it.
+      await t.click('Trash');
+      await t.waitFor('the empty trash', () => t.has('The trash is empty'));
+      t.expect('When you remove a pull from the library, it waits here');
+      if (t.button('Empty trash…')) throw Error('An empty trash offers to be emptied.');
+      await t.click('Close');
+      // A pull removed by mistake waits in the trash with its files and comes back.
+      const fireRow = () => row('Example Fire Code 2024');
+      fireRow().querySelector('.plain-title').click();
+      await t.click('Remove');
+      await t.waitFor('the remove dialog', () =>
+        t.has('you can put it back from the Library’s Trash until you empty it'),
       );
-      await t.click('Empty trash');
-      await t.waitFor('the emptied trash', () => t.has('Trash emptied.'));
+      await t.click('Move to trash');
+      await t.waitFor('the removed pull', () => t.has('Pull moved to the trash.'));
+      await t.idle();
+      await t.go('Library');
+      await t.click('Trash (1)');
+      await t.waitFor(
+        'the pull in the trash',
+        () =>
+          t.all('tbody tr').length === 1 &&
+          t.text(t.all('tbody tr')[0]).includes('Example Fire Code 2024'),
+      );
+    });
+    await shot('05a-trash.png');
+    await ui(async () => {
+      const t = window.t;
+      const row = (title) => t.find('tbody tr', (tr) => t.text(tr).includes(title));
+      const fireRow = () => row('Example Fire Code 2024');
+      // Emptying asks first, says what goes and what stays, and can be called off.
+      await t.click('Empty trash…');
+      await t.waitFor('the empty-trash dialog', () =>
+        t.has('This deletes the PDF and Word files of the 1 pull in the trash'),
+      );
+      t.expect('Pulls in your library are not touched');
+      await t.click('Keep them');
+      await t.click('Put back', () => t.all('tbody tr')[0]);
+      await t.waitFor('the pull put back', () => t.has('Pull put back'));
+      await t.waitFor('the trash empty again', () => t.has('The trash is empty'));
+      await t.click('Close');
+      await t.waitFor('the pull back in the library', fireRow);
       await t.waitFor('the full list', () => t.all('tbody tr').length >= 10);
       window.scrollTo(0, 0);
       t.plainCopy();
@@ -2311,7 +2347,7 @@ async function exercise() {
         'model text, a narrowed subsection with its note, a cross-reference queued from the viewer, a Claude question ' +
         'answered with an option, a project plan with a corrected fact, a re-plan, edits and approval, queue progress, ' +
         'expired sign-in with Sign in and Retry, explicit re-assignment, the site-paused banner and Resume, Pause all, ' +
-        'the pacing countdown, cancelling a running pull, capture by hand, library badges and clean-up, ticking and combining library pulls into one PDF, ' +
+        'the pacing countdown, cancelling a running pull, capture by hand, library badges and clean-up, a pull put back from the trash, ticking and combining library pulls into one PDF, ' +
         'a limit question, stopping and restarting a request, a refused credential, the sample, a finished plan and ' +
         'its bundle, the other account actions with a saved password, a whole code drafted with its estimate, checking for updates, diagnostics, the app without a key, ' +
         'the home lists folded and cleared, the brand and breadcrumb leading home, a workspace that began in ' +

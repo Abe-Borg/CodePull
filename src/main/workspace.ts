@@ -653,6 +653,7 @@ export class Workspace implements Omit<Bridge, 'subscribe'> {
       jobs: this.store.jobs(new Date(this.clock.now()).toISOString()),
       plans: this.store.plans(),
       pulls: this.store.pulls(),
+      trash: this.store.trash(),
       settings,
       paused: this.store.get('paused', false),
       models,
@@ -1570,7 +1571,23 @@ export class Workspace implements Omit<Bridge, 'subscribe'> {
     action: Parameters<Bridge['library']>[0],
     pullId: string,
   ): Promise<LibraryOutcome | void> {
-    z.enum(['review', 'delete', 'refresh', 'reveal', 'rerender', 'prune', 'emptyTrash']).parse(action);
+    z.enum([
+      'review',
+      'delete',
+      'putBack',
+      'refresh',
+      'reveal',
+      'rerender',
+      'prune',
+      'emptyTrash',
+    ]).parse(action);
+    if (action === 'putBack') {
+      // A pull in the trash is not in the library, so it is looked up apart from the others.
+      const { current } = this.store.putBack(id.parse(pullId));
+      this.log('library', 'pull.put_back', { current }, { pullId });
+      this.changed();
+      return { putBack: current ? 'current' : 'earlier' };
+    }
     if (action === 'prune') {
       await this.libraryService.prune(this.store.settings().keepVersions);
       this.changed();
