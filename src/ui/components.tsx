@@ -20,19 +20,53 @@ import {
   X,
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
-import { Component, useEffect, useRef, useState, type ReactNode } from 'react';
+import { Component, useEffect, useRef, useState, type ErrorInfo, type ReactNode } from 'react';
 import { compact, money, readable, type Tone } from './format';
 
 export { dateTime } from './format';
 
 /**
+ * Send an error in the screens to the activity log. The main process keeps its kind, its message
+ * without quoted text and where it was thrown. Never throws: reporting must not fail the screen.
+ */
+export function reportProblem(
+  where: 'screen' | 'window' | 'promise',
+  error: unknown,
+  screen?: string,
+  components?: string,
+) {
+  try {
+    const e = error instanceof Error ? error : undefined;
+    void window.codepull
+      ?.reportProblem({
+        where,
+        ...(screen && { screen }),
+        ...(e && { kind: e.name }),
+        message: e ? e.message : String(error),
+        ...(e?.stack && { stack: e.stack }),
+        ...(components && { components }),
+      })
+      .catch(() => {});
+  } catch {
+    // The bridge is not there, or the error could not be described.
+  }
+}
+
+/**
  * A screen that fails to draw must not leave an empty window. This takes its place, says what went
  * wrong and offers another try. Drawing a screen changes nothing in the workspace.
  */
-export class ScreenGuard extends Component<{ children: ReactNode }, { failure?: string }> {
+export class ScreenGuard extends Component<
+  { children: ReactNode; name?: string },
+  { failure?: string }
+> {
   state: { failure?: string } = {};
   static getDerivedStateFromError(error: unknown) {
     return { failure: readable(error) };
+  }
+  /** Tell the activity log, so a diagnostics export shows what failed and where. */
+  componentDidCatch(error: unknown, info: ErrorInfo) {
+    reportProblem('screen', error, this.props.name, info.componentStack ?? undefined);
   }
   render() {
     if (this.state.failure === undefined) return this.props.children;

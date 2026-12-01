@@ -664,6 +664,42 @@ also stops, with a reason, if Claude answers a step without pointing at anything
 month's spending limit is reached. What the look
 cost shows on the pull and in the queue's **Claude cost** panel.
 
+## When something goes wrong: diagnostics
+
+CodePull keeps an activity log while it works. **Settings → Show advanced settings → Export
+diagnostics** saves it in a ZIP, with a summary that shows what each run did. Send the ZIP with a
+description of what you saw. It holds no code text, nothing you typed into a request or a plan,
+nothing Claude wrote, no passwords, no API key and no account names. Page addresses are kept without
+anything after a `?`.
+
+Open **SUMMARY.md** first. For each plan, newest first, it lists every pull with:
+
+| Column | What it shows |
+|---|---|
+| Outcome | Saved (verified or needs review), reused, reserved, stopped with its reason, failed with its kind of fault, cancelled or still waiting |
+| Total | How long the pull worked, over every time it ran |
+| Pacing | Time waiting for its turn to load a page. This is CodePull keeping to your pacing settings, not a fault |
+| Loading | Time the site took to send the page |
+| Scrolling | Time scrolling through a chapter so all of it loaded |
+| Pictures | Time waiting for figures the page was still fetching, saving them, and saving pictures of flagged blocks for review |
+| Checking | Time making the PDF and Word documents and reading them back |
+| Claude | Time Claude spent searching for the page or looking at it, and what that cost |
+| Other | Reading the page, saving pictures, and the rest |
+| Notes | Why it ended as it did: the review codes, the check that failed and where (for example `V2 p7 b0412`: page 7 of the PDF, block b0412), the pages opened that did not hold the section, and when it went back to the queue (paused, your window opened, the page-load limit) |
+
+Under each plan, a line says why its pulls need review, counted by code, and which were slowest.
+Below the plans are Claude's recent runs (what each was for, why it ended, steps, time, tokens,
+cost, the tools it used and any that failed) and every kind of problem logged, with how often and
+when.
+
+The other files hold the same as data, for a developer: `runs.json` (each plan and pull),
+`queue.json`, `pulls.json` (what each saved pull's checks came to), `claude.json`, `problems.json`,
+`environment.json` (versions, settings, account states, pacing) and `logs.jsonl`, the activity
+log itself. `README.txt` in the ZIP says what each file is.
+
+**Save page outline**, in **Accounts** with that account's window on the page, saves the structure of
+the page you are looking at, with no text. Send it too when a page was read wrong.
+
 ## Starting over
 
 **Settings → Show advanced settings → Data and diagnostics** has two ways to start over.

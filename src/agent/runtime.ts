@@ -86,7 +86,72 @@ export type RuntimeDeps = AgentDeps & {
    * to Claude. While it is reached, nothing is sent. Without it there is no limit.
    */
   spend?: () => SpendState;
+  /**
+   * A line in the app's log about a run: that it started, each call to Claude and each tool it
+   * ran, when it waited, and how it ended. Codes, counts, times and tokens only: never what the
+   * user typed, what Claude wrote or what a tool returned.
+   */
+  logEvent?: (
+    event: string,
+    data: Record<string, unknown>,
+    refs: { runId: string; jobId?: string },
+    level?: 'info' | 'warn' | 'error',
+  ) => void;
 };
+
+/** Why a run ended, as a code the log keeps. */
+export type EndReason =
+  | 'finished'
+  | 'refusal'
+  | 'max_tokens'
+  | 'model_context_window_exceeded'
+  | 'tool_errors'
+  | 'sharing_lowered'
+  | 'no_key'
+  | 'no_model'
+  | 'empty_request'
+  | 'credential'
+  | 'spend_limit'
+  | 'secret_scan'
+  | 'api_error'
+  | 'stopped'
+  | 'stopped_at_limit'
+  | 'unanswerable'
+  | 'interrupted';
+
+/**
+ * Which tools a run called and which of their calls failed, by code, read from its transcript.
+ * A finished transcript keeps older results as digests (`[digest] name: error code`), which say
+ * the same.
+ */
+export function toolTally(messages: readonly unknown[]): {
+  calls: Record<string, number>;
+  errors: Record<string, number>;
+} {
+  const calls: Record<string, number> = {};
+  const errors: Record<string, number> = {};
+  const count = (into: Record<string, number>, key: string) => {
+    if (/^[a-z_]{1,40}$/.test(key)) into[key] = (into[key] ?? 0) + 1;
+  };
+  for (const message of messages) {
+    const content = (message as { content?: unknown })?.content;
+    if (!Array.isArray(content)) continue;
+    for (const block of content as { type?: string; name?: string; content?: unknown }[]) {
+      if (block?.type === 'tool_use' && typeof block.name === 'string') count(calls, block.name);
+      if (block?.type !== 'tool_result' || typeof block.content !== 'string') continue;
+      const digest = /^\[digest\] [a-z_]+: error (\w+)$/.exec(block.content);
+      if (digest) count(errors, digest[1]!);
+      else if (!block.content.startsWith('[digest]'))
+        try {
+          const parsed = JSON.parse(block.content) as { ok?: boolean; error?: { code?: unknown } };
+          if (parsed.ok === false) count(errors, String(parsed.error?.code ?? 'internal'));
+        } catch {
+          // Not JSON: nothing to count.
+        }
+    }
+  }
+  return { calls, errors };
+}
 
 /**
  * `RunRecord.messages` holds this header first and the API transcript after it. The header keeps
@@ -248,6 +313,19 @@ export function createRuntime(deps: RuntimeDeps): AgentRuntime {
     }
   };
 
+  /** Write a line about this run to the app's log. Never throws. */
+  function trace(
+    run: RunRecord,
+    event: string,
+    data: Record<string, unknown>,
+    level?: 'info' | 'warn' | 'error',
+  ) {
+    try {
+      deps.logEvent?.(event, data, { runId: run.id, ...(run.jobId && { jobId: run.jobId }) }, level);
+    } catch {
+      // Logging must never break the run it describes.
+    }
+  }
   function persist(state: Live) {
     state.run.messages = [state.header, ...state.api];
     state.run.updatedAt = iso();
@@ -268,7 +346,39 @@ export function createRuntime(deps: RuntimeDeps): AgentRuntime {
   const activeMs = (state: Live) => state.header.activeMs + Math.max(0, now() - state.since);
 
   /** End the run for good and reduce its stored transcript. */
-  function finish(state: Live, status: 'complete' | 'failed' | 'cancelled', summary: string) {
+  function finish(
+    state: Live,
+    status: 'complete' | 'failed' | 'cancelled',
+    summary: string,
+    reason: EndReason,
+    extra: Record<string, unknown> = {},
+  ) {
+    const usage = state.run.usage;
+    const tally = toolTally(state.api);
+    trace(
+      state.run,
+      'run.ended',
+      {
+        kind: state.run.kind,
+        status,
+        reason,
+        model: state.run.model,
+        steps: usage.iterations,
+        activeMs: activeMs(state),
+        allowances: state.header.allowances,
+        tokens: {
+          input: usage.input,
+          output: usage.output,
+          cacheRead: usage.cacheRead,
+          cacheWrite: usage.cacheWrite,
+        },
+        costUsd: Math.round(usage.estCostUsd * 10_000) / 10_000,
+        tools: tally.calls,
+        ...(Object.keys(tally.errors).length && { toolErrors: tally.errors }),
+        ...extra,
+      },
+      status === 'complete' || reason === 'stopped' ? 'info' : reason === 'api_error' ? 'error' : 'warn',
+    );
     state.header.activeMs = activeMs(state);
     state.since = now();
     state.header.pending = undefined;
@@ -282,6 +392,15 @@ export function createRuntime(deps: RuntimeDeps): AgentRuntime {
   }
   /** Stop working and wait for the user. The transcript stays whole so the run can continue. */
   function suspend(state: Live, question: NonNullable<RunRecord['question']>, line: string) {
+    trace(state.run, 'run.waiting', {
+      why: state.header.spendStop
+        ? 'spend_limit'
+        : question.kind === 'budget'
+          ? 'run_limit'
+          : 'question',
+      steps: state.run.usage.iterations,
+      activeMs: activeMs(state),
+    });
     state.header.activeMs = activeMs(state);
     state.since = now();
     state.run.status = 'awaiting_user';
@@ -353,7 +472,20 @@ export function createRuntime(deps: RuntimeDeps): AgentRuntime {
     const execute = async (index: number, call: ToolUse) => {
       const label = labelFor(run.kind, call);
       if (label) log(state, label);
+      const began = Date.now();
       const outcome: ToolOutcome = await executeTool(run.kind, call.name, call.input, ctx);
+      const result = outcome.result;
+      trace(
+        run,
+        'run.tool',
+        {
+          tool: call.name,
+          ok: result.ok,
+          ms: Date.now() - began,
+          ...(!result.ok && { code: result.error.code, retryable: result.error.retryable }),
+        },
+        result.ok ? 'info' : 'warn',
+      );
       collect(run, call.name, outcome.result);
       outcomes[index] = outcome.result;
     };
@@ -453,10 +585,23 @@ export function createRuntime(deps: RuntimeDeps): AgentRuntime {
       const { fallbacks: _fallbacks, betas: _betas, ...plain } = body;
       const params = state.header.fallbacksOff ? (plain as StreamParams) : body;
       let stream: ReturnType<typeof client.beta.messages.stream> | undefined;
+      const sent = Date.now();
       try {
         stream = client.beta.messages.stream(params, { signal });
         return await stream.finalMessage();
       } catch (error) {
+        if (!signal.aborted)
+          trace(
+            state.run,
+            'run.call_failed',
+            {
+              attempt: attempt + 1,
+              ms: Date.now() - sent,
+              kind: error instanceof Error ? error.name : 'unknown',
+              ...(error instanceof Anthropic.APIError && error.status && { httpStatus: error.status }),
+            },
+            'warn',
+          );
         // An interrupted stream can still carry usage the provider bills. It is recorded at once,
         // so the month's spending counts it before anything else is sent.
         const partial = stream?.currentMessage?.usage;
@@ -488,7 +633,7 @@ export function createRuntime(deps: RuntimeDeps): AgentRuntime {
     const settings = deps.settings();
     const limits: Limits = limitsFor(run.kind, settings);
     const key = await deps.apiKey();
-    if (!key) return finish(state, 'failed', 'Add your Anthropic API key in Settings.');
+    if (!key) return finish(state, 'failed', 'Add your Anthropic API key in Settings.', 'no_key');
     const notes = deps.siteNotes();
     const system = buildSystemPrompt(assets().systemPrompt, notes, settings);
     const toolDefinitions = apiTools(run.kind);
@@ -511,6 +656,15 @@ export function createRuntime(deps: RuntimeDeps): AgentRuntime {
     const secrets = [key, ...deps.secrets()];
     const pricing = deps.pricing();
     const client = (deps.clientFactory ?? clientFor)(key);
+    trace(run, 'run.working', {
+      kind: run.kind,
+      model: run.model,
+      ...(effort && { effort }),
+      maxTokens,
+      maxSteps: limits.maxIterations * header.allowances,
+      steps: run.usage.iterations,
+      resumed: state.api.length > 1,
+    });
 
     for (;;) {
       signal.throwIfAborted();
@@ -523,6 +677,7 @@ export function createRuntime(deps: RuntimeDeps): AgentRuntime {
           state,
           'failed',
           'Text sharing was lowered while this request was running. Start it again: nothing gathered under the old setting is sent again.',
+          'sharing_lowered',
         );
       header.sharing = sharing;
       // The kill switch: at the month's spending limit nothing is sent, whatever the run is for.
@@ -558,11 +713,26 @@ export function createRuntime(deps: RuntimeDeps): AgentRuntime {
         ...(fallbacks ? { fallbacks: 'default' as const, betas: [fallbackBeta] } : {}),
       };
       scanOutbound(body, secrets);
+      const sent = Date.now();
       const message = await request(state, client, body, pricing);
       if (!message) return;
       run.usage = addUsage(run.usage, message.usage, run.model, pricing);
       run.usage.iterations += 1;
-      if (message.stop_reason === 'refusal') return finish(state, 'failed', refusalMessage);
+      const turn = readTurn(message.content);
+      trace(run, 'run.call', {
+        step: run.usage.iterations,
+        ms: Date.now() - sent,
+        stop: message.stop_reason,
+        // The model that answered: another than the run's when a fallback took over.
+        ...(message.model !== run.model && { answeredBy: message.model }),
+        ...(message.content.some((block) => block.type === 'fallback') && { fellBack: true }),
+        input: message.usage.input_tokens,
+        output: message.usage.output_tokens,
+        cacheRead: message.usage.cache_read_input_tokens ?? 0,
+        cacheWrite: message.usage.cache_creation_input_tokens ?? 0,
+        calls: turn.calls.map((call) => call.name),
+      });
+      if (message.stop_reason === 'refusal') return finish(state, 'failed', refusalMessage, 'refusal');
       if (
         message.stop_reason === 'max_tokens' ||
         message.stop_reason === 'model_context_window_exceeded'
@@ -571,15 +741,15 @@ export function createRuntime(deps: RuntimeDeps): AgentRuntime {
           state,
           'failed',
           'Claude reached its output or context limit before finishing. Split the request and try again.',
+          message.stop_reason,
         );
-      const turn = readTurn(message.content);
       state.api.push({ role: 'assistant', content: turn.echo });
       if (!turn.calls.length) {
         if (message.stop_reason === 'pause_turn') {
           persist(state);
           continue;
         }
-        return finish(state, 'complete', turn.text || 'Finished.');
+        return finish(state, 'complete', turn.text || 'Finished.', 'finished');
       }
       persist(state);
       const results = await runTurn(state, turn.calls, settings);
@@ -591,6 +761,7 @@ export function createRuntime(deps: RuntimeDeps): AgentRuntime {
           state,
           'failed',
           'Stopped after repeated tool errors. Check the request and the account, then try again.',
+          'tool_errors',
         );
     }
   }
@@ -601,11 +772,15 @@ export function createRuntime(deps: RuntimeDeps): AgentRuntime {
       await loop(state);
     } catch (error) {
       try {
-        if (state.controller.signal.aborted) finish(state, 'cancelled', 'Stopped.');
+        if (state.controller.signal.aborted) finish(state, 'cancelled', 'Stopped.', 'stopped');
         else if (error instanceof SecretScanError) {
           note(state.run, 'secret_scan_blocked');
-          finish(state, 'failed', error.message);
-        } else finish(state, 'failed', publicApiError(error).message);
+          finish(state, 'failed', error.message, 'secret_scan');
+        } else
+          finish(state, 'failed', publicApiError(error).message, 'api_error', {
+            error: error instanceof Error ? error.name : 'unknown',
+            ...(error instanceof Anthropic.APIError && error.status && { httpStatus: error.status }),
+          });
       } catch {
         // The store itself failed. The run is reported as it stands.
         state.run.status = 'failed';
@@ -674,18 +849,35 @@ export function createRuntime(deps: RuntimeDeps): AgentRuntime {
     deps.runs.create(run);
     notify();
     const spend = deps.spend?.();
+    const noModel = !model || (known && !known.some((entry) => entry.id === model));
     const refusal = credential
       ? credentialInRequest
       : !spec.userText.trim()
         ? 'Enter a request or project description.'
-        : !model || (known && !known.some((entry) => entry.id === model))
+        : noModel
           ? 'No Claude model is available to your API key. Choose Refresh models in Settings.'
           : spend?.reached
             ? spendStopMessage(spend)
             : undefined;
+    trace(run, 'run.started', {
+      kind: run.kind,
+      model: run.model,
+      ...(spec.options.sourceUrl && { addressGiven: true }),
+    });
     if (refusal) {
       if (credential) note(run, 'secret_scan_blocked');
-      finish(state, 'failed', refusal);
+      finish(
+        state,
+        'failed',
+        refusal,
+        credential
+          ? 'credential'
+          : !spec.userText.trim()
+            ? 'empty_request'
+            : noModel
+              ? 'no_model'
+              : 'spend_limit',
+      );
       return { runId: run.id, done: Promise.resolve(run) };
     }
     return { runId: run.id, done: launch(state) };
@@ -710,7 +902,7 @@ export function createRuntime(deps: RuntimeDeps): AgentRuntime {
     if (!option && containsSecret(typed, deps.secrets())) throw Error(credentialInAnswer);
     if (question.kind === 'budget') {
       if (reply !== 'Continue') {
-        finish(state, 'cancelled', 'Stopped at the limit.');
+        finish(state, 'cancelled', 'Stopped at the limit.', 'stopped_at_limit');
         return { done: Promise.resolve(run) };
       }
       if (header.spendStop) {
@@ -725,7 +917,12 @@ export function createRuntime(deps: RuntimeDeps): AgentRuntime {
       if (!question.allowFreeText && !option) throw Error('Choose one of the offered answers.');
       const pending = header.pending;
       if (!pending) {
-        finish(state, 'failed', 'This question can no longer be answered. Start the request again.');
+        finish(
+          state,
+          'failed',
+          'This question can no longer be answered. Start the request again.',
+          'unanswerable',
+        );
         return { done: Promise.resolve(run) };
       }
       const answered = toolResult(pending.toolUseId, { ok: true, user_answer: reply });
@@ -749,6 +946,7 @@ export function createRuntime(deps: RuntimeDeps): AgentRuntime {
       { run, header, api, controller: new AbortController(), since: now() },
       'cancelled',
       'Stopped.',
+      'stopped',
     );
   }
 
@@ -760,6 +958,7 @@ export function createRuntime(deps: RuntimeDeps): AgentRuntime {
         { run, header, api, controller: new AbortController(), since: now() },
         'failed',
         interrupted,
+        'interrupted',
       );
     }
   }

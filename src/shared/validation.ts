@@ -133,6 +133,27 @@ export const draft = z.object({
   previousPlanId: id.optional(),
 });
 export const runRequest = draft;
+/** An error the screens report for the activity log. Long values are cut, not refused. */
+export const screenProblem = z
+  .object({
+    where: z.enum(['screen', 'window', 'promise']),
+    screen: z
+      .string()
+      .max(40)
+      .regex(/^[\w ]*$/)
+      .optional(),
+    kind: z.string().max(60).optional(),
+    message: z.string().transform((value) => value.slice(0, 1000)),
+    stack: z
+      .string()
+      .transform((value) => value.slice(0, 8000))
+      .optional(),
+    components: z
+      .string()
+      .transform((value) => value.slice(0, 4000))
+      .optional(),
+  })
+  .strict();
 
 /**
  * Pacing mimics one person reading the site. The hard limits here are enforced in the browser

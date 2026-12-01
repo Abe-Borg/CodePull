@@ -175,6 +175,15 @@ original plan and any signed-in notes stay out of the repository (see `.gitignor
 - **A failed check says where, never what.** Verification details hold block IDs, page numbers,
   counts and character codes (`charClass`: a letter or digit only as its kind). Never put a piece
   of code text into a report, an error message or a log line.
+- **Diagnostics say what happened, never what was pulled.** A log line holds codes, counts,
+  durations, IDs and addresses as host and path (`loggedAddress`); error messages go through
+  `quietMessage` (an engine's JSON error quotes its input) and stacks through `framesOf` (the install
+  folder holds the user's name). Work in a pull that takes time or ends it is logged with `ms`: a
+  job's end lines carry `RunClock` stages, and the paced driver logs every page load. A new way for a
+  job to go back to the queue logs `job.requeued` with a `why`; a new Claude ending passes an
+  `EndReason`. The export comes from `diagnosticsFiles` (`src/main/diagnostics.ts`): name a plan by
+  what it pulls, never its title, and an account by its ID, never its label.
+  `test/diagnostics.test.ts` searches every export file for invented code text and names.
 - **A sign-in check that proves nothing takes nothing back.** Most code pages show no proof either
   way (the site's sign-out control sits in a closed menu). `Store.session` keeps a proved sign-in
   through an `unknown` read while the account is usable or stopped; only a sign-in form, a pull that

@@ -282,10 +282,28 @@ was broken, with its period left on the next page
 | Start the app from a terminal and pull a chapter, then export diagnostics | If the terminal printed `handshake failed … net_error -202`, `logs.jsonl` has a `page.requests_failed` line naming the hosts. Note whether any has kind `image` |
 | In Settings, untick **Capture the adopting-agency table and print it in documents**, then pull a chapter that still fails | If it now passes, the table is what the PDF check trips on: say so with the diagnostics |
 
+## 20. Diagnostics of a whole run
+
+Added on 1 December 2026, with the export that shows what each run did
+([decision 12](adr/0012-diagnostics.md)). Run it after the whole code in step 14, with the app's
+window covering the account window for part of the run.
+
+| Check | Expected |
+|---|---|
+| Export diagnostics and open `SUMMARY.md` | The whole code is listed under its code and edition, every chapter in order with an outcome, a total time and its parts. The parts of each row add up to its total |
+| Read the **Pacing** column | Close to 12 to 20 seconds for each page load, at the default pacing. Far more is the hourly or daily limit; note which |
+| Read the **Scrolling** column for chapters scrolled while the window was covered | Comparable to the chapters scrolled in view. If they are far shorter and the chapter ended **Needs review**, the `page.scrolled` lines in `logs.jsonl` for those pulls say `complete: false`: note it ([decision 2](adr/0002-reading-the-page.md)) |
+| Read the **Pictures** column for a chapter with many figures | The time it took to keep them. A chapter whose figures arrived as gaps says so in its notes (`figure_not_captured`) |
+| A chapter that needed review | Its notes name the codes (for example `boundary_unconfirmed`), and **Why pulls need review** counts them |
+| Search every file of the export for a sentence from a chapter you pulled, for your account's name and for the words of a request you typed | None is found |
+| Open the account window and pause while a chapter is being read, then resume | The pull's notes say `requeued: taken_by_user` or `halted`, and the pull ends normally |
+| **Problems** in `SUMMARY.md` | Note every `error` line. `app/error` and `screens/error` lines give where in the app's files they were thrown |
+
 ## When something is wrong
 
-**Settings → Show advanced settings → Export diagnostics** saves a zip with the app's version, settings, queue
-states and activity log. It holds no code text, no page content, no passwords and no API key.
+**Settings → Show advanced settings → Export diagnostics** saves a zip that shows what each run did:
+open `SUMMARY.md` in it first. It holds no code text, no page content, nothing typed into a request,
+no passwords and no API key. `README.txt` in the zip says what each file holds.
 
 **Accounts → Save page outline** (with that account's window on the problem page) saves the page's
 structure: element tags, nesting, which blocks look like headings, marker patterns. It contains no

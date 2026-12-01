@@ -215,7 +215,11 @@ test('rule_R9: the screenshot fallback can only point, and app code checks every
   // A look is bounded by its steps and its page loads, and by the month's spending limit.
   assert.match(visual, /actions: 40/);
   assert.match(visual, /pageLoads: 4/);
-  assert.ok(visual.includes('if (spend?.reached) throw new VisualGiveUp(spendStopMessage(spend));'));
+  assert.ok(
+    visual.includes(
+      "if (spend?.reached) throw new VisualGiveUp(spendStopMessage(spend), 'spend_limit');",
+    ),
+  );
   // The workspace opens a pointed-to link only if app code may open that page by itself, paced.
   const ws = read('src/main/workspace.ts');
   const look = ws.slice(ws.indexOf('private async lookAtPage('), ws.indexOf('private watchSignIn('));

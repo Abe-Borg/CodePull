@@ -9,6 +9,7 @@ import { ZodError } from 'zod';
 import { Store } from '../db/store';
 import { Workspace } from './workspace';
 import { sanitizeError } from '../agent';
+import { errorFacts } from './log';
 
 const smoke = process.argv.includes('--smoke');
 const smokeDir = smoke ? mkdtempSync(path.join(os.tmpdir(), 'codepull-smoke-')) : undefined;
@@ -51,7 +52,18 @@ function windowForApp() {
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   win.webContents.on('will-navigate', (e) => e.preventDefault());
   win.webContents.on('will-attach-webview', (e) => e.preventDefault());
-  win.webContents.on('render-process-gone', () => void workspace.stopAllDrafts());
+  win.webContents.on('render-process-gone', (_e, details) => {
+    workspace?.log(
+      'app',
+      'screens.gone',
+      { reason: details.reason, exitCode: details.exitCode },
+      {},
+      details.reason === 'clean-exit' ? 'info' : 'error',
+    );
+    void workspace.stopAllDrafts();
+  });
+  win.on('unresponsive', () => workspace?.log('app', 'screens.unresponsive', {}, {}, 'warn'));
+  win.on('responsive', () => workspace?.log('app', 'screens.responsive', {}));
   win.webContents.session.setPermissionRequestHandler((_c, _p, cb) => cb(false));
   win.webContents.session.setPermissionCheckHandler(() => false);
   win.once('ready-to-show', () => {
@@ -76,6 +88,7 @@ function registerIpc() {
     'stopRun',
     'catalog',
     'diagnostics',
+    'reportProblem',
     'wipeAll',
     'clearContent',
     'dismiss',
@@ -221,6 +234,29 @@ app
       app.exit(1);
     }
   });
+// What went wrong in the main process, and in Chromium's own processes, is in the activity log:
+// otherwise it is seen only in a terminal, which a person running the app does not have.
+// `uncaughtExceptionMonitor` only watches: what an uncaught error does is unchanged.
+process.on('uncaughtExceptionMonitor', (error, origin) =>
+  workspace?.log('app', 'error', { origin, ...errorFacts(error) }, {}, 'error'),
+);
+process.on('unhandledRejection', (reason) =>
+  workspace?.log('app', 'error', { origin: 'unhandledRejection', ...errorFacts(reason) }, {}, 'error'),
+);
+app.on('child-process-gone', (_e, details) =>
+  workspace?.log(
+    'app',
+    'process.gone',
+    {
+      type: details.type,
+      reason: details.reason,
+      exitCode: details.exitCode,
+      ...(details.name && { name: details.name }),
+    },
+    {},
+    details.reason === 'clean-exit' ? 'info' : 'error',
+  ),
+);
 app.on('second-instance', () => {
   main?.restore();
   main?.show();

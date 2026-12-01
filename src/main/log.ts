@@ -30,6 +30,81 @@ export function redact(value: unknown, depth = 0): unknown {
   }
   return String(value).slice(0, 60);
 }
+/**
+ * An address as the log keeps it: host and path, never a query or a fragment. That is all that
+ * tells one code page from another, and nothing about who asked for it.
+ */
+export function loggedAddress(value: string): string {
+  try {
+    const u = new URL(value);
+    return (u.hostname + u.pathname).slice(0, 160);
+  } catch {
+    return '';
+  }
+}
+/**
+ * Where an error was thrown, as frames like `Scheduler.work dist/queue/scheduler.js:412:19`: the
+ * function, and the file from the app's own folders on. The folder the app is installed in, which
+ * holds the user's name on Windows, is left out, and so is everything but the location.
+ */
+export function framesOf(stack: unknown, max = 8): string[] | undefined {
+  if (typeof stack !== 'string' || !stack) return undefined;
+  const frames: string[] = [];
+  for (const raw of stack.split('\n')) {
+    const line = raw.trim();
+    if (!line.startsWith('at ')) continue;
+    const body = line.slice(3);
+    const open = body.lastIndexOf(' (');
+    const fn = open > 0 ? body.slice(0, open) : '';
+    const where = (open > 0 ? body.slice(open + 2, -1) : body).replace(/\\/g, '/');
+    const at = /^(.*?):(\d+):(\d+)$/.exec(where);
+    if (!at) continue;
+    const file = at[1]!.replace(/^file:\/\/\/?/, '');
+    const cut = file.search(/(?:^|\/)(?:dist|src|test|node_modules)\//);
+    const named = cut >= 0 ? file.slice(cut).replace(/^\//, '') : (file.split('/').pop() ?? '');
+    const place = (/^[\w@./-]{1,120}$/.test(named) ? named : '?') + ':' + at[2] + ':' + at[3];
+    frames.push(/^[\w$.<>[\] ]{1,60}$/.test(fn) ? fn + ' ' + place : place);
+    if (frames.length >= max) break;
+  }
+  return frames.length ? frames : undefined;
+}
+/**
+ * An error message as the log keeps it. The app's own messages name what failed, never code text,
+ * but a message the JavaScript engine writes can quote what it was given: a JSON parse error
+ * repeats the start of the text it could not read. Quoted text is left out, credentials and
+ * queries too.
+ */
+export function quietMessage(message: string, max = 200): string {
+  return scrubText(
+    message
+      .replace(/"[^"\n]{0,400}"(?:\.\.\.)?/g, '"…"')
+      .replace(/(Unexpected token) '[^'\n]{1,4}'/g, '$1'),
+    max,
+  );
+}
+/**
+ * What the log keeps of an error: its kind, its message without credentials, queries or quoted
+ * text, and where it was thrown.
+ */
+export function errorFacts(error: unknown): { kind: string; message: string; at?: string[] } {
+  if (!(error instanceof Error)) return { kind: typeof error, message: quietMessage(String(error)) };
+  const at = framesOf(error.stack);
+  return {
+    kind: /^\w{1,40}$/.test(error.name) ? error.name : 'Error',
+    message: quietMessage(error.message),
+    ...(at && { at }),
+  };
+}
+/** The names in React's component stack, innermost first: which components were drawing. */
+export function componentNames(stack: unknown, max = 12): string[] | undefined {
+  if (typeof stack !== 'string') return undefined;
+  const names: string[] = [];
+  for (const match of stack.matchAll(/^\s*(?:at\s+)?([A-Za-z_$][\w$.]{0,60})/gm)) {
+    if (names.length >= max) break;
+    names.push(match[1]!);
+  }
+  return names.length ? names : undefined;
+}
 export interface LogRefs {
   jobId?: string;
   pullId?: string;

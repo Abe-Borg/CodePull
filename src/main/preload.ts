@@ -34,6 +34,7 @@ const bridge: Bridge = {
   search: (query) => invoke('search', query),
   catalog: (action: string, ...rest: unknown[]) => invoke('catalog', action, ...rest),
   diagnostics: (action, accountId) => invoke('diagnostics', action, accountId),
+  reportProblem: (problem) => invoke('reportProblem', problem),
   wipeAll: (confirm) => invoke('wipeAll', confirm),
   clearContent: (confirm) => invoke('clearContent', confirm),
   dismiss: (list, id) => invoke('dismiss', list, id),

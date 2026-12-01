@@ -390,6 +390,7 @@ async function exercise() {
     'stopRun',
     'catalog',
     'diagnostics',
+    'reportProblem',
     'wipeAll',
     'clearContent',
     'dismiss',
@@ -2368,6 +2369,17 @@ async function exercise() {
     await ui(async () => {
       const t = window.t;
       await t.go('Settings');
+      // A screen's error reaches the activity log, once a minute however often it repeats, with
+      // its quoted words and the user's folders left out.
+      for (let i = 0; i < 3; i++)
+        await window.codepull.reportProblem({
+          where: 'screen',
+          screen: 'Library',
+          kind: 'TypeError',
+          message: 'A screen test problem "quoted words"',
+          stack:
+            'TypeError: x\n    at Viewer (file:///C:/Users/someone/app.asar/dist/ui/assets/index-1.js:1:2)',
+        });
       await t.click('Export diagnostics');
       await t.waitFor('the saved diagnostics', () => t.has('Diagnostics saved.'));
       await t.idle();
@@ -2400,15 +2412,40 @@ async function exercise() {
     assert.equal((await ws.state()).hasKey, false);
     const diagnostics = await JSZip.loadAsync(fs.readFileSync(saveTo));
     assert.deepEqual(Object.keys(diagnostics.files).sort(), [
+      'README.txt',
+      'SUMMARY.md',
+      'claude.json',
       'environment.json',
       'logs.jsonl',
+      'problems.json',
+      'pulls.json',
       'queue.json',
+      'runs.json',
     ]);
     for (const file of Object.values(diagnostics.files)) {
       const content = await file.async('string');
       assert.ok(!content.includes(KEY), file.name + ' holds the key');
       assert.ok(!content.includes('dependable placeholder source'), file.name + ' holds section text');
     }
+    const logged = (await diagnostics.file('logs.jsonl').async('string'))
+      .split('\n')
+      .map((line) => JSON.parse(line));
+    assert.ok(
+      logged.some((l) => l.component === 'app' && l.event === 'started' && l.data.version),
+      'the start of the session is logged',
+    );
+    const screenErrors = logged.filter((l) => l.component === 'screens' && l.event === 'error');
+    // The screen that could not be drawn at step 1 told the log by itself, with where it was.
+    const damaged = screenErrors.find((l) => l.data.screen === 'New request');
+    assert.ok(damaged, 'the screen that could not be drawn is logged');
+    assert.equal(damaged.data.where, 'screen');
+    assert.ok(damaged.data.components?.length, 'with the components that were drawing');
+    const repeated = screenErrors.filter((l) => l.data.message === 'A screen test problem "…"');
+    assert.equal(repeated.length, 1, 'a repeated screen error is one line, its quoted words left out');
+    assert.equal(repeated[0].data.screen, 'Library');
+    assert.deepEqual(repeated[0].data.at, ['Viewer dist/ui/assets/index-1.js:1:2']);
+    assert.ok(!screenErrors.some((l) => JSON.stringify(l).includes('quoted words')), 'no quoted words');
+    assert.match(await diagnostics.file('SUMMARY.md').async('string'), /^# CodePull diagnostics/);
 
     // 13. The home screen. The brand and the breadcrumb lead to it. Each recent list folds away and
     // can lose one entry or all of them; nothing leaves the library and no request loses its plan.

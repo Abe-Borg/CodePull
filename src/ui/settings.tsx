@@ -890,8 +890,9 @@ export function SettingsPage() {
                 <div className="grow">
                   <strong>Export diagnostics</strong>
                   <p className="hint">
-                    Saves a ZIP with the app version, your settings, the state of the queue and the
-                    activity log. It holds no code text, no passwords and no API key.
+                    Saves a ZIP that shows what each run did: how every pull ended and why, where its
+                    time went, what Claude did and cost, and every problem logged, with a summary to read
+                    first. It holds no code text, nothing you typed, no passwords and no API key.
                   </p>
                 </div>
                 <button
