@@ -400,7 +400,9 @@ only the user can do that, one job at a time, and it is logged.
   saves it as model text only when the banner says "Adopts Without Amendments", and otherwise as the
   jurisdiction's adopted text with a note saying why. Nothing refuses the page for its banner.
 - Every line a queued pull logs carries its job (`PullRequest.jobId`), and so does a capture by
-  hand, a cancel and a retry. After each pull, the requests its pages made that failed are logged
+  hand, a cancel and a retry. Each run of a job logs its start, each change of stage and how it
+  ended, with the milliseconds of each stage (`RunClock`); a pull sent back to the queue says why.
+  See "The activity log and diagnostics" below. After each pull, the requests its pages made that failed are logged
   by host, error and kind of resource (`page.requests_failed`, from `webRequest.onErrorOccurred`;
   never a path). A certificate the machine does not trust shows there. Nothing is done about a
   failed request beyond recording it, and a certificate error is never worked around.
@@ -484,11 +486,44 @@ opens a database built from rows 0.1.3 wrote, and the screens check starts from 
 A screen that throws while drawing is replaced by `ScreenGuard`'s notice (`src/ui/components.tsx`).
 Each screen has its own, so the others keep working.
 
+## The activity log and diagnostics
+
+Everything that happens during a run is a line in `logs` (`createLog` in `src/main/log.ts`): a
+component, an event, a level, the job, pull, account and Claude run it is about, and data that
+`redact` has made safe. Lines hold codes, counts, durations, IDs, section and block numbers,
+versions and addresses as host and path (`loggedAddress`). They never hold code text, what the user
+typed, what Claude wrote or what a tool returned. Error messages lose quoted text
+(`quietMessage`: an engine's JSON error quotes its input), and stacks keep only the app's own
+files (`framesOf`). See [decision 12](adr/0012-diagnostics.md) for every event.
+
+- **The queue** logs each run of a job: `job.started`, `job.stage`, and one end line
+  (`job.complete`, `job.blocked`, `job.error`, `job.reserved`, `job.requeued`, `job.stopped`) with
+  `ms` and `stages`.
+- **The paced driver** logs every automated page load (`page.load`: address, status, `pacedMs`,
+  `loadMs`). The driver logs a failed load's Chromium error, a refused address, a renderer that went
+  away and a page that stopped answering (`DriverEvents.logged`). The workspace adds the job the
+  account is working on and the stage it is in (`Scheduler.jobFor`).
+- **The library** reports every saved pull (`Library.onSaved`), logged as `pull.saved` with
+  `verifySummary` of its report and the time its documents took.
+- **The runtime** logs each Claude run's start, each call, each tool, each wait and its end with a
+  reason code (`RuntimeDeps.logEvent`). The screenshot fallback logs each step (`VisualDeps.step`)
+  and ends with a `VisualGiveUp` code.
+- **The app** logs its start (`Store.opened`: database steps applied, pulls a crash interrupted),
+  its stop, uncaught errors, Chromium processes that died, and errors in the screens, which arrive
+  through `reportProblem`, a few a minute at most.
+
+**Export diagnostics** zips what `diagnosticsFiles` (`src/main/diagnostics.ts`) builds from the store:
+`SUMMARY.md` (each plan's pulls with outcome, time and where it went: pacing, loading, scrolling,
+pictures, checking, Claude and the rest, which `breakdown` makes add up;
+Claude's runs; the problems), `runs.json`, `queue.json`, `pulls.json`, `claude.json`, `problems.json`,
+`environment.json`, `logs.jsonl` and a `README.txt`. A plan is named from the codes it pulls, never
+by the title the user typed, and accounts by their ID, never their name.
+
 ## Module map
 
 | Folder | Responsibility |
 |---|---|
-| `src/main` | Start-up, IPC allowlist, the Workspace, library and bundles, saved site passwords, logging, request resolver, the update check |
+| `src/main` | Start-up, IPC allowlist, the Workspace, library and bundles, saved site passwords, the activity log and the diagnostics export, request resolver, the update check |
 | `src/ui` | Screens. No network access, no Node access |
 | `src/shared` | Types and validation shared by both sides, the whole-code helpers and estimate, what Claude may cost in the queue, and the order and overlap rules for combining pulls |
 | `src/db` | SQLite store, migrations, cross-reference expansion |

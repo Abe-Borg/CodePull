@@ -109,6 +109,8 @@ export interface Staged {
   report: VerifyReport;
   artifacts: Artifact[];
   includeAdoptionTable: boolean;
+  /** How long rendering the documents and checking them took, in milliseconds. */
+  ms?: number;
 }
 /** How a capture is saved: what made it, and what its documents hold. */
 export interface PublishOptions {
@@ -155,6 +157,11 @@ export class Library {
   private staging = new Set<string>();
   /** Staged folders being removed, so that two removals of one folder are one. */
   private discarding = new Map<string, Promise<void>>();
+  /**
+   * Told of every pull saved, after its transaction: from the queue, a capture by hand, a
+   * screenshot look or Claude's `save_pull` alike. The app logs it.
+   */
+  onSaved?: (staged: Staged, facts: { replaced: boolean; textChanged: boolean }) => void;
   constructor(
     private store: Store,
     private root: string,
@@ -215,6 +222,7 @@ export class Library {
       folder = path.join(this.root, String(new Date().getFullYear()), id);
     const includeAdoptionTable = !!options.includeAdoptionTable;
     this.staging.add(id);
+    const began = Date.now();
     let result: Awaited<ReturnType<typeof writeVerifiedArtifacts>>;
     try {
       result = await this.render({
@@ -269,6 +277,7 @@ export class Library {
         report: result.report,
         artifacts,
         includeAdoptionTable,
+        ms: Date.now() - began,
       };
     } catch (e) {
       await fs.rm(folder, { recursive: true, force: true });
@@ -323,6 +332,21 @@ export class Library {
       onCommit?.(staged.id);
     });
     this.staging.delete(staged.id);
+    try {
+      if (this.onSaved) {
+        const row = this.store.one(
+          'SELECT text_changed, (SELECT COUNT(*) FROM pulls WHERE superseded_by=?) AS replaced FROM pulls WHERE id=?',
+          staged.id,
+          staged.id,
+        );
+        this.onSaved(staged, {
+          replaced: Number(row?.replaced ?? 0) > 0,
+          textChanged: Number(row?.text_changed ?? 0) === 1,
+        });
+      }
+    } catch {
+      // Logging must never undo a save.
+    }
     return staged.id;
   }
   /** Remove a staged capture's folder. Asking twice, even at once, removes it once. */

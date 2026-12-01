@@ -153,8 +153,22 @@ export function migrationScripts(folder: string): string[] {
 const OPEN_JOB = "('queued','searching','extracting','checking','blocked')";
 /** Settings keys that hold the facts a plan run gathered from the user's notes, one per run. */
 export const RUN_FACTS_PREFIX = 'run_facts:';
+/** What opening the database found and did, for the activity log's first line. */
+export interface StoreOpened {
+  /** The highest database step applied before, and now. */
+  schemaFrom: number;
+  schemaTo: number;
+  /** A copy of the database was made before new steps were applied. */
+  backedUp: boolean;
+  /** Pulls that were running when the app last closed: back in the queue, or failed for good. */
+  jobsRequeued: number;
+  jobsFailed: number;
+  /** Claude runs that were working when the app last closed. */
+  runsInterrupted: number;
+}
 export class Store {
   db: DatabaseSync;
+  readonly opened: StoreOpened;
   constructor(
     /** The database file. Its backups, `<file>.bak-<n>`, sit beside it. */
     readonly file: string,
@@ -168,9 +182,11 @@ export class Store {
       ? Number(this.one('SELECT MAX(version) v FROM schema_migrations')?.v ?? 0)
       : 0;
     const scripts = all.filter((f) => parseInt(f) > current);
+    let backedUp = false;
     if (current && scripts.length && file !== ':memory:' && existsSync(file)) {
       this.db.exec('PRAGMA wal_checkpoint(TRUNCATE)');
       copyFileSync(file, file + '.bak-' + current);
+      backedUp = true;
     }
     this.tx(() => {
       for (const script of scripts) {
@@ -178,22 +194,38 @@ export class Store {
         this.run('INSERT INTO schema_migrations VALUES(?,?)', parseInt(script), now());
       }
     });
+    let jobsRequeued = 0,
+      jobsFailed = 0;
     this.tx(() => {
       const interrupted = this.all(
         "SELECT id,attempt,max_attempts FROM queue_jobs WHERE status IN ('searching','extracting','checking')",
       );
       for (const job of interrupted) {
-        if (Number(job.attempt) >= Number(job.max_attempts))
+        if (Number(job.attempt) >= Number(job.max_attempts)) {
+          jobsFailed++;
           this.finish(String(job.id), 'failed', 'Interrupted more than once. Retry to run it again.');
-        else
+        } else {
+          jobsRequeued++;
           this.run(
             "UPDATE queue_jobs SET status='queued',blocked_detail='Interrupted when the app closed. Waiting in the queue.',updated_at=? WHERE id=?",
             now(),
             String(job.id),
           );
+        }
       }
     });
-    this.run("UPDATE agent_runs SET status='failed',updated_at=? WHERE status='running'", now());
+    const runs = this.run(
+      "UPDATE agent_runs SET status='failed',updated_at=? WHERE status='running'",
+      now(),
+    );
+    this.opened = {
+      schemaFrom: current,
+      schemaTo: Number(this.one('SELECT MAX(version) v FROM schema_migrations')?.v ?? 0),
+      backedUp,
+      jobsRequeued,
+      jobsFailed,
+      runsInterrupted: Number(runs.changes),
+    };
   }
   run(sql: string, ...args: SQLInputValue[]) {
     return this.db.prepare(sql).run(...args);

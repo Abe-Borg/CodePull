@@ -3,6 +3,7 @@ import { expandReferences } from '../db/xrefs';
 import type { Store } from '../db/store';
 import { VerificationError, failedChecks } from '../document';
 import { ShorterCapture, type Library } from '../main/library';
+import { quietMessage } from '../main/log';
 import { DeferError, type PullService } from '../pull/pull-service';
 import type { BlockReason, Job, Settings } from '../shared/bridge';
 import { completedPullDetail } from '../shared/pull-status';
@@ -37,8 +38,11 @@ export interface SchedulerDeps {
     component: string,
     event: string,
     data?: Record<string, unknown>,
-    refs?: { accountId?: string; jobId?: string },
+    refs?: { accountId?: string; jobId?: string; pullId?: string },
+    level?: 'info' | 'warn' | 'error',
   ) => void;
+  /** Where an error was thrown, for the log line of a pull that failed for no known reason. */
+  facts?: (error: unknown) => { kind: string; message: string; at?: string[] };
   sanitize: (error: unknown) => string;
   /** Called when an account begins a job, e.g. to show its window to a user who asked to watch. */
   started?: (accountId: string) => void;
@@ -105,11 +109,45 @@ const action: Record<BlockReason, string> = {
 };
 
 /**
+ * Where one run of a job spends its time: the stage it is in and the milliseconds each stage took,
+ * by the wall clock. Logged when the run ends, whichever way, so a diagnostics export can say
+ * where a pull's time went. Stages beyond the job's own status name Claude's help and a sign-in.
+ */
+export class RunClock {
+  readonly started = Date.now();
+  private at = this.started;
+  private readonly spent: Record<string, number> = {};
+  constructor(private stage: string) {}
+  get current() {
+    return this.stage;
+  }
+  /** Move to another stage. Returns how long the stage that ended took. */
+  move(to: string): number {
+    const t = Date.now();
+    const ms = t - this.at;
+    this.spent[this.stage] = (this.spent[this.stage] ?? 0) + ms;
+    this.stage = to;
+    this.at = t;
+    return ms;
+  }
+  /** The whole run so far and each stage's share, the current stage included. */
+  facts(): { ms: number; stage: string; stages: Record<string, number> } {
+    const t = Date.now();
+    const stages = { ...this.spent };
+    stages[this.stage] = (stages[this.stage] ?? 0) + (t - this.at);
+    return { ms: t - this.started, stage: this.stage, stages };
+  }
+}
+
+/**
  * Runs approved jobs in automated mode. A job belongs to one account for its whole life: the
  * scheduler has no code path that moves work to another account.
  */
 export class Scheduler {
-  private working = new Map<string, { controller?: AbortController; jobId?: string }>();
+  private working = new Map<
+    string,
+    { controller?: AbortController; jobId?: string; clock?: RunClock }
+  >();
   /** Consecutive pulls per account that ended in page or site trouble. */
   private trouble = new Map<string, number>();
   /** Consecutive page loads per account that failed in transit. */
@@ -134,6 +172,14 @@ export class Scheduler {
   }
   activeWorkers() {
     return this.working.size;
+  }
+  /**
+   * The job this account is working on now and the stage it is in, if any: a page load's log line
+   * names them, so Claude's loads are told apart from the pull's own.
+   */
+  jobFor(accountId: string): { jobId: string; stage?: string } | undefined {
+    const state = this.working.get(accountId);
+    return state?.jobId ? { jobId: state.jobId, stage: state.clock?.current } : undefined;
   }
   isWorking(accountId: string) {
     return this.working.has(accountId);
@@ -184,7 +230,13 @@ export class Scheduler {
     }
     this.trouble.delete(accountId);
     this.deps.store.setAccountStatus(accountId, 'blocked');
-    this.deps.log('queue', 'account.stopped', { reason: 'repeated_trouble' }, { accountId });
+    this.deps.log(
+      'queue',
+      'account.stopped',
+      { reason: 'repeated_trouble', inARow: TROUBLE_LIMIT },
+      { accountId },
+      'warn',
+    );
     this.deps.notify(
       label + ' was stopped',
       TROUBLE_LIMIT +
@@ -205,7 +257,13 @@ export class Scheduler {
     }
     this.faults.delete(accountId);
     this.deps.store.deferAccount(accountId, this.iso(this.now() + NETWORK_REST_MS));
-    this.deps.log('queue', 'account.resting', { reason: 'network' }, { accountId });
+    this.deps.log(
+      'queue',
+      'account.resting',
+      { reason: 'network', inARow: TROUBLE_LIMIT, restMs: NETWORK_REST_MS },
+      { accountId },
+      'warn',
+    );
     this.deps.changed();
     return true;
   }
@@ -252,12 +310,47 @@ export class Scheduler {
             job.id,
           );
         });
+        this.deps.log(
+          'queue',
+          'job.reused',
+          { planId: job.planId },
+          { accountId, jobId: job.id, pullId: String(cached.id) },
+        );
         this.deps.changed();
         continue;
       }
       if (!store.moveJob(job.id, 'queued', 'searching', 'Finding the page.', true)) continue;
       const controller = new AbortController();
-      this.working.set(accountId, { controller, jobId: job.id });
+      const clock = new RunClock('searching');
+      this.working.set(accountId, { controller, jobId: job.id, clock });
+      this.deps.log(
+        'queue',
+        'job.started',
+        {
+          planId: job.planId,
+          attempt: job.attempt + 1,
+          scope: job.target.scope,
+          ...(item?.origin && { origin: item.origin }),
+          ...(item?.sourceUrl && { addressGiven: true }),
+          ...(item?.forceRefresh && { refresh: true }),
+          waiting: store.queuedJobs(accountId, this.iso()).length,
+        },
+        { accountId, jobId: job.id },
+      );
+      /** How this run of the job ended, with where its time went. */
+      const ended = (
+        event: string,
+        data: Record<string, unknown> = {},
+        level?: 'info' | 'warn' | 'error',
+        pullId?: string,
+      ) =>
+        this.deps.log(
+          'queue',
+          event,
+          { ...clock.facts(), ...data },
+          { accountId, jobId: job.id, ...(pullId && { pullId }) },
+          level,
+        );
       this.deps.started?.(accountId);
       this.deps.changed();
       const cancelled = () => store.job(job.id).status === 'cancelled';
@@ -273,8 +366,16 @@ export class Scheduler {
           signal: controller.signal,
           jobId: job.id,
           onStage: (next, detail) => {
-            if (next !== stage && store.moveJob(job.id, stage, next, detail)) stage = next;
-            else
+            if (next !== stage && store.moveJob(job.id, stage, next, detail)) {
+              const from = stage;
+              stage = next;
+              this.deps.log(
+                'queue',
+                'job.stage',
+                { from, to: next, ms: clock.move(next) },
+                { accountId, jobId: job.id },
+              );
+            } else
               store.run(
                 'UPDATE queue_jobs SET blocked_detail=?,updated_at=? WHERE id=? AND status=?',
                 detail,
@@ -288,6 +389,7 @@ export class Scheduler {
         staged = outcome.staged;
         if (cancelled()) {
           await this.deps.library.discard(staged);
+          ended('job.stopped', { why: 'cancelled' });
           continue;
         }
         this.deps.library.commit(staged, (pullId) => {
@@ -300,16 +402,26 @@ export class Scheduler {
         });
         this.trouble.delete(accountId);
         this.faults.delete(accountId);
-        this.deps.log(
-          'queue',
+        ended(
           'job.complete',
-          { pageLoads: outcome.pageLoads },
-          { accountId, jobId: job.id },
+          {
+            via: 'page',
+            pageLoads: outcome.pageLoads,
+            ...(outcome.target.textBasis !== job.target.textBasis && {
+              savedAs: outcome.target.textBasis,
+            }),
+            ...(outcome.target.section !== job.target.section && { renamed: true }),
+          },
+          'info',
+          staged.id,
         );
       } catch (error) {
         if (staged) await this.deps.library.discard(staged).catch(() => {});
         if (cancelled() || controller.signal.aborted) {
           if (!cancelled()) store.requeue(job.id, 'Waiting in the queue.', undefined, true);
+          ended(cancelled() ? 'job.stopped' : 'job.requeued', {
+            why: cancelled() ? 'cancelled' : this.stopped ? 'closing' : 'interrupted',
+          });
           this.deps.changed();
           if (this.stopped) return;
           continue;
@@ -320,13 +432,19 @@ export class Scheduler {
           store.jobCheckpoint(job.id, { reserved: true });
           this.trouble.delete(accountId);
           this.faults.delete(accountId);
-          this.deps.log('queue', 'job.reserved', {}, { accountId, jobId: job.id });
+          ended('job.reserved');
           this.deps.changed();
           continue;
         }
         if (error instanceof Halted || error instanceof TakenByUser) {
           // Pulling was stopped, or the user took this account's window. The job waits its turn again.
           store.requeue(job.id, 'Waiting in the queue.', undefined, true);
+          ended(
+            'job.requeued',
+            error instanceof Halted
+              ? { why: 'halted', halt: this.deps.sanitize(error) }
+              : { why: 'taken_by_user' },
+          );
           this.deps.changed();
           return;
         }
@@ -338,6 +456,11 @@ export class Scheduler {
             this.iso(error.until),
             true,
           );
+          ended('job.requeued', {
+            why: 'page_limit',
+            until: this.iso(error.until),
+            waitMs: Math.max(0, error.until - this.now()),
+          });
           this.deps.changed();
           return;
         }
@@ -348,6 +471,8 @@ export class Scheduler {
               ? 'verification_failed'
               : undefined;
         const checkpoint = store.jobCheckpoint(job.id);
+        /** What the page itself came to, before Claude was asked or a sign-in tried. */
+        const pageOutcome = reason ?? (error instanceof Error ? error.name : 'unknown');
         // The kill switch: at the month's spending limit Claude is not asked, and the pull says so.
         const unasked =
           reason === 'not_found' || reason === 'layout_changed'
@@ -366,12 +491,18 @@ export class Scheduler {
           this.deps.changed();
           let found: string | undefined;
           let cutShort = false;
+          const searchFrom = clock.current;
+          clock.move('claude_search');
           try {
             found = await this.deps.findPage(job, controller.signal);
           } catch (searchError) {
             cutShort = searchError instanceof Halted;
           }
-          if (cancelled()) continue;
+          clock.move(searchFrom);
+          if (cancelled()) {
+            ended('job.stopped', { why: 'cancelled' });
+            continue;
+          }
           if (found) {
             store.tx(() => {
               store.finish(
@@ -385,12 +516,7 @@ export class Scheduler {
               for (const linked of store.all('SELECT item_id FROM job_items WHERE job_id=?', job.id))
                 expandReferences(store, String(linked.item_id), tree);
             });
-            this.deps.log(
-              'queue',
-              'job.complete',
-              { via: 'fallback_nav' },
-              { accountId, jobId: job.id },
-            );
+            ended('job.complete', { via: 'fallback_nav', after: pageOutcome }, 'info', found);
             this.trouble.delete(accountId);
             this.deps.changed();
             continue;
@@ -408,6 +534,7 @@ export class Scheduler {
             // the app is closing. That is not "not found". It is tried again when this job next runs.
             store.jobCheckpoint(job.id, { searched: false, searchRestarts: restarts + 1 });
             store.requeue(job.id, 'Waiting in the queue.', undefined, true);
+            ended('job.requeued', { why: 'search_cut_short', restarts: restarts + 1 });
             this.deps.changed();
             if (this.stopped || !this.enabled()) return;
             continue;
@@ -428,6 +555,8 @@ export class Scheduler {
           store.jobCheckpoint(job.id, { looked: true });
           let found: string | undefined;
           let tried = false;
+          const lookFrom = clock.current;
+          clock.move('claude_look');
           try {
             if (this.deps.visualFallback?.()) {
               tried = true;
@@ -449,6 +578,9 @@ export class Scheduler {
               // Cut short, not answered: it may look again when the job next runs.
               store.jobCheckpoint(job.id, { looked: false });
               if (!cancelled()) store.requeue(job.id, 'Waiting in the queue.', undefined, true);
+              ended(cancelled() ? 'job.stopped' : 'job.requeued', {
+                why: cancelled() ? 'cancelled' : 'look_cut_short',
+              });
               this.deps.changed();
               return;
             }
@@ -462,7 +594,11 @@ export class Scheduler {
             } else
               message += ' Looking at the page did not find it either: ' + this.deps.sanitize(lookError);
           }
-          if (cancelled()) continue;
+          clock.move(lookFrom);
+          if (cancelled()) {
+            ended('job.stopped', { why: 'cancelled' });
+            continue;
+          }
           if (found) {
             store.tx(() => {
               store.finish(
@@ -480,7 +616,7 @@ export class Scheduler {
               for (const linked of store.all('SELECT item_id FROM job_items WHERE job_id=?', job.id))
                 expandReferences(store, String(linked.item_id), tree);
             });
-            this.deps.log('queue', 'job.complete', { via: 'visual' }, { accountId, jobId: job.id });
+            ended('job.complete', { via: 'visual', after: pageOutcome }, 'info', found);
             this.trouble.delete(accountId);
             this.deps.changed();
             continue;
@@ -498,10 +634,13 @@ export class Scheduler {
             job.id,
           );
           this.deps.changed();
+          const signInFrom = clock.current;
+          clock.move('signing_in');
           try {
             if (await this.deps.signIn(accountId, controller.signal)) {
               store.requeue(job.id, 'Signed in again. Waiting in the queue.', undefined, true);
               this.deps.log('queue', 'account.signed_in_again', {}, { accountId, jobId: job.id });
+              ended('job.requeued', { why: 'signed_in_again' });
               this.deps.changed();
               continue;
             }
@@ -512,6 +651,9 @@ export class Scheduler {
               controller.signal.aborted
             ) {
               if (!cancelled()) store.requeue(job.id, 'Waiting in the queue.', undefined, true);
+              ended(cancelled() ? 'job.stopped' : 'job.requeued', {
+                why: cancelled() ? 'cancelled' : 'sign_in_cut_short',
+              });
               this.deps.changed();
               return;
             }
@@ -521,6 +663,7 @@ export class Scheduler {
             message =
               'Signing in with the saved password did not work. ' + this.deps.sanitize(signInError);
           }
+          clock.move(signInFrom);
         }
         if (reason) {
           const stop = reason;
@@ -530,15 +673,22 @@ export class Scheduler {
               store.setAccountStatus(accountId, reason === 'session_expired' ? 'expired' : 'blocked');
             if (stopsSite.includes(reason)) this.setSitePaused(true);
           });
-          this.deps.log(
-            'queue',
+          ended(
             'job.blocked',
             {
               reason,
+              ...(pageOutcome !== reason && { after: pageOutcome }),
               // Which check failed and where: block IDs, page numbers and character codes, no text.
               ...(error instanceof VerificationError && { checks: failedChecks(error.report) }),
+              ...(error instanceof ShorterCapture && {
+                lines: error.lines,
+                savedLines: error.savedLines,
+              }),
+              ...(store.jobCheckpoint(job.id).searched === true && { searched: true }),
+              ...(store.jobCheckpoint(job.id).looked === true && { looked: true }),
+              ...((unasked || this.deps.claudeStopped?.()) && { claudeStopped: true }),
             },
-            { accountId, jobId: job.id },
+            'warn',
           );
           this.deps.notify(
             reason === 'session_expired'
@@ -556,7 +706,8 @@ export class Scheduler {
         // Only a network fault is tried again, after a delay. Anything else is a fault to look at.
         const current = store.job(job.id);
         const transient = error instanceof NetworkError;
-        if (transient && current.attempt < (current.maxAttempts || 3)) {
+        const retry = transient && current.attempt < (current.maxAttempts || 3);
+        if (retry) {
           const wait = current.attempt <= 1 ? 30_000 : 120_000;
           store.requeue(
             job.id,
@@ -576,11 +727,21 @@ export class Scheduler {
                 : 'Unexpected problem. ' + message + ' Retry it, or export diagnostics if it repeats.',
             transient ? 'network' : null,
           );
-        this.deps.log(
-          'queue',
+        // A fault the app knows (the connection, a page that did not answer) names itself. Anything
+        // else is a fault in the app: where it was thrown is what a developer needs.
+        const known = transient || error instanceof PageTimeout;
+        const facts = !known ? this.deps.facts?.(error) : undefined;
+        ended(
           'job.error',
-          { transient, kind: error instanceof Error ? error.name : 'unknown', stage, message },
-          { accountId, jobId: job.id },
+          {
+            transient,
+            retry,
+            kind: error instanceof Error ? error.name : 'unknown',
+            message: quietMessage(message),
+            attempt: current.attempt,
+            ...(facts?.at && { at: facts.at }),
+          },
+          known ? 'warn' : 'error',
         );
         this.deps.changed();
         if (transient ? this.faulted(accountId) : this.troubled(accountId, account.label)) return;

@@ -79,6 +79,18 @@ export interface HarvestRequest {
   accountId: string;
   includeDocx: boolean;
 }
+/** An error in the screens, for the activity log. Bounded and checked in the main process. */
+export interface ScreenProblem {
+  /** A screen that failed while drawing, an error nothing caught, or a promise nobody awaited. */
+  where: 'screen' | 'window' | 'promise';
+  /** Which screen, by its tab's name. */
+  screen?: string;
+  kind?: string;
+  message: string;
+  stack?: string;
+  /** React's component stack: which components were drawing. Only their names are kept. */
+  components?: string;
+}
 export interface Plan {
   id: string;
   title: string;
@@ -558,6 +570,12 @@ export interface Bridge {
    * page open in an account window (tags, classes, computed styles and text lengths, never text).
    */
   diagnostics(action: 'export' | 'outline', accountId?: string): Promise<boolean>;
+  /**
+   * Record in the activity log that a screen failed while drawing, or that the screens met an
+   * error nothing caught. The log keeps the error's kind, its message without credentials or
+   * quoted text, and where it was thrown; a few a minute at most.
+   */
+  reportProblem(problem: ScreenProblem): Promise<void>;
   /** Remove the database rows, documents, browser profiles and saved key, then quit. */
   wipeAll(confirm: 'WIPE'): Promise<void>;
   /**

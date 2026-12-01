@@ -41,6 +41,7 @@ import type {
   Model,
   Plan,
   PlanItem,
+  ScreenProblem,
   State,
   Target,
   UpdateCheck,
@@ -54,6 +55,7 @@ import {
   mergeSettings,
   plan as planSchema,
   runRequest,
+  screenProblem,
   settingsPatch,
 } from '../shared/validation';
 import {
@@ -72,7 +74,7 @@ import { Library, type ReissueOutcome } from './library';
 import type { CombinePreview, CombineResult } from '../shared/combine';
 import { SitePasswords } from './site-passwords';
 import { clientFor } from '../agent/client';
-import { cannotLook, lookForSection, VISUAL_LIMITS } from '../agent/visual';
+import { cannotLook, lookForSection, VISUAL_LIMITS, VisualGiveUp } from '../agent/visual';
 import { holdsSecret } from '../agent/safety';
 import {
   clearMarks,
@@ -87,7 +89,8 @@ import { chapterDesignation, reservedLabel } from '../shared/harvest';
 import { notDevice } from '../shared/file-names';
 import { stoppedRequestNote } from '../shared/pull-status';
 import { pageSearchRequest } from '../shared/units';
-import { createLog, scrubText, type AppLog } from './log';
+import { componentNames, createLog, errorFacts, framesOf, quietMessage, type AppLog } from './log';
+import { diagnosticsFiles, verifySummary } from './diagnostics';
 import { parseExact } from './resolver';
 import { wipeDataFolder } from './replace';
 import { zipBundle, type BundleIndex } from './zip-bundle';
@@ -152,6 +155,12 @@ export class Workspace implements Omit<Bridge, 'subscribe'> {
   private updateChecking?: Promise<UpdateCheck>;
   /** The combined PDF or folder written last, for Show in folder. Kept for this session only. */
   private combined?: { path: string; format: 'pdf' | 'folder' };
+  /** When this session began, and the version that wrote the data folder before it, if another. */
+  private startedAt = new Date().toISOString();
+  private upgradedFrom?: string;
+  /** Screen problems logged this session, by message, so a screen that fails on every frame is one line a minute. */
+  private problems = new Map<string, number>();
+  private problemCount = 0;
   constructor(
     readonly store: Store,
     private dataDir: string,
@@ -198,7 +207,8 @@ export class Workspace implements Omit<Bridge, 'subscribe'> {
       userBrowsing: (accountId) => this.browsing.has(accountId) || this.manual.has(accountId),
       notify: (title, body) => this.notify(title, body),
       changed,
-      log: (component, event, data, refs) => this.log(component, event, data, refs),
+      log: (component, event, data, refs, level) => this.log(component, event, data, refs, level),
+      facts: errorFacts,
       sanitize: sanitizeError,
       now: () => clock.now(),
       started: (accountId) => {
@@ -250,7 +260,32 @@ export class Workspace implements Omit<Bridge, 'subscribe'> {
       assets: this.assets,
       models: () => store.models(),
       spend: () => this.spend(),
+      logEvent: (event, data, refs, level) => this.log('claude', event, data, refs, level),
     });
+    // Every saved pull, whatever saved it: what its checks came to, and how long they took.
+    this.libraryService.onSaved = (staged, facts) =>
+      this.log(
+        'library',
+        'pull.saved',
+        {
+          scope: staged.target.scope,
+          textBasis: staged.target.textBasis,
+          ms: staged.ms,
+          lines: staged.capture.rawLines.length,
+          ...facts,
+          ...(staged.derivedFrom && { derived: true }),
+          ...(staged.capture.review && { reviewPictures: staged.capture.review.flagged }),
+          verify: verifySummary(staged.report),
+        },
+        {
+          pullId: staged.id,
+          ...(staged.accountId && { accountId: staged.accountId }),
+          ...(staged.accountId &&
+            this.scheduler.jobFor(staged.accountId) && {
+              jobId: this.scheduler.jobFor(staged.accountId)!.jobId,
+            }),
+        },
+      );
     this.driver.on({
       done: (accountId) => {
         if (this.scheduler.isWorking(accountId) && !this.browsing.has(accountId))
@@ -259,10 +294,42 @@ export class Workspace implements Omit<Bridge, 'subscribe'> {
       },
       changed,
       controlled: (accountId) => !this.browsing.has(accountId),
+      logged: (accountId, event, data, level) => {
+        // A page load made for a queued pull names the pull, and the stage it was in: a load in
+        // Claude's search or look is Claude's time, not the pull's own.
+        const working = this.scheduler.jobFor(accountId);
+        this.log(
+          'site',
+          event,
+          { ...data, ...(working?.stage && { during: working.stage }) },
+          { accountId, ...(working && { jobId: working.jobId }) },
+          level,
+        );
+      },
     });
   }
   /** Begin background work: recover interrupted state and start the queue. */
   start() {
+    const version = app.getVersion();
+    const previous = this.store.get<string | undefined>('app_version', undefined);
+    if (previous !== version) {
+      if (previous) this.upgradedFrom = previous;
+      this.store.set('app_version', version);
+    }
+    // The first line of every session: what is running, on what, and what the last one left.
+    this.log('app', 'started', {
+      version,
+      adapter: this.adapter.version,
+      electron: process.versions.electron,
+      chrome: process.versions.chrome,
+      platform: process.platform + ' ' + process.arch,
+      ...(this.upgradedFrom && { upgradedFrom: this.upgradedFrom }),
+      ...this.store.opened,
+      accounts: this.store.accounts().length,
+      queued: this.store.jobs().filter((j) => j.status === 'queued').length,
+      paused: this.store.get('paused', false),
+      sitePaused: this.scheduler.sitePaused,
+    });
     void this.libraryService.sweepOrphans().catch(() => {});
     void this.sitePasswords.load(this.store.accounts().map((a) => a.id)).catch(() => {});
     this.runtime.recover();
@@ -271,6 +338,11 @@ export class Workspace implements Omit<Bridge, 'subscribe'> {
     this.timer.unref?.();
   }
   async stop() {
+    this.log('app', 'stopping', {
+      uptimeSeconds: Math.round((Date.now() - Date.parse(this.startedAt)) / 1000),
+      working: this.scheduler.activeWorkers(),
+      claudeRuns: this.runtime.active().length,
+    });
     clearInterval(this.timer);
     this.driver.quitting = true;
     // The queue first: a job that is waiting on a search for its page goes back to the queue.
@@ -327,12 +399,20 @@ export class Workspace implements Omit<Bridge, 'subscribe'> {
       model,
       jobId: job.id,
     });
-    this.log('queue', 'fallback_nav.started', {}, { jobId: job.id, runId });
+    this.log('queue', 'fallback_nav.started', { model }, { jobId: job.id, runId });
     const halt = () => this.runtime.stop(runId);
     signal.addEventListener('abort', halt, { once: true });
     if (signal.aborted) halt();
+    const began = Date.now();
+    let outcome = 'not_found';
     try {
       const run = await done;
+      outcome =
+        run.status === 'awaiting_user'
+          ? 'run_limit'
+          : run.status === 'cancelled'
+            ? 'cut_short'
+            : outcome;
       // Nobody is watching this run, so a question about its limits is answered with "stop".
       // Reaching a limit is an answer of its own: the search ran and did not find the page.
       if (run.status === 'awaiting_user') this.runtime.stop(runId);
@@ -341,11 +421,25 @@ export class Workspace implements Omit<Bridge, 'subscribe'> {
       for (const pullId of run.result.pullIds) {
         const row = this.store.one("SELECT * FROM pulls WHERE id=? AND status='active'", pullId);
         // A model-text request whose page's banner did not say so is saved as adopted text.
-        if (row && exactKey(this.store.summary(row).target) === exactKey(t)) return pullId;
+        if (row && exactKey(this.store.summary(row).target) === exactKey(t)) {
+          outcome = 'found';
+          return pullId;
+        }
       }
+      if (run.result.pullIds.length) outcome = 'saved_another_unit';
+    } catch (error) {
+      if (!(error instanceof Halted)) outcome = 'error';
+      throw error;
     } finally {
       signal.removeEventListener('abort', halt);
       this.agent.forgetRun(runId);
+      this.log(
+        'queue',
+        'fallback_nav.ended',
+        { outcome, ms: Date.now() - began },
+        { jobId: job.id, accountId: job.accountId, runId },
+        outcome === 'found' ? 'info' : 'warn',
+      );
     }
     return;
   }
@@ -399,7 +493,17 @@ export class Workspace implements Omit<Bridge, 'subscribe'> {
       this.store.runs.save(run);
       this.changed();
     };
-    this.log('queue', 'visual.started', {}, { jobId: job.id, accountId });
+    const refs = { jobId: job.id, accountId, runId: run.id };
+    const effort = effortFor(model, this.assets.modelDefaults.look.effort);
+    this.log('queue', 'visual.started', { model: model.id, ...(effort && { effort }) }, refs);
+    const began = Date.now();
+    /** What the look cost and how long it took, for its last line. */
+    const spent = () => ({
+      ms: Date.now() - began,
+      steps: run.usage.iterations,
+      tokens: { input: run.usage.input, output: run.usage.output, cacheRead: run.usage.cacheRead },
+      costUsd: Math.round(run.usage.estCostUsd * 10_000) / 10_000,
+    });
     const note = 'CodePull is looking at this page with Claude to find § ' + t.section + '.';
     const settle = () => new Promise((resolve) => setTimeout(resolve, 400));
     try {
@@ -418,7 +522,7 @@ export class Workspace implements Omit<Bridge, 'subscribe'> {
             (this.options.clientFactory as ((k: string) => never) | undefined)?.(key) ?? clientFor(key),
           model: model.id,
           modelInfo: model,
-          effort: effortFor(model, this.assets.modelDefaults.look.effort),
+          effort,
           spend: () => this.spend(),
           secrets: [key, ...this.sitePasswords.values()],
           pricing: this.assets.pricing,
@@ -434,6 +538,7 @@ export class Workspace implements Omit<Bridge, 'subscribe'> {
             run.usage = total;
             save('running');
           },
+          step: (facts) => this.log('claude', 'look.step', facts, refs),
           page: {
             marks: () => ctx.driver.evaluate<PageMark[]>(accountId, drawMarks, [VISUAL_LIMITS.marks]),
             screenshot: () => this.driver.look(accountId, note),
@@ -493,13 +598,30 @@ export class Workspace implements Omit<Bridge, 'subscribe'> {
         'complete',
         '§ ' + t.section + ' was found on a screenshot, read from the page and saved for review.',
       );
-      this.log('queue', 'visual.complete', {}, { jobId: job.id, accountId });
+      this.log('queue', 'visual.complete', spent(), refs);
       return pullId;
     } catch (error) {
       const cut = error instanceof Halted || error instanceof TakenByUser || signal.aborted;
       run.log.push({ at: now(), text: cut ? 'Stopped.' : sanitizeError(error) });
       save(cut ? 'cancelled' : 'failed', cut ? undefined : sanitizeError(error));
-      this.log('queue', 'visual.failed', { cut }, { jobId: job.id, accountId });
+      this.log(
+        'queue',
+        'visual.failed',
+        {
+          cut,
+          code:
+            error instanceof VisualGiveUp
+              ? error.code
+              : error instanceof BlockedError
+                ? error.reason
+                : error instanceof Error
+                  ? error.name
+                  : 'unknown',
+          ...spent(),
+        },
+        refs,
+        cut ? 'info' : 'warn',
+      );
       throw error;
     } finally {
       this.driver.stopLooking(accountId);
@@ -546,7 +668,10 @@ export class Workspace implements Omit<Bridge, 'subscribe'> {
     timer.unref?.();
   }
   private notify(title: string, body: string) {
-    this.log('app', 'notice', { title });
+    // A notice may name an account ("Sign-in needed for …"). The log says which kind it was.
+    let logged = title;
+    for (const a of this.store.accounts()) if (a.label) logged = logged.split(a.label).join('[account]');
+    this.log('app', 'notice', { title: logged });
     if (this.options.notify) return this.options.notify(title, body);
     try {
       if (Notification.isSupported()) new Notification({ title, body: body.slice(0, 240) }).show();
@@ -1897,6 +2022,32 @@ export class Workspace implements Omit<Bridge, 'subscribe'> {
       this.changed();
     }
   }
+  async reportProblem(problem: ScreenProblem) {
+    const p = screenProblem.parse(problem);
+    const message = quietMessage(p.message);
+    // A screen that fails while drawing fails again on the next frame: one line a minute for each
+    // message, and no more than a hundred in a session.
+    const last = this.problems.get(message) ?? 0;
+    if (Date.now() - last < 60_000 || this.problemCount >= 100) return;
+    this.problems.set(message, Date.now());
+    this.problemCount++;
+    const at = framesOf(p.stack);
+    const components = componentNames(p.components);
+    this.log(
+      'screens',
+      'error',
+      {
+        where: p.where,
+        ...(p.screen && { screen: p.screen }),
+        ...(p.kind && /^\w{1,40}$/.test(p.kind) && { kind: p.kind }),
+        message,
+        ...(at && { at }),
+        ...(components && { components }),
+      },
+      {},
+      'error',
+    );
+  }
   async diagnostics(action: 'export' | 'outline', accountId?: string) {
     if (z.enum(['export', 'outline']).parse(action) === 'outline') {
       const a = this.store.account(id.parse(accountId));
@@ -1921,63 +2072,34 @@ export class Workspace implements Omit<Bridge, 'subscribe'> {
     });
     if (save.canceled || !save.filePath) return false;
     const zip = new JSZip();
-    const state = await this.state();
-    zip.file(
-      'environment.json',
-      JSON.stringify(
-        {
-          app: app.getVersion(),
-          adapter: this.adapter.version,
-          electron: process.versions.electron,
-          chrome: process.versions.chrome,
-          node: process.versions.node,
-          platform: process.platform + ' ' + process.arch,
-          settings: { ...state.settings },
-          automation: state.automation,
-          keyStorage: state.keyStorage,
-          counts: {
-            accounts: state.accounts.length,
-            pulls: state.pulls.length,
-            plans: state.plans.length,
-            jobs: state.jobs.length,
-          },
-        },
-        null,
-        2,
-      ),
-    );
-    zip.file(
-      'queue.json',
-      JSON.stringify(
-        state.jobs.map((j) => ({
-          // The same IDs the log lines carry, so a line can be tied to its entry.
-          id: j.id,
-          planId: j.planId,
-          pullId: j.pullId,
-          status: j.status,
-          blockedReason: j.blockedReason,
-          attempt: j.attempt,
-          target: j.target,
-          detail: scrubText(j.detail, 700),
-          updatedAt: j.updatedAt,
-        })),
-        null,
-        1,
-      ),
-    );
-    zip.file(
-      'logs.jsonl',
-      this.store
-        .logs(5000)
-        .reverse()
-        .map((r) => JSON.stringify(r))
-        .join('\n'),
-    );
+    for (const [name, content] of Object.entries(await this.diagnosticsFiles())) zip.file(name, content);
+    this.log('app', 'diagnostics.exported', {});
     await fs.writeFile(
       save.filePath,
       await zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' }),
     );
     return true;
+  }
+  /**
+   * The files of a diagnostics export: a summary of each run, the queue, saved pulls' checks,
+   * Claude's runs, the problems logged and the activity log. No code text and no credentials.
+   */
+  async diagnosticsFiles(): Promise<Record<string, string>> {
+    const state = await this.state();
+    return diagnosticsFiles(this.store, {
+      app: app.getVersion(),
+      adapter: this.adapter.version,
+      electron: process.versions.electron,
+      chrome: process.versions.chrome,
+      node: process.versions.node,
+      platform: process.platform + ' ' + process.arch,
+      settings: { ...state.settings },
+      automation: state.automation,
+      keyStorage: state.keyStorage,
+      startedAt: this.startedAt,
+      ...(this.upgradedFrom && { upgradedFrom: this.upgradedFrom }),
+      pace: (accountId) => this.pacing.snapshot(accountId),
+    });
   }
   async dismiss(list: 'requests' | 'pulls', entry?: string) {
     const which = z.enum(['requests', 'pulls']).parse(list);

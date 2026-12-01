@@ -967,3 +967,58 @@ test('unattended runs navigate or triage within their own tools and cannot stop 
     assert.deepEqual(h.services.calls, []);
   }
 });
+
+test('a run’s log lines say what it did and why it ended, in codes and counts, never in words', async () => {
+  type Line = { event: string; data: Record<string, unknown>; refs: object; level?: string };
+  const record = (lines: Line[]) => ({
+    logEvent: (event: string, data: Record<string, unknown>, refs: object, level?: string) =>
+      lines.push({ event, data, refs, level }),
+  });
+  const lines: Line[] = [];
+  const h = harness();
+  h.services.on('searchLibrary', () => []);
+  const client = scriptedClient([
+    [lookup('Invented phrase'), { name: 'verify', input: {} }],
+    'All done with an Invented answer.',
+  ]);
+  const run = await createRuntime(h.deps(client, record(lines))).start(
+    request('Secret Zeta request for 695.3'),
+  ).done;
+  assert.equal(run.status, 'complete');
+  assert.deepEqual(
+    lines.map((l) => l.event),
+    ['run.started', 'run.working', 'run.call', 'run.tool', 'run.tool', 'run.call', 'run.ended'],
+  );
+  assert.ok(lines.every((l) => (l.refs as { runId?: string }).runId === run.id));
+  const failedTool = lines.find((l) => l.event === 'run.tool' && l.data.ok === false)!;
+  assert.deepEqual(
+    [failedTool.data.tool, failedTool.data.code, failedTool.level],
+    ['verify', 'invalid_args', 'warn'],
+  );
+  const call = lines.find((l) => l.event === 'run.call')!;
+  assert.deepEqual(call.data.calls, ['search_library', 'verify']);
+  assert.equal(typeof call.data.ms, 'number');
+  const ended = lines.at(-1)!;
+  assert.equal(ended.data.reason, 'finished');
+  assert.equal(ended.data.status, 'complete');
+  assert.equal(ended.data.steps, 2);
+  assert.deepEqual(ended.data.tools, { search_library: 1, verify: 1 });
+  assert.deepEqual(ended.data.toolErrors, { invalid_args: 1 });
+  assert.equal(typeof ended.data.costUsd, 'number');
+  // Nothing the user typed, nothing Claude wrote, nothing a tool was given.
+  assert.doesNotMatch(JSON.stringify(lines), /Secret Zeta|Invented/);
+
+  // A provider error ends the run with its status, after the failed call says the same.
+  const failed: Line[] = [];
+  const busy = scriptedClient([{ error: apiError(429, 'rate_limit_error') }, 'unreachable']);
+  await createRuntime(harness().deps(busy, record(failed))).start(request('CEC 2022 695.3')).done;
+  assert.deepEqual(
+    failed.filter((l) => l.event === 'run.call_failed').map((l) => [l.data.httpStatus, l.data.kind]),
+    [[429, 'RateLimitError']],
+  );
+  const end = failed.at(-1)!;
+  assert.deepEqual(
+    [end.event, end.data.status, end.data.reason, end.data.httpStatus, end.level],
+    ['run.ended', 'failed', 'api_error', 429, 'error'],
+  );
+});

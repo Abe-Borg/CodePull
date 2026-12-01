@@ -189,7 +189,14 @@ async function captureFigures(
     line.kind === 'gap' && line.capture ? [{ key: String(index), ...line.capture }] : [],
   );
   if (!targets.length) return {};
+  const started = Date.now();
   const shots = await ctx.driver.captureElements(ctx.accountId, targets.slice(0, limit), ctx.signal);
+  ctx.log('page.figures', {
+    pictures: targets.length,
+    tried: Math.min(targets.length, limit),
+    kept: shots.size,
+    ms: Date.now() - started,
+  });
   const images: Record<string, Buffer> = {};
   for (const [position, target] of targets.entries()) {
     const line = data.lines[Number(target.key)]!;
@@ -237,11 +244,18 @@ async function cropFlagged(ctx: PageCtx, capture: SourceCapture, page: string): 
   const flagged = flaggedBlocks(capture.tree, capture.rawLines, capture.boundaryConfirmed);
   if (!flagged.length) return rest;
   const targets = flagged.flatMap((id) => (anchors?.[id] ? [{ key: id, ...anchors[id]! }] : []));
+  const started = Date.now();
   const shots = targets.length
     ? await ctx.driver.captureElements(ctx.accountId, targets, ctx.signal).catch(() => new Map())
     : new Map();
   const crops: Record<string, Buffer> = {};
   if (ctx.driver.pageKey(ctx.accountId) === page) for (const [id, shot] of shots) crops[id] = shot.png;
+  ctx.log('page.review_pictures', {
+    flagged: flagged.length,
+    placed: targets.length,
+    kept: Object.keys(crops).length,
+    ms: Date.now() - started,
+  });
   return { ...rest, review: { flagged: flagged.length, crops } };
 }
 type Link = { path: string; label: string };

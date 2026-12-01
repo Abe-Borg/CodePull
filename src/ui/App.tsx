@@ -304,11 +304,11 @@ export function App() {
         ))}
         {/* Each screen is guarded by itself, so one that cannot be drawn leaves the others working. */}
         <div hidden={page !== 'New request'}>
-          <ScreenGuard>
+          <ScreenGuard name="New request">
             <RequestPage />
           </ScreenGuard>
         </div>
-        <ScreenGuard key={page + ':' + (plan?.id ?? pull?.id ?? '')}>
+        <ScreenGuard name={page} key={page + ':' + (plan?.id ?? pull?.id ?? '')}>
           {page === 'Project plans' &&
             (plan ? (
               <PlanReview key={plan.id} initial={plan} back={() => navigate('Project plans')} />

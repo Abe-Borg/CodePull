@@ -24,6 +24,7 @@ import { namedChapter, type Catalog } from '../sites/catalog';
 import type { Scope, SectionTree } from '../document/tree';
 import { reservedText } from '../shared/harvest';
 import { unitName } from '../shared/units';
+import { loggedAddress } from '../main/log';
 
 /** The pacing limit will not let this account load a page for a while. Try the job again then. */
 export class DeferError extends Error {
@@ -415,6 +416,22 @@ export class PullService {
               (c) => !tried.has(c.chapterUrl),
             );
           }
+          // Which chapter pages the catalog, the numbering convention or the given address point
+          // to, and how sure each is: why a pull opened the pages it did.
+          this.deps.log(
+            'pull',
+            'candidates',
+            {
+              round,
+              readContents,
+              tried: tried.size,
+              pages: candidates.slice(0, 6).map((c) => ({
+                address: loggedAddress(c.chapterUrl),
+                confidence: c.confidence,
+              })),
+            },
+            { accountId: req.accountId, jobId: req.jobId },
+          );
           for (const candidate of candidates) {
             if (tried.size >= MAX_CHAPTERS) break;
             tried.add(candidate.chapterUrl);
@@ -437,8 +454,14 @@ export class PullService {
               this.deps.log(
                 'pull',
                 'section_not_on_page',
-                { confidence: candidate.confidence },
+                {
+                  confidence: candidate.confidence,
+                  address: loggedAddress(opened.finalUrl),
+                  reused: !!opened.reused,
+                  headings: error.outline.length,
+                },
                 { accountId: req.accountId, jobId: req.jobId },
+                'warn',
               );
               continue;
             }

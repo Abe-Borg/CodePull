@@ -940,6 +940,61 @@ async function exercise() {
       /## Reserved chapters[\s\S]*§ 6 — Printed as reserved on its page\./,
     );
 
+    // 13a. The diagnostics export alone says how each chapter ended, why, how long it took and
+    // where that time went: pacing, loading, scrolling, the documents. None of it is code text.
+    const files = await ws.diagnosticsFiles();
+    const codeRun = JSON.parse(files['runs.json']).find((p) => p.id === wholeCode.id);
+    assert.equal(codeRun.name, 'Whole code · example-mechanical-code-2024 2024 (nevada)');
+    assert.deepEqual(
+      codeRun.jobs.map((j) => j.unit),
+      ['Chapter 1', 'Chapter 2', 'Chapter 4', 'Chapter 5', 'Chapter 6', 'Appendix A'],
+    );
+    const runOf = Object.fromEntries(codeRun.jobs.map((j) => [j.target.section, j]));
+    for (const n of ['1', '2', '4', 'A']) {
+      const job = runOf[n];
+      assert.match(job.outcome, /^Saved · (?:verified|needs review)$/, n + ': ' + job.outcome);
+      assert.ok(job.time.total > 0 && job.time.loading > 0, n + ': its time and its page load');
+      assert.ok(job.time.checking > 0, n + ': making and checking the documents is timed');
+      const { total, ...parts } = job.time;
+      assert.equal(
+        Object.values(parts).reduce((x, y) => x + y, 0),
+        total,
+        n + ': the parts add up to the whole',
+      );
+      assert.ok(job.pageLoads >= 1, n + ': its page load is counted');
+      assert.match(job.notes, /\d+ lines/, n + ': its notes');
+    }
+    assert.equal(runOf['6'].outcome, 'Reserved (no text)');
+    assert.match(runOf['5'].outcome, /^(?:Stopped|Failed) · /);
+    const codeLines = files['logs.jsonl'].split('\n').map((line) => JSON.parse(line));
+    for (const n of ['1', '2', '4', 'A']) {
+      const own = codeLines.filter((l) => l.jobId === chapterJob[n].id);
+      const loads = own.filter((l) => l.event === 'page.load' && l.data.outcome === 'loaded');
+      assert.ok(loads.length >= 1, n + ': its page load is logged with the pull');
+      assert.ok(
+        loads.every((l) => !/[?#]/.test(l.data.address)),
+        'addresses carry no query',
+      );
+      assert.ok(
+        own.some((l) => l.event === 'page.scrolled'),
+        n + ': the scroll through the chapter is logged',
+      );
+      assert.ok(
+        codeLines.some((l) => l.event === 'pull.saved' && l.pullId === chapterJob[n].pullId),
+        n + ': its save is logged',
+      );
+    }
+    const summaryMd = files['SUMMARY.md'];
+    assert.match(summaryMd, /### Whole code · example-mechanical-code-2024 2024 \(nevada\)/);
+    assert.match(summaryMd, /\| 6 \| Appendix A \| Saved/);
+    const words = tree(chapterJob['1'].pullId).blocks.find((x) => x.type === 'paragraph').text;
+    for (const [name, content] of Object.entries(files)) {
+      assert.ok(!content.includes(words), name + ' holds section text');
+      // The notices that named an account ("Account A was stopped") are logged without its name.
+      for (const label of ['Account A', 'Account B'])
+        assert.ok(!content.includes(label), name + ' holds the name ' + label);
+    }
+
     // 13b. A whole chapter named by a section in it, as a plan may name Appendix A "A101", is
     // that chapter, found from the contents already read, and the job's note says so.
     const byFirstSection = await quick(A.id, target(N, 'A101', { scope: 'chapter' }), {

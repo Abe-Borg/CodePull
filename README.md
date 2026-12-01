@@ -911,8 +911,35 @@ account in good standing with the site.
 
 ### Advanced settings: Data and diagnostics
 
-- **Export diagnostics** saves a zip with the app version, your settings, the state of the queue and
-  the activity log. It holds no code text, no passwords and no API key.
+- **Export diagnostics** saves a zip that shows what each run did. It holds no code text, nothing you
+  typed into a request or a plan, nothing Claude wrote, no account names, no passwords and no API key;
+  page addresses are kept without anything after a `?`. Inside:
+
+  | File | What it holds |
+  |---|---|
+  | `SUMMARY.md` | Read this first. Each plan, newest first, with every pull in it: how it ended and why, how long it worked and where that time went (waiting for pacing, loading pages, scrolling, pictures, making and checking the documents, Claude, the rest), its page loads and what Claude cost. Then why pulls needed review, counted by code, the slowest pulls, Claude's recent runs and every kind of problem logged |
+  | `runs.json` | The same, per plan and per pull, as data |
+  | `queue.json` | Every pull in the queue: its section, state, attempts, when it was queued, started and finished, and its Claude cost |
+  | `pulls.json` | Saved pulls: their key, the versions that made them, and what their checks came to (status, failed checks, warning codes with counts and block IDs, gaps, pages, tables printed smaller or on a landscape page). Never their text |
+  | `claude.json` | Claude runs: what each was for, its model, steps, working time, why it ended, tokens, cost, the tools it called and the codes of any that failed. Never the request, the transcript or the answer |
+  | `problems.json` | Every kind of warning and error logged, how often, when first and last, and the last one's data |
+  | `environment.json` | App, adapter, Electron and Chromium versions, the platform, settings, the version this one was updated from, how long it has run, each account's state and pacing, and counts |
+  | `logs.jsonl` | The activity log, oldest first, one JSON line each, with the pull, job, account and Claude run it is about |
+  | `README.txt` | What each file is |
+
+  The activity log records, for each pull: its start, each stage (finding the page, reading it,
+  checking the documents), every page load (address, status, the wait for pacing and the load
+  itself), the chapter pages it tried and how sure each was, the scroll through a chapter, the
+  section read (lines and the reader's signals), the figures and review pictures saved and how long
+  they took, the save (what the checks came to and how long the
+  documents took) and how it ended, with how long each stage took. A pull sent back to the queue
+  says why: paused, a site-wide stop, your window opened, the page-load limit, a search cut short or
+  a sign-in. Claude's runs log each call (time, tokens, why it stopped, the tools called), each tool
+  (whether it worked, its error code, its time), each wait and how the run ended. The app logs its
+  own start (versions, the version it was updated from, pulls a crash interrupted), its stop, any
+  error the main process or the screens did not catch (its kind, its message without quoted text,
+  and where it was thrown, from the app's own files on), a page or a process of Chromium that
+  crashed or stopped answering, a page load that failed and an address that was refused.
 - **Delete all content** deletes every pull and document, every plan, the pull queue, every request
   and the activity log, without a restart. It keeps your settings, your API key, your accounts with
   their saved passwords and sign-ins, the code lists the app has read, and this month's Claude usage.
@@ -997,9 +1024,21 @@ where `<n>` is the number of the last update the old version applied. Things to 
   **Settings → Show advanced settings → Export diagnostics**. Those two files show a developer what the reader saw.
   [Validating against the live site](docs/live-validation.md) lists the usual causes.
 - **A pull ends "Check failed".** The message names the document, the page, the block and the
-  character. Export diagnostics: `logs.jsonl` has a `job.blocked` line for that pull with the same
+  character. Export diagnostics: `SUMMARY.md` shows the check, the page and the block beside the pull
+  (for example `V2 p7 b0412`), `logs.jsonl` has a `job.blocked` line for that pull with the same
   details under `checks`, and `queue.json` gives every pull's ID so a log line can be matched to it.
   None of it holds code text.
+- **A run was slow, or a pull took far longer than the others.** Export diagnostics and open
+  `SUMMARY.md`. Each pull's time is split into waiting for pacing, loading pages, scrolling, pictures,
+  making and checking the documents, Claude and the rest. Time waiting for pacing is CodePull keeping
+  to your pacing settings, not a fault. Long loading is the site or the connection. Long scrolling is
+  a chapter that loads as it is read. Long pictures is a chapter with many figures, or figures the
+  page was slow to send. "Requeued" in the notes says the pull went back to the queue,
+  and why.
+- **The app closed by itself, or a screen said it could not be shown.** Export diagnostics after you
+  start it again. The activity log keeps the error (its kind, its message without quoted text, and
+  where in the app's own files it was thrown) and which part of Chromium went away. They are under
+  **Problems** in `SUMMARY.md`.
 - **Lines like `handshake failed … net_error -202` in the terminal.** Chromium prints these when
   you start the app from a terminal. `-202` means a server presented a certificate that the machine
   does not trust. The page itself loaded, so it is some other host the page asks for: typically an
@@ -1015,8 +1054,8 @@ where `<n>` is the number of the last update the old version applied. Things to 
   is noticed it stays noticed: a later check on a code page, which holds no proof either way, does not
   take it back.
 - **A screen says it could not be shown.** Nothing was changed. Choose **Try again**, or go to another
-  screen: the others keep working. If it comes back, use **Settings → Show advanced settings → Export diagnostics**
-  and keep the line under "Details".
+  screen: the others keep working. The error is already in the activity log, with the screen and
+  where it was thrown. If it comes back, use **Settings → Show advanced settings → Export diagnostics**.
 - **Start over.** **Settings → Show advanced settings → Delete all content** clears the library, plans, queue and
   requests and keeps your settings and sign-ins. **Wipe all data** removes everything, sign-ins and
   key included.
@@ -1068,7 +1107,7 @@ systems.
 
 | Folder | What is in it |
 |---|---|
-| `src/main` | Start-up, the operations the screens can call, the library and bundles, saved site passwords, logging, the update check |
+| `src/main` | Start-up, the operations the screens can call, the library and bundles, saved site passwords, the activity log and the diagnostics export, the update check |
 | `src/ui` | The screens. They have no network access and no file access |
 | `src/browser` | Account windows, navigation rules, pacing |
 | `src/sites` | The contract a code site must meet, and the UpCodes module |

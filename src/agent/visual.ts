@@ -71,9 +71,36 @@ export interface VisualDeps {
   /** A line for the run's progress log. Never page text. */
   progress(line: string): void;
   usage(total: RunUsage): void;
+  /**
+   * One step for the app's log: how long Claude took, which pointing tool it chose and what came
+   * of it, as a code. Never what Claude wrote or what the page holds.
+   */
+  step?(facts: {
+    step: number;
+    ms: number;
+    stop: string | null;
+    tool?: string;
+    outcome: string;
+    input: number;
+    output: number;
+  }): void;
 }
+/** Why a look ended without a section, as a code the log keeps. */
+export type GiveUpCode =
+  | 'cannot_look'
+  | 'step_limit'
+  | 'spend_limit'
+  | 'refusal'
+  | 'max_tokens'
+  | 'context_window'
+  | 'no_call'
+  | 'gave_up'
+  | 'too_many_pages';
 export class VisualGiveUp extends Error {
-  constructor(message: string) {
+  constructor(
+    message: string,
+    readonly code: GiveUpCode = 'gave_up',
+  ) {
     super(message);
     this.name = 'VisualGiveUp';
   }
@@ -242,7 +269,7 @@ export async function lookForSection(deps: VisualDeps): Promise<SourceCapture> {
   const { page, target } = deps;
   // Before any screenshot or request: a look that cannot finish costs nothing.
   const refused = cannotLook(target);
-  if (refused) throw new VisualGiveUp(refused);
+  if (refused) throw new VisualGiveUp(refused, 'cannot_look');
   const wanted = targetName(target);
   const hint = scopeHint(target);
   let usage: RunUsage = {
@@ -297,10 +324,13 @@ export async function lookForSection(deps: VisualDeps): Promise<SourceCapture> {
   for (let step = 1; ; step++) {
     deps.signal?.throwIfAborted();
     if (step > VISUAL_LIMITS.actions)
-      throw new VisualGiveUp(`Claude did not find the section within ${VISUAL_LIMITS.actions} steps.`);
+      throw new VisualGiveUp(
+        `Claude did not find the section within ${VISUAL_LIMITS.actions} steps.`,
+        'step_limit',
+      );
     // The kill switch: at the month's spending limit nothing is sent.
     const spend = deps.spend?.();
-    if (spend?.reached) throw new VisualGiveUp(spendStopMessage(spend));
+    if (spend?.reached) throw new VisualGiveUp(spendStopMessage(spend), 'spend_limit');
     const messages = outgoing(transcript);
     const body: StreamParams = {
       model: deps.model,
@@ -315,20 +345,48 @@ export async function lookForSection(deps: VisualDeps): Promise<SourceCapture> {
     };
     // The screenshot is base64 image data; the scan reads every text part of the request.
     scanOutbound({ ...body, messages: messages.map(withoutImages) }, deps.secrets);
+    const sent = Date.now();
     const reply = await deps.client.beta.messages.stream(body, { signal: deps.signal }).finalMessage();
+    const ms = Date.now() - sent;
     usage = addUsage(usage, reply.usage, deps.model, deps.pricing);
     usage.iterations += 1;
     deps.usage(usage);
-    if (reply.stop_reason === 'refusal') throw new VisualGiveUp('Claude declined to look at this page.');
+    const firstCall = reply.content.find((b) => b.type === 'tool_use');
+    /** One line for the log about this step, once what came of it is known. */
+    const stepped = (outcome: string) => {
+      try {
+        deps.step?.({
+          step,
+          ms,
+          stop: reply.stop_reason,
+          ...(firstCall?.type === 'tool_use' && { tool: firstCall.name }),
+          outcome,
+          input: reply.usage.input_tokens,
+          output: reply.usage.output_tokens,
+        });
+      } catch {
+        // Logging must never end a look.
+      }
+    };
+    const giveUp = (message: string, code: GiveUpCode) => {
+      stepped(code);
+      return new VisualGiveUp(message, code);
+    };
+    if (reply.stop_reason === 'refusal')
+      throw giveUp('Claude declined to look at this page.', 'refusal');
     // A step cut short may hold a tool call with half its arguments. Nothing from it is acted on.
     if (reply.stop_reason === 'max_tokens')
-      throw new VisualGiveUp(
+      throw giveUp(
         'Claude reached the most this model can write in one step before pointing at anything.',
+        'max_tokens',
       );
     if (reply.stop_reason === 'model_context_window_exceeded')
-      throw new VisualGiveUp('The look at this page grew past what Claude can read in one request.');
-    const call = reply.content.find((b) => b.type === 'tool_use');
-    if (!call || call.type !== 'tool_use') throw new VisualGiveUp('Claude did not point at anything.');
+      throw giveUp(
+        'The look at this page grew past what Claude can read in one request.',
+        'context_window',
+      );
+    const call = firstCall;
+    if (!call || call.type !== 'tool_use') throw giveUp('Claude did not point at anything.', 'no_call');
     // The whole reply goes back unchanged, reasoning included: it is checked against this history.
     transcript.push({ role: 'assistant', content: reply.content as Block[] });
     const parsed = choice.safeParse({ name: call.name, input: call.input });
@@ -336,56 +394,66 @@ export async function lookForSection(deps: VisualDeps): Promise<SourceCapture> {
     const pointed = picked && 'mark' in picked.input ? picked.input.mark : undefined;
     const chosen = view.marks.find((m) => m.n === pointed);
     let result = '';
+    let outcome = '';
     let fresh = false;
     switch (picked?.name) {
       case undefined:
         result = tools.some((tool) => tool.name === call.name)
           ? 'That choice could not be read. Call one tool with the arguments it asks for.'
           : 'Unknown action.';
+        outcome = 'unreadable';
         break;
       case 'give_up':
-        throw new VisualGiveUp(
+        throw giveUp(
           'Claude could not find it: ' + sanitizeUntrusted(picked.input.reason, 200),
+          'gave_up',
         );
       case 'scroll': {
         const moved = await page.scroll(picked.input.direction);
         deps.progress(moved ? 'Scrolled the page.' : 'The page would not scroll further.');
         result = moved ? 'Scrolled.' : 'The page did not move: this is as far as it goes.';
+        outcome = moved ? 'scrolled' : 'did_not_scroll';
         fresh = moved;
         break;
       }
       case 'open_link': {
         if (!chosen || chosen.kind !== 'link' || !chosen.href || !deps.permitted(chosen.href)) {
           result = 'That number is not an openable link. Choose one listed as openable.';
+          outcome = 'not_a_link';
           break;
         }
         if (++loads > VISUAL_LIMITS.pageLoads)
-          throw new VisualGiveUp('Claude opened too many pages without finding the section.');
+          throw giveUp('Claude opened too many pages without finding the section.', 'too_many_pages');
         if (!(await page.open(chosen.href))) {
           result = 'CodePull did not open that link.';
+          outcome = 'not_opened';
           break;
         }
         deps.progress('Opened a page Claude pointed to.');
         note = 'CodePull opened the link.';
         started = false;
         result = 'Opened.';
+        outcome = 'opened';
         fresh = true;
         break;
       }
       case 'mark_start': {
         if (!chosen || chosen.kind !== 'block' || !(await page.pinStart(picked.input.mark))) {
           result = 'That number is not a text block on this screen.';
+          outcome = 'not_a_block';
           break;
         }
         started = true;
         deps.progress('Claude pointed to where the section starts.');
         result = 'Start marked.';
+        outcome = 'start_marked';
         fresh = true;
         break;
       }
       case 'mark_end': {
         if (!started) {
           result = 'Mark the start first.';
+          outcome = 'end_before_start';
           break;
         }
         if (
@@ -394,23 +462,31 @@ export async function lookForSection(deps: VisualDeps): Promise<SourceCapture> {
           !(await page.selectTo(picked.input.mark, picked.input.include))
         ) {
           result = 'That end cannot be used: it must be a text block at or after the start.';
+          outcome = 'bad_end';
           break;
         }
         deps.progress('Claude pointed to where the section ends. Reading it from the page.');
         try {
-          return await page.capture();
+          const capture = await page.capture();
+          stepped('read');
+          return capture;
         } catch (error) {
           // Only the reader refusing this selection is Claude's to adjust. A stop on the site, a
           // pause, the user taking the window or a lost connection ends the look at once, so the
           // queue stops the account, signs in again or waits, exactly as for any other pull.
-          if (!selectionRefused(error) || deps.signal?.aborted) throw error;
+          if (!selectionRefused(error) || deps.signal?.aborted) {
+            stepped('stopped');
+            throw error;
+          }
           result =
             'CodePull could not read that selection: ' +
             sanitizeUntrusted(error instanceof Error ? error.message : 'unknown', 200);
+          outcome = 'selection_refused';
         }
         break;
       }
     }
+    stepped(outcome);
     if (fresh) {
       note = call.name === 'scroll' ? 'The page after scrolling.' : note;
       view = await look();

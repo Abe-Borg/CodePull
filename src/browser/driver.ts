@@ -19,6 +19,7 @@ import {
   type SiteDriver,
   type WholePage,
 } from '../sites/adapter';
+import { loggedAddress } from '../main/log';
 import { focusedField } from '../sites/upcodes/sign-in';
 import { PAGE_ANSWER, PAGE_PROGRAM, isolated, pageScript, unwrap } from './isolated';
 import { scrollBudget, type Pacing } from './pacing';
@@ -122,6 +123,10 @@ interface AccountView {
   closing?: boolean;
   /** Shown, without focus, only so that a screenshot could be taken. Hidden again afterwards. */
   shownToLook?: boolean;
+  /** How the last main-frame load that failed failed: Chromium's error code and name. */
+  failed?: { code: number; error: string };
+  /** When the page stopped answering, while it does not. */
+  unresponsiveAt?: number;
   /**
    * What the last scroll through the open page found, so the same page is not scrolled twice. A
    * page is its load and its address: a route change inside the page shows another page.
@@ -146,6 +151,17 @@ export interface DriverEvents {
   changed(): void;
   /** True unless the user opened this account's window themselves. App code drives it, they watch. */
   controlled(accountId: string): boolean;
+  /**
+   * Something happened to an account's page that a diagnostics export should show: a load, a
+   * failed load, a refused address, a page that stopped answering or whose renderer went away.
+   * Hosts, paths, codes and times only.
+   */
+  logged(
+    accountId: string,
+    event: string,
+    data: Record<string, unknown>,
+    level?: 'info' | 'warn' | 'error',
+  ): void;
 }
 
 /**
@@ -195,7 +211,29 @@ export class ElectronViewDriver {
     this.failures.delete(accountId);
     return seen ? [...seen.values()].sort((a, b) => b.count - a.count).slice(0, 20) : [];
   }
-  private events: DriverEvents = { done() {}, changed() {}, controlled: () => false };
+  private events: DriverEvents = {
+    done() {},
+    changed() {},
+    controlled: () => false,
+    logged() {},
+  };
+  /** Record something about an account's page in the app's log. Never throws. */
+  note(
+    accountId: string,
+    event: string,
+    data: Record<string, unknown>,
+    level?: 'info' | 'warn' | 'error',
+  ) {
+    try {
+      this.events.logged(accountId, event, data, level);
+    } catch {
+      // Logging must never break the work it describes.
+    }
+  }
+  /** How the last failed main-frame load of this account's page failed, if the last load did. */
+  loadFailure(accountId: string): { code: number; error: string } | undefined {
+    return this.views.get(accountId)?.failed;
+  }
   /** Set when the app is quitting, so account windows close instead of hiding. */
   quitting = false;
   constructor(private siteFor: (accountId: string) => SitePolicy) {}
@@ -317,6 +355,12 @@ export class ElectronViewDriver {
     const refuse = (url: string) => {
       // When app code was loading the page, where the site tried to send it says why it stopped.
       const reason = this.interactive(a) ? 'user_action_required' : site.refusedDestination(url);
+      this.note(
+        accountId,
+        'page.refused',
+        { reason, address: loggedAddress(url), byUser: this.interactive(a) },
+        'warn',
+      );
       this.stop(
         a,
         new BlockedError(
@@ -381,8 +425,28 @@ export class ElectronViewDriver {
     wc.on('dom-ready', () => (a.parsed = true));
     // Nothing is loading, so nothing is on its way.
     wc.on('did-stop-loading', () => (a.leaving = false));
-    wc.on('preload-error', () => (a.noRelay = true));
-    wc.on('render-process-gone', () => this.pageGone(a));
+    wc.on('preload-error', () => {
+      if (!a.noRelay) this.note(accountId, 'page.preload_failed', {}, 'warn');
+      a.noRelay = true;
+    });
+    wc.on('render-process-gone', (_e, details) => {
+      this.note(
+        accountId,
+        'page.gone',
+        { reason: details.reason, exitCode: details.exitCode, address: loggedAddress(wc.getURL()) },
+        details.reason === 'clean-exit' ? 'info' : 'error',
+      );
+      this.pageGone(a);
+    });
+    wc.on('unresponsive', () => {
+      a.unresponsiveAt = Date.now();
+      this.note(accountId, 'page.unresponsive', { address: loggedAddress(wc.getURL()) }, 'warn');
+    });
+    wc.on('responsive', () => {
+      if (!a.unresponsiveAt) return;
+      this.note(accountId, 'page.responsive', { ms: Date.now() - a.unresponsiveAt });
+      a.unresponsiveAt = undefined;
+    });
     wc.on('destroyed', () => this.pageGone(a));
     wc.ipc.on(PAGE_ANSWER, (event, id: unknown, answer: unknown) => {
       // Only the top document's preload answers, and only what it was asked.
@@ -392,6 +456,7 @@ export class ElectronViewDriver {
     wc.on('did-navigate', (_e, _url, status) => {
       this.pageGone(a);
       a.status = status;
+      a.failed = undefined;
       a.navigationError = undefined;
       a.refused = undefined;
       a.banner = undefined;
@@ -412,8 +477,15 @@ export class ElectronViewDriver {
       }
       void this.setToolbar(a);
     });
-    wc.on('did-fail-load', (_e, code, _description, _url, isMain) => {
+    wc.on('did-fail-load', (_e, code, description, url, isMain) => {
       if (!isMain || code === -3) return;
+      a.failed = { code, error: /^[A-Z_]{1,60}$/.test(description) ? description : 'ERR' };
+      this.note(
+        accountId,
+        'page.failed',
+        { ...a.failed, address: loggedAddress(url), byUser: this.interactive(a) },
+        'warn',
+      );
       // Whatever was open is gone: the view now shows a browser error page.
       this.pageGone(a);
       a.status = 0;
@@ -624,6 +696,7 @@ export class ElectronViewDriver {
     const wc = a.view.webContents;
     a.navigationError = undefined;
     a.refused = undefined;
+    a.failed = undefined;
     a.busy++;
     try {
       // The same document with another fragment would only scroll. A page load must fetch the page.
@@ -1202,14 +1275,66 @@ export function pacedDriver(
     const why = halted();
     if (why) throw new Halted(why);
   };
+  /**
+   * One paced page load, logged with how long it waited for its turn and how long the page took,
+   * so a run's time can be told apart: waiting for pacing, loading, or the work on the page.
+   */
+  const load = async (
+    accountId: string,
+    url: string,
+    opts: Parameters<SiteDriver['open']>[2],
+    signIn: boolean,
+  ) => {
+    stopIfHalted();
+    const asked = Date.now();
+    await pacing.beforeLoad(accountId, opts?.signal);
+    // The wait can be long. A stop that arrived during it still holds.
+    stopIfHalted();
+    const paced = Date.now();
+    const address = loggedAddress(url);
+    const timing = () => ({ pacedMs: paced - asked, loadMs: Date.now() - paced });
+    try {
+      const loaded = await driver.open(accountId, url, {
+        ...opts,
+        label: label(accountId),
+        ...(signIn && { signIn: true }),
+      });
+      const landed = loggedAddress(loaded.url);
+      driver.note(
+        accountId,
+        'page.load',
+        {
+          outcome: 'loaded',
+          status: loaded.status,
+          address,
+          ...(landed !== address && { landed }),
+          ...timing(),
+          ...(signIn && { signIn: true }),
+        },
+        loaded.status >= 400 || loaded.status === 0 ? 'warn' : 'info',
+      );
+      return loaded;
+    } catch (error) {
+      const cancelled = !!opts?.signal?.aborted;
+      driver.note(
+        accountId,
+        'page.load',
+        {
+          outcome: cancelled ? 'cancelled' : error instanceof BlockedError ? 'refused' : 'failed',
+          kind: error instanceof Error ? error.name : 'unknown',
+          ...(error instanceof BlockedError && { reason: error.reason }),
+          ...(!cancelled && driver.loadFailure(accountId)),
+          address,
+          ...timing(),
+          ...(signIn && { signIn: true }),
+        },
+        cancelled ? 'info' : 'warn',
+      );
+      throw error;
+    }
+  };
   return {
-    open: async (accountId, url, opts) => {
-      stopIfHalted();
-      await pacing.beforeLoad(accountId, opts?.signal);
-      // The wait can be long. A stop that arrived during it still holds.
-      stopIfHalted();
-      return driver.open(accountId, url, { ...opts, label: label(accountId) });
-    },
+    open: (accountId, url, opts) => load(accountId, url, opts, false),
     currentUrl: (id) => driver.currentUrl(id),
     status: (id) => driver.status(id),
     pageAge: (id) => driver.pageAge(id),
@@ -1229,16 +1354,14 @@ export function pacedDriver(
     },
     settle: (id, signal) => pacing.intraChapter(id, signal),
     invalidate: (id) => driver.invalidate(id),
-    openSignIn: async (accountId, url, opts) => {
-      stopIfHalted();
-      await pacing.beforeLoad(accountId, opts?.signal);
-      stopIfHalted();
-      return driver.open(accountId, url, { ...opts, label: label(accountId), signIn: true });
-    },
+    openSignIn: (accountId, url, opts) => load(accountId, url, opts, true),
     pace: async (accountId, signal) => {
       stopIfHalted();
+      const asked = Date.now();
       await pacing.beforeLoad(accountId, signal);
       stopIfHalted();
+      // Paced without a load of its own: the next step, such as sending a form, loads the page.
+      driver.note(accountId, 'page.paced', { pacedMs: Date.now() - asked });
     },
     requestFailures: (id) => driver.requestFailures(id),
     refused: (id) => driver.refused(id),
