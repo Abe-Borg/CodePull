@@ -199,6 +199,12 @@ export function keepPlaces<T extends { id: string; target: Target }>(
   return { rows: order.map((id) => byId.get(id)!), replaced, kept };
 }
 /**
+ * Whether a library row offers Undo for its job: only one this screen put in the queue, still
+ * waiting, that no other plan waits on. Cancelling a job ends it for every plan that shares it.
+ */
+export const undoable = (job: Job, jobs: readonly Job[], mine: readonly string[]) =>
+  job.status === 'queued' && mine.includes(job.id) && jobs.filter((j) => j.id === job.id).length === 1;
+/**
  * The pulls the queue still owes, each counted once. The job list holds a job that two plans share
  * once for each of them, so a count of its rows would count that pull twice.
  */

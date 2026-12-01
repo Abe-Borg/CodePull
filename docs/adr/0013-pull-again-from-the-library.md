@@ -22,11 +22,14 @@ time, at a glance.
   (Finding the page, Reading the section, Checking the documents), or, when it stopped, the reason
   as a link to the queue. A row with an open job has no button, so it cannot be queued twice.
 - **Undo for the user's own click.** A pull put in the queue from this screen, while it still
-  waits, can be taken back out (`job('cancel')`). A job queued elsewhere, a project plan's for
-  example, is never cancelled from the library; the queue is where that is done.
+  waits, can be taken back out (`job('cancel')`). Cancelling a job ends it for every plan that waits
+  on it, so Undo is offered only while no other plan does (`undoable`). A job queued elsewhere, a
+  project plan's for example, or one a refresh found already waiting (`alreadyWaiting`), is never
+  cancelled from the library; the queue is where that is done.
 - **A second click queues nothing more.** `library('refresh')` answers with the job it queued
   (`LibraryOutcome.jobId`). When a fresh pull of the same section with the same account is still
-  waiting (`Store.pendingJob`), it names that job and writes no second plan.
+  waiting (`Store.pendingJob`), it names that job, says so (`alreadyWaiting`) and writes no second
+  plan.
 - **Rows keep their places.** The library lists pulls newest first, so a section pulled again would
   jump to the top when its new pull is saved, moving the rows under the user's mouse. While the
   screen is open, the new pull takes its earlier row's place instead and lights up once

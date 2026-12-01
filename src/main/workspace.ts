@@ -1802,7 +1802,7 @@ export class Workspace implements Omit<Bridge, 'subscribe'> {
         const waiting = this.store.pendingJob(plan.items[0]!, account.id);
         if (waiting) {
           this.log('library', 'pull.refresh_waiting', {}, { pullId, jobId: waiting });
-          return { jobId: waiting };
+          return { jobId: waiting, alreadyWaiting: true };
         }
         this.store.tx(() => this.store.writeDraft(plan, true));
         this.store.approve(plan);

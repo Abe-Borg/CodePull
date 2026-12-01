@@ -13,6 +13,7 @@ import {
   removedNotice,
   runToShow,
   showsProgress,
+  undoable,
 } from '../src/ui/format';
 
 const item = (id: string, section: string): PlanItem => ({
@@ -266,4 +267,17 @@ test('a section pulled again keeps its row in the library while the screen is op
     chapter.rows.map((p) => p.id),
     ['e', 'd', 'c'],
   );
+});
+
+test('Undo on a library row takes back only its own click, never work another plan waits on', () => {
+  const mine = row('j1', 'refresh-plan', '903.2');
+  // Put in the queue from the library screen, waiting, and no other plan waits on it.
+  assert.equal(undoable(mine, [mine], ['j1']), true);
+  // A job the screen did not queue: a project plan's, or one a refresh found already waiting.
+  assert.equal(undoable(mine, [mine], []), false);
+  // Another plan joined it: cancelling would end that plan's pull too.
+  const joined = row('j1', 'project-plan', '903.2');
+  assert.equal(undoable(mine, [mine, joined], ['j1']), false);
+  // Once it runs, the queue is where it is stopped.
+  assert.equal(undoable({ ...mine, status: 'searching' }, [mine], ['j1']), false);
 });

@@ -379,9 +379,11 @@ Each library row's **Pull again** calls `library('refresh')`, as the button on a
 quick plan with one item, `forceRefresh`, the pull's own account and source address, approved at once.
 It answers with the job (`LibraryOutcome.jobId`). Before writing the plan it asks
 `Store.pendingJob` for an open job with the same dedup key (exact key, account, text basis,
-refresh), the key `Store.approve` joins work by; if there is one, it names that job and writes
-nothing. The screen keeps the IDs of the jobs it queued, and only those get **Undo**
-(`job('cancel')`).
+refresh), the key `Store.approve` joins work by; if there is one, it names that job with
+`alreadyWaiting` and writes nothing. The screen keeps the IDs of the jobs it queued itself, and only
+those get **Undo** (`job('cancel')`), and only while they wait and no other plan has joined them:
+cancelling a job ends it for every plan item linked to it, and `state.jobs` lists a shared job once
+per plan (`undoable`).
 
 A row finds its section's open job in `state.jobs` (`sameTarget`) and shows its stage instead of the
 button. The rows' order is `keepPlaces` (`src/ui/format.ts`): while the screen stays open, a new

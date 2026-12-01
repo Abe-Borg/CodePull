@@ -583,7 +583,8 @@ page load. Twenty clicks are twenty pulls that each wait their turn.
 Some rows have no button. The sample has nothing to pull. A partial pull is made from a whole
 section, so pull the whole section again and then keep only some parts again. A section already in
 the queue shows where it is instead, and **Undo** appears only for pulls you queued from the
-library. If the account a pull came from was removed, the button is greyed; start a new request to
+library that nothing else has asked for since: taking one out of the queue would take it from every
+request waiting on it. If the account a pull came from was removed, the button is greyed; start a new request to
 pull it with another account.
 
 ### The trash

@@ -45,6 +45,7 @@ import {
   jobStatus,
   keepPlaces,
   type Places,
+  undoable,
   plural,
   putBackNotice,
   readable,
@@ -114,7 +115,7 @@ function PullAgain({
   pull: Pull;
   /** The open job for this section, if there is one. */
   job?: Job;
-  /** The job was put in the queue from this screen, so Undo can take it back out. */
+  /** The job was put in the queue from this screen and no other plan waits on it (`undoable`). */
   mine: boolean;
   pullAgain: () => void;
   undo: () => void;
@@ -287,7 +288,9 @@ export function LibraryPage() {
     state.jobs.find((j) => isOpen(j.status) && sameTarget(j.target, p.target));
   const pullAgain = (p: Pull) =>
     void run('Putting the pull in the queue…', async () => {
-      const jobId = (await window.codepull.library('refresh', p.id))?.jobId;
+      const outcome = await window.codepull.library('refresh', p.id);
+      // A job something else queued is never this screen's to undo.
+      const jobId = outcome && !outcome.alreadyWaiting ? outcome.jobId : undefined;
       if (jobId) setMine((before) => (before.includes(jobId) ? before : [...before, jobId]));
     });
   const undo = (job: Job) =>
@@ -527,7 +530,7 @@ export function LibraryPage() {
                           <PullAgain
                             pull={p}
                             job={job}
-                            mine={!!job && mine.includes(job.id)}
+                            mine={!!job && undoable(job, state.jobs, mine)}
                             pullAgain={() => pullAgain(p)}
                             undo={() => job && undo(job)}
                           />

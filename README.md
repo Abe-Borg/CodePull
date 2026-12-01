@@ -496,7 +496,8 @@ the library.
   documents*. If it stops, the row gives the reason, such as **Sign-in expired**; click it to open
   the queue, where it is handled as any stopped pull.
 - **Undo** takes a pull you just queued back out while it is still waiting. A pull that something
-  else put in the queue, such as a project plan, is only shown, never cancelled from the library.
+  else put in the queue, such as a project plan, is only shown, never cancelled from the library,
+  and so is one of yours that another request has since asked for too.
 - **Rows stay where they are.** When the new pull is saved, its row updates in place with the new
   date and status and lights up once, instead of jumping to the top of the newest-first list. The
   usual order comes back the next time you open the library. A ticked row stays ticked.

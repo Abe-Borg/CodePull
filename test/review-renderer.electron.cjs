@@ -2066,6 +2066,7 @@ async function exercise() {
     const waiting = await ws.library('refresh', ids.standby);
     const state = await ws.state();
     assert.equal(state.plans.length, plansBefore + 1, 'one plan for the pull again');
+    assert.equal(waiting.alreadyWaiting, true, 'the second request says it queued nothing');
     assert.equal(
       state.jobs.filter((j) => j.status === 'queued' && j.id === waiting.jobId).length,
       1,

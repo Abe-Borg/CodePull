@@ -237,8 +237,8 @@ original plan and any signed-in notes stay out of the repository (see `.gitignor
 - **Library rows keep their places while the screen is open** (`keepPlaces` in `src/ui/format.ts`).
   A section pulled again from its row takes its old row's place, so nothing moves under the mouse.
   Do not sort the rows by date again on every state change. A row's **Pull again** stays on the
-  library and gets **Undo** only for jobs this screen queued; never cancel another plan's job from
-  there ([decision 13](docs/adr/0013-pull-again-from-the-library.md)).
+  library and gets **Undo** only for jobs this screen queued that no other plan has joined
+  (`undoable`); never cancel another plan's job from there ([decision 13](docs/adr/0013-pull-again-from-the-library.md)).
 - **The update check runs only when the user chooses Check for updates** (`Workspace.checkForUpdates`,
   `src/main/updates.ts`, [decision 9](docs/adr/0009-update-check.md)). Never add a check at start-up
   or on a timer, and never download or install. The page `openDownloadPage` opens is built from the

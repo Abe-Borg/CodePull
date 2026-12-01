@@ -217,6 +217,8 @@ export interface LibraryOutcome {
    * The job a refresh put in the queue, or the one already waiting to pull the same section again.
    */
   jobId?: string;
+  /** The refresh queued nothing: `jobId` is a job something else put in the queue. */
+  alreadyWaiting?: true;
 }
 export interface Check {
   id: string;
