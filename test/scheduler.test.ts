@@ -11,7 +11,7 @@ import { loadReference, VerificationError, verifySource } from '../src/document'
 import { createLog } from '../src/main/log';
 import { Scheduler, type SchedulerDeps } from '../src/queue/scheduler';
 import type { Plan, Target } from '../src/shared/bridge';
-import { BlockedError, NetworkError, PageTimeout } from '../src/sites/adapter';
+import { BlockedError, NetworkError, NotUnamended, PageTimeout } from '../src/sites/adapter';
 import { sanitizeError } from '../src/agent';
 
 const target: Target = {
@@ -162,6 +162,85 @@ test('a document that fails its own check blocks its pull, says where it differs
     assert.equal(line.data.reason, 'verification_failed');
     assert.deepEqual(line.data.checks.V2, report.checks.V2.details);
   }
+});
+
+test('a page that is not model text blocks its pull, holds that code’s other model-text pulls unloaded, and never stops the account', async (t) => {
+  const q = setup(t, (section) =>
+    ['7', '8'].includes(section)
+      ? new BlockedError('not_found', 'No such section on the page.')
+      : new NotUnamended('with_amendments'),
+  );
+  const model = 'model_via_unamended_page' as const;
+  const approve = (over: Partial<Target>) => {
+    const plan: Plan = {
+      id: randomUUID(),
+      mode: 'quick',
+      title: 'Chapter ' + over.section,
+      request: 'Pull chapter ' + over.section,
+      status: 'draft',
+      createdAt: now(),
+      accountId: q.accountId,
+      includeDocx: true,
+      facts: [],
+      questions: [],
+      items: [
+        {
+          ...target,
+          ...over,
+          id: randomUUID(),
+          reason: 'User request',
+          included: true,
+          forceRefresh: true,
+        },
+      ],
+    };
+    q.store.writeDraft(plan, true);
+    q.store.approve(plan);
+    return plan.id;
+  };
+  // More model-text chapters of one code than would stop the account for trouble reading pages,
+  // the same code's adopted text, and another code's model text.
+  const plans = [
+    ...['1', '2', '3', '4'].map((section) => approve({ section, textBasis: model })),
+    approve({ section: '7', textBasis: 'jurisdiction_adopted' }),
+    approve({ section: '8', textBasis: model, codeId: 'example-fire-code-2024' }),
+  ];
+  const jobs = await q.settled(plans);
+  assert.ok(jobs.every((j) => j.status === 'blocked'));
+  assert.equal(q.store.account(q.accountId).status, 'ok', 'the account keeps working');
+  assert.ok(!q.notices.some((title) => /was stopped/.test(title)));
+  // One page was loaded for that code's model text. The pulls it cannot answer were left alone.
+  const chapters = ['1', '2', '3', '4'];
+  assert.equal(q.pulled.filter((s) => chapters.includes(s)).length, 1);
+  assert.ok(q.pulled.includes('7') && q.pulled.includes('8'));
+  const model4 = jobs.filter((j) => chapters.includes(j.target.section));
+  assert.deepEqual(
+    model4.map((j) => j.blockedReason),
+    chapters.map(() => 'verification_failed'),
+  );
+  for (const job of model4) {
+    assert.match(job.detail ?? '', /adopted with amendments/);
+    assert.match(job.detail ?? '', /Pull this jurisdiction’s adopted text instead/);
+    assert.doesNotMatch(job.detail ?? '', /did not match what CodePull expects/);
+  }
+  assert.equal(model4.filter((j) => /^Not loaded/.test(j.detail ?? '')).length, 3);
+  assert.ok(
+    jobs
+      .filter((j) => !chapters.includes(j.target.section))
+      .every((j) => j.blockedReason === 'not_found'),
+  );
+  // The log says which check and what the banner said, as a status, for every one of them.
+  const blocked = q.store
+    .logs()
+    .filter((row) => row.event === 'job.blocked')
+    .map((row) => ({ jobId: String(row.job_id), data: JSON.parse(String(row.data_json)) }))
+    .filter((line) => model4.some((j) => j.id === line.jobId));
+  assert.equal(blocked.length, 4);
+  for (const { data } of blocked) {
+    assert.equal(data.check, 'V5');
+    assert.equal(data.banner, 'with_amendments');
+  }
+  assert.equal(blocked.filter(({ data }) => data.notLoaded).length, 3);
 });
 
 test('three pulls in a row that cannot be read still stop the account', async (t) => {

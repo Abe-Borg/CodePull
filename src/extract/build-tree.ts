@@ -11,6 +11,7 @@ import { reviewHints } from '../document/hints';
 import type { Anchor, DomCapture, VisibleLine } from './page';
 import {
   BlockedError,
+  NotUnamended,
   type CaptureTarget,
   type SourceCapture,
   type ViewerIdentity,
@@ -145,11 +146,19 @@ export function buildCapture(
     ).test(data.title)
   )
     mismatch('The displayed code title does not match the requested edition.');
+  // Model text needs the page's own word that the code is unamended. A page without it was read
+  // all the same and is the code asked for: the refusal is a failed check, not trouble with the site.
   if (
     target.textBasis === 'model_via_unamended_page' &&
     !/^Adopts Without Amendments\b/i.test(data.adoption ?? '')
   )
-    mismatch('The open page does not display the required unamended adoption banner.');
+    throw new NotUnamended(
+      /^Adopts With Amendments\b/i.test(data.adoption ?? '')
+        ? 'with_amendments'
+        : data.adoptionSeen?.includes('with') && data.adoptionSeen.includes('without')
+          ? 'both'
+          : 'none',
+    );
   // Chromium's own account of the visible text must agree with the reader's, character for
   // character. Only spacing and letter case are set aside: Chromium decides line breaks between
   // boxes and applies CSS capitalisation, and neither can hide a dropped word.

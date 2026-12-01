@@ -79,6 +79,8 @@ export interface DomCapture {
   chapter?: string;
   article?: string;
   adoption?: string;
+  /** Which adoption labels the reader found outside the text. With both, `adoption` is neither. */
+  adoptionSeen?: ('with' | 'without')[];
   parentSection?: string;
   followingHeading?: string;
   nextText?: string;
@@ -1236,7 +1238,7 @@ export function domKit() {
         (t) => t.length < 140 && /^(?:Chapter|Appendix|Annex)\s+[\w.-]+\b/i.test(t),
       );
     // Read the short adoption label printed outside the code text. Never infer it from a jurisdiction.
-    const labels = new Map<string, string>();
+    const labels = new Map<'with' | 'without', string>();
     for (const el of document.querySelectorAll('h1,h2,h3,h4,p,span,strong,b,dt,dd,div,a,li')) {
       if (
         el.childElementCount > 0 ||
@@ -1271,7 +1273,7 @@ export function domKit() {
         if (!labels.has(status)) labels.set(status, value);
     }
     const adoption = labels.size === 1 ? [...labels.values()][0] : undefined;
-    return { title, chapter, article, adoption };
+    return { title, chapter, article, adoption, adoptionSeen: [...labels.keys()] };
   }
 
   function serialize(blocks: Block[]): DomCapture['lines'] {
@@ -1346,6 +1348,7 @@ export function domKit() {
     norm,
     inner,
     hard,
+    floating,
     drawnBox,
     collect,
     locate,
@@ -1461,6 +1464,7 @@ export function readLocated(
     chapter: meta.chapter,
     article: meta.article,
     adoption: meta.adoption,
+    adoptionSeen: meta.adoptionSeen,
     parentSection: parent?.marker,
     followingHeading: nextBlock?.kind === 'text' ? nextBlock.text.slice(0, 180) : undefined,
     mode: 'located',
@@ -1581,6 +1585,7 @@ export function readSelection(
       labels.filter((t) => /^(?:Chapter|Appendix|Annex)\s+[\w.-]+\b/i.test(t)).pop() ?? meta.chapter,
     article: labels.filter((t) => /^Article\s+[\w.-]+\b/i.test(t)).pop() ?? meta.article,
     adoption: meta.adoption,
+    adoptionSeen: meta.adoptionSeen,
     parentSection,
     followingHeading: following ? kit.norm(kit.inner(following)).slice(0, 180) : undefined,
     nextText,
@@ -1601,6 +1606,7 @@ export function readIdentity(kit: DomKit, edition: string) {
     title: meta.title,
     chapter: first?.kind === 'text' ? first.text.slice(0, 140) : meta.chapter,
     adoption: meta.adoption,
+    adoptionSeen: meta.adoptionSeen,
     outline: kit.outlineOf(headings),
   };
 }
@@ -1613,25 +1619,67 @@ export function readOutline(kit: DomKit) {
   const { blocks } = kit.collect(document.body, null);
   const marker =
     /^(?:\[[A-Za-z]+\]\s+)*(?:(?:Section|Article|Chapter|Part|§)\s+)?(?:[A-Za-z]{0,2}\d+[A-Za-z]?(?:[.-]\d+[A-Za-z]?)*\*?|\([\w]+\)|[a-z]\.)(?=[\s.:]|$)/i;
+  const pathOf = (start: Element) => {
+    const path: string[] = [];
+    for (let el: Element | null = start, depth = 0; el && depth < 5; el = el.parentElement, depth++)
+      path.unshift(
+        el.localName +
+          (el.getAttribute('role') ? '[role=' + el.getAttribute('role') + ']' : '') +
+          (el.id ? '#' : '') +
+          Array.from(el.classList)
+            .slice(0, 4)
+            .map((c) => '.' + c.slice(0, 40))
+            .join(''),
+      );
+    return path.join(' > ');
+  };
+  // Every adoption label the page prints, and each fact the reader's banner rules weigh (`pageMeta`),
+  // so an outline shows why a banner was or was not read. Its kind is the only word it carries.
+  const LABEL = /^\s*Adopts (?:With|Without) Amendments\b/i;
+  const chapterHeading = blocks.find(
+    (b) => b.kind === 'text' && b.heading && /^(?:Chapter|Appendix|Annex)\s+[\w.-]+\b/i.test(b.text),
+  )?.el;
+  const labels: Element[] = [];
+  const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+  while (labels.length < 20 && walker.nextNode()) {
+    const node = walker.currentNode as Text;
+    if (!/adopts/i.test(node.data)) continue;
+    // The innermost element that holds the whole label, which may be split across elements.
+    for (let el = node.parentElement, depth = 0; el && depth < 4; el = el.parentElement, depth++)
+      if (LABEL.test(el.textContent ?? '')) {
+        if (!labels.includes(el)) labels.push(el);
+        break;
+      }
+  }
+  const adoption = labels.map((el) => {
+    const style = kit.cs(el);
+    return {
+      kind: /^\s*Adopts Without/i.test(el.textContent ?? '') ? 'without' : 'with',
+      path: pathOf(el),
+      leaf: el.childElementCount === 0,
+      childTags: [...new Set(Array.from(el.children).map((c) => c.localName))].slice(0, 6),
+      readableTag: el.matches('h1,h2,h3,h4,p,span,strong,b,dt,dd,div,a,li'),
+      inChrome: !!el.closest('aside,nav,footer,dialog,[role=dialog],[role=tooltip]'),
+      fixed: kit.floating(el),
+      shown:
+        style.display !== 'none' && style.visibility === 'visible' && el.getClientRects().length > 0,
+      position: style.position,
+      afterChapterHeading: chapterHeading
+        ? !!(chapterHeading.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING)
+        : undefined,
+      length: kit.norm(el.textContent ?? '').length,
+      parentLength: el.parentElement ? kit.norm(kit.inner(el.parentElement)).length : 0,
+    };
+  });
   return {
     url: location.origin + location.pathname,
     elements: document.getElementsByTagName('*').length,
+    adoption,
     blocks: blocks.slice(0, 6000).map((b) => {
-      const path: string[] = [];
-      for (let el: Element | null = b.el, depth = 0; el && depth < 5; el = el.parentElement, depth++)
-        path.unshift(
-          el.localName +
-            (el.getAttribute('role') ? '[role=' + el.getAttribute('role') + ']' : '') +
-            (el.id ? '#' : '') +
-            Array.from(el.classList)
-              .slice(0, 4)
-              .map((c) => '.' + c.slice(0, 40))
-              .join(''),
-        );
       const style = kit.cs(b.el);
       const base = {
         kind: b.kind,
-        path: path.join(' > '),
+        path: pathOf(b.el),
         display: style.display,
         hasId: !!b.el.id,
       };

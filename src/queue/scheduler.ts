@@ -10,6 +10,7 @@ import {
   BlockedError,
   Halted,
   NetworkError,
+  NotUnamended,
   PageTimeout,
   ReservedChapter,
   TakenByUser,
@@ -524,12 +525,42 @@ export class Scheduler {
         }
         if (reason) {
           const stop = reason;
+          const advice = error instanceof NotUnamended ? error.advice : action[stop];
+          // Every chapter of a code shows the same adoption banner. A page that could not give model
+          // text for one will not for the others: they are held without loading their pages.
+          const held =
+            error instanceof NotUnamended
+              ? store
+                  .jobs()
+                  .filter(
+                    (other) =>
+                      other.id !== job.id &&
+                      other.status === 'queued' &&
+                      other.target.textBasis === 'model_via_unamended_page' &&
+                      other.target.jurisdiction === job.target.jurisdiction &&
+                      other.target.codeId === job.target.codeId,
+                  )
+              : [];
           store.tx(() => {
-            store.finish(job.id, 'blocked', message + ' ' + action[stop], stop);
+            store.finish(job.id, 'blocked', message + ' ' + advice, stop);
+            for (const other of held)
+              store.finish(
+                other.id,
+                'blocked',
+                'Not loaded: the page for § ' +
+                  job.target.section +
+                  ' of this code was refused, and every chapter shows the same banner. ' +
+                  message +
+                  ' ' +
+                  advice,
+                stop,
+              );
             if (stopsAccount.includes(reason))
               store.setAccountStatus(accountId, reason === 'session_expired' ? 'expired' : 'blocked');
             if (stopsSite.includes(reason)) this.setSitePaused(true);
           });
+          // What the banner said, as a status: never its words.
+          const banner = error instanceof NotUnamended && { check: 'V5', banner: error.banner };
           this.deps.log(
             'queue',
             'job.blocked',
@@ -537,14 +568,30 @@ export class Scheduler {
               reason,
               // Which check failed and where: block IDs, page numbers and character codes, no text.
               ...(error instanceof VerificationError && { checks: failedChecks(error.report) }),
+              ...banner,
             },
             { accountId, jobId: job.id },
           );
+          for (const other of held)
+            this.deps.log(
+              'queue',
+              'job.blocked',
+              { reason, ...banner, notLoaded: true },
+              { accountId: other.accountId, jobId: other.id },
+            );
           this.deps.notify(
             reason === 'session_expired'
               ? 'Sign-in needed for ' + account.label
               : 'A pull needs your attention',
-            '§ ' + job.target.section + ': ' + action[reason],
+            '§ ' +
+              job.target.section +
+              ': ' +
+              advice +
+              (held.length
+                ? held.length === 1
+                  ? ' 1 more pull of this code was held without loading its page.'
+                  : ' ' + held.length + ' more pulls of this code were held without loading their pages.'
+                : ''),
           );
           this.deps.changed();
           if (stopsAccount.includes(reason)) return;

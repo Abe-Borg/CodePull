@@ -153,6 +153,8 @@ Choose **Whole code** on **New request** to pull an entire code, one PDF per cha
    section to enter.
 2. Leave **Text basis** at *As adopted by the jurisdiction* unless you want the unamended model code.
    Model text is accepted only from pages whose banner says the code is adopted without amendments.
+   If the first chapter's page does not say so, that chapter ends **Check failed** and the code's
+   other chapters are held without loading their pages: every chapter shows the same banner.
 3. Pick the **Source account** and the documents you want, then choose **Read the contents**.
 
 The app reads the code's contents (one page load, or the list it saved in the last week) and opens a
@@ -269,7 +271,10 @@ one. **Source-standard pointers**, such as `[20:9.2.2]`, point into another stan
 and never followed.
 
 **Model text.** A pull is marked as model text only when the page's banner said the code is adopted
-without amendments at the moment it was pulled. The banner is shown as printed.
+without amendments at the moment it was pulled. The banner is shown as printed. A model-text pull
+whose page does not say so ends **Check failed**, and says what the page showed: a banner that says
+*with amendments*, no banner the app could read, or both labels at once. The same code's other
+model-text pulls in the queue are held without loading their pages, and the account keeps working.
 
 ### Export
 
@@ -496,14 +501,15 @@ A pull that stops shows a reason and the buttons that deal with it.
 | Asked to slow down | Wait. Then **Resume account**, and **Resume** on the banner |
 | Section not found | Check the number. Or start a new request with the page address. Claude has already searched for the page and, unless you turned **Let Claude look at the page** off, tried to find the section on a screenshot. If the reason says **Claude is stopped**, raise the spending limit in **Settings**, then **Retry** |
 | Page not recognised | **Capture by hand**. Consider saving a page outline and exporting diagnostics. If you turned **Let Claude look at the page** off, the stop says when it could help; turn it on, then choose **Retry** |
-| Check failed | The page was read, but the PDF or Word document made from it did not read back the same, so nothing was saved. The pull names the document, the page, the block and the character that differ, never the text. **Retry** reads the same page and ends the same way: it helps only after an update. Export diagnostics from **Settings → Advanced** and send them with the message |
+| Check failed | The page was read, but the PDF or Word document made from it did not read back the same, so nothing was saved. The pull names the document, the page, the block and the character that differ, never the text. **Retry** reads the same page and ends the same way: it helps only after an update. Export diagnostics from **Settings → Advanced** and send them with the message. On a model-text pull it can instead mean the page's banner did not say *without amendments*: pull the jurisdiction's adopted text, or choose a jurisdiction whose page says it adopts the code without amendments. If the page does say so, save a page outline and export diagnostics |
 | Network problem | **Retry** |
 | Failed: "The page did not answer CodePull" | The page loaded but was too busy to be read, or never finished loading. **Retry** loads it afresh; if it repeats, look at the page in the account window |
 
 If three pulls in a row on one account cannot be read, the account itself is stopped, so the queue
 does not keep loading pages from a site that has changed or is failing. Look at the site in the
 account window, then choose **Resume account**. A pull that ends **Check failed** does not count
-toward this: its page was read, so the account's other pulls carry on.
+toward this, whether its documents failed their check or its page was not model text: its page was
+read, so the account's other pulls carry on.
 
 A pull marked **Needs review** says why under it. Two reasons are about where a chapter ends:
 
@@ -592,7 +598,7 @@ with the page each section starts on. **Show in folder** on the notice afterward
 | **Save password…** / **Change password…** | Keeps the account's UpCodes password, encrypted by your operating system, so the app can sign in again by itself |
 | **Forget password** | Deletes the saved password. The account stays signed in until the site signs it out |
 | **Rename** | Changes the label. Earlier pulls keep the label they were made with |
-| **Save page outline** | Saves the structure of the page in this account's window, with no text, for troubleshooting |
+| **Save page outline** | Saves the structure of the page in this account's window, with no text, for troubleshooting. It also describes where each adoption label sits ("Adopts With/Without Amendments"), carrying only which of the two it is |
 | **Clear browser data** | Signs this account out and clears its cookies and cache |
 | **Remove** | Deletes the account and its browser data. Its pulls stay in the library. Cancel or finish its waiting pulls first |
 

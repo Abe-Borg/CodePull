@@ -10,6 +10,7 @@ import { parseExact, resolveTargets } from '../src/main/resolver';
 import { defaultSettings } from '../src/shared/validation';
 import { canonicalSection } from '../src/shared/section';
 import { Catalog } from '../src/sites/catalog';
+import { NotUnamended } from '../src/sites/adapter';
 import { upcodes } from '../src/sites/upcodes/adapter';
 import {
   anchorFor,
@@ -96,8 +97,24 @@ test('rule_R11_blocked_not_retried: HTTP stop states are blocks, never backoff',
 test('rule_R13_model_text_requires_banner read from the page', () => {
   const data = located(line('100.1 Example', true), line('Example text.'));
   const proxy = { ...target, textBasis: 'model_via_unamended_page' as const };
-  assert.throws(() => capture(proxy, data), /unamended/);
-  assert.throws(() => capture(proxy, { ...data, adoption: 'Adopts With Amendments' }), /unamended/);
+  // A refusal is a failed check that says what the page showed, never trouble reading the page.
+  const refused = (d: DomCapture) => {
+    try {
+      capture(proxy, d);
+    } catch (error) {
+      assert.ok(error instanceof NotUnamended, String(error));
+      assert.equal(error.reason, 'verification_failed');
+      assert.match(error.message, /unamended adoption banner/);
+      return error.banner;
+    }
+    assert.fail('model text was accepted without its banner');
+  };
+  assert.equal(refused(data), 'none');
+  assert.equal(
+    refused({ ...data, adoption: 'Adopts With Amendments', adoptionSeen: ['with'] }),
+    'with_amendments',
+  );
+  assert.equal(refused({ ...data, adoptionSeen: ['with', 'without'] }), 'both');
   assert.equal(
     capture(proxy, { ...data, adoption: 'Adopts Without Amendments' }).tree.meta.adoptionBannerRaw,
     'Adopts Without Amendments',

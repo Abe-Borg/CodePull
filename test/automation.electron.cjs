@@ -318,6 +318,10 @@ async function exercise() {
     const amendedPlan = await quick(A.id, target(E, '695.5', { textBasis: 'model_via_unamended_page' }));
     const refused = await finished(amendedPlan, 'blocked');
     assert.match(refused.detail, /unamended adoption banner/);
+    // It is a failed check that says what the page's banner said, not a page CodePull could not read.
+    assert.equal(refused.blockedReason, 'verification_failed');
+    assert.match(refused.detail, /adopted with amendments/);
+    assert.doesNotMatch(refused.detail, /did not match what CodePull expects/);
 
     // 4. A batch: jobs on the loaded chapter go first, and every page load is paced.
     const before = a.state.requests.length;
@@ -716,6 +720,22 @@ async function exercise() {
     // 11. The diagnostics outline describes structure and carries no text.
     const outline = JSON.stringify(await ws.driver.evaluate(A.id, readOutline));
     assert.ok(outline.includes('"heading":true'));
+    // It also says where each adoption label is and which banner rule would set it aside.
+    const labels = JSON.parse(outline).adoption;
+    assert.ok(labels.length >= 1, 'the adoption label is described');
+    for (const label of labels)
+      assert.deepEqual(
+        [
+          label.kind,
+          label.leaf,
+          label.readableTag,
+          label.inChrome,
+          label.fixed,
+          label.shown,
+          label.afterChapterHeading,
+        ],
+        ['with', true, true, false, false, true, false],
+      );
     for (const word of ['placeholder', 'Sample', 'sample']) assert.ok(!outline.includes(word), word);
 
     // 12. Capture by hand, the recovery for a pull that could not be read. With the queue paused
