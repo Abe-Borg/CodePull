@@ -179,7 +179,11 @@ original plan and any signed-in notes stay out of the repository (see `.gitignor
   met one (`expired`) or clearing browser data (`forget`) ends it. Gate page reads on `pageReady`,
   not `isLoading`, here too (`watchSignIn`).
 - **A document that fails its check is not trouble with the site.** It never counts toward stopping
-  an account (`pageTrouble` in `src/queue/scheduler.ts`).
+  an account (`pageTrouble` in `src/queue/scheduler.ts`). Nor does a model-text page whose banner
+  does not say "Adopts Without Amendments": `buildCapture` throws `NotUnamended` (reason
+  `verification_failed`, check V5), which says what the banner said, and the scheduler holds that
+  code's other queued model-text pulls without loading their pages. Never throw it as
+  `layout_changed`.
 - **The end of a unit with no next heading** comes from the box around the numbered headings, and
   only when that box holds text. Otherwise the reader says so (`end_without_numbered_headings`). A
   whole chapter that reads as its heading alone is never a clean pull (`chapter_heading_only`).
