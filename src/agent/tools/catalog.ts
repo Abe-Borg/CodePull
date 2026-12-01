@@ -12,7 +12,7 @@ export const listSiteCodes = defineTool({
     account_id: handle.optional(),
     refresh: z.boolean().default(false),
   }),
-  maxResultBytes: 8000,
+  maxResultBytes: 64000,
   sideEffects: 'browse',
   run: async (args, ctx) => {
     // A run stays with one account. Without one named here, use the one it already has.
@@ -40,7 +40,7 @@ export const resolveCode = defineTool({
     scope: z.strictObject({ kind: scopeKind }).optional(),
     text_basis: textBasis.default('jurisdiction_adopted'),
   }),
-  maxResultBytes: 4000,
+  maxResultBytes: 32000,
   sideEffects: 'none',
   run: (args, ctx) => ({ ...ctx.services.resolveCode(args) }),
   progress: (args) =>

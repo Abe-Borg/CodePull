@@ -1,6 +1,9 @@
 # 7. Claude chooses what and where; software does the rest
 
-**Status:** accepted
+**Status:** accepted. Revised on 1 December 2026 by
+[decision 11](0011-chosen-for-the-user.md): the app chooses the models, effort and limits for the
+user, no kind of run has a token budget, and a monthly spending limit stops every call. Where the
+text below says otherwise, decision 11 stands; the section at the end lists what changed here.
 
 ## Decision
 
@@ -84,3 +87,20 @@ pointing tools: see [decision 8](0008-screenshot-fallback.md).
   the saved pull as `blocked` with its reason, not as a fault inside the app.
 - **`render_document` has no default for the adopting-agency table.** Left out, the saved documents
   stay as they are.
+
+## Changed 1 December 2026 ([decision 11](0011-chosen-for-the-user.md))
+
+- **Models are still discovered, and now chosen for the user.** The user no longer picks: an empty
+  setting means automatic, the first model in `assets/models.default.json` the key offers, worked
+  out when it is used (`resolveModel`). Both roles prefer an Opus. A pick by hand still wins.
+- **Effort.** High for requests and the queue's search, xhigh for plans, fitted to the levels the
+  model reports (`effortFor`).
+- **Budgets.** Defaults are 40 steps for a request and 60 for a plan, a plan of up to 60 items, and
+  60 minutes of working time before a run pauses to ask.
+- **The exception is gone.** The queue's search for a page has no token budget
+  (`QUEUE_SEARCH_TOKENS` was removed) and 24 steps of its own (`QUEUE_SEARCH_STEPS`), which no
+  setting changes.
+- **Tool results** are capped at 8 to 64 KB, so a code list or a long outline arrives whole.
+- **The month's spending limit** is read before a run starts and before every call
+  (`RuntimeDeps.spend`). Reached, the run suspends with a `budget` question and sends nothing until
+  the user has raised the limit and chosen Continue.

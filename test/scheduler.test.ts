@@ -51,7 +51,7 @@ async function failedReport() {
   return report;
 }
 
-function setup(t: TestContext, fail: (section: string) => Error) {
+function setup(t: TestContext, fail: (section: string) => Error, extra: Partial<SchedulerDeps> = {}) {
   const dir = mkdtempSync(path.join(os.tmpdir(), 'codepull-scheduler-'));
   const store = new Store(path.join(dir, 'workspace.sqlite'), path.resolve('src/db/migrations'));
   t.after(() => {
@@ -84,9 +84,10 @@ function setup(t: TestContext, fail: (section: string) => Error) {
     changed: () => {},
     log: createLog(store),
     sanitize: sanitizeError,
+    ...extra,
   };
   const scheduler = new Scheduler(deps);
-  const queue = (section: string) => {
+  const queue = (section: string, scope: Target['scope'] = target.scope) => {
     const plan: Plan = {
       id: randomUUID(),
       mode: 'quick',
@@ -102,6 +103,7 @@ function setup(t: TestContext, fail: (section: string) => Error) {
         {
           ...target,
           section,
+          scope,
           id: randomUUID(),
           reason: 'User request',
           included: true,
@@ -206,4 +208,43 @@ test('a page that did not answer fails its pull once, with its own words, and is
   }
   assert.equal(waiting.status, 'queued');
   assert.match(waiting.detail ?? '', /Network problem\. Trying again shortly/);
+});
+
+test('at the month’s spending limit the queue asks Claude nothing, says why, and may ask after a retry', async (t) => {
+  const stop =
+    "Claude is stopped: this month's estimated cost reached your limit of $200. Raise the limit in Settings to go on, or wait for next month.";
+  let stopped: string | undefined = stop;
+  const asked: string[] = [];
+  const q = setup(t, () => new BlockedError('not_found', 'The section is not on this page.'), {
+    claudeStopped: () => stopped,
+    visualFallback: () => true,
+    findPage: async (job) => (asked.push('search ' + job.target.section), undefined),
+    lookAtPage: async (job) => (asked.push('look ' + job.target.section), undefined),
+  });
+  const [first] = [q.queue('40.2', 'section')];
+  const [job] = await q.settled([first!]);
+  assert.equal(job!.status, 'blocked');
+  assert.equal(job!.blockedReason, 'not_found');
+  assert.deepEqual(asked, [], 'neither the search nor the look was started');
+  assert.ok((job!.detail ?? '').includes(stop), job!.detail);
+  // Nothing was used up: once the limit is raised, a retry searches and looks as usual.
+  assert.deepEqual(q.store.jobCheckpoint(job!.id), {});
+  stopped = undefined;
+  const [second] = [q.queue('40.3', 'section')];
+  const [later] = await q.settled([second!]);
+  assert.deepEqual(asked, ['search 40.3', 'look 40.3']);
+  assert.ok(!(later!.detail ?? '').includes('Claude is stopped'));
+
+  // The limit reached while Claude searched: the pull says so, and may be searched again.
+  const during = setup(t, () => new BlockedError('not_found', 'The section is not on this page.'), {
+    claudeStopped: () => stopped,
+    visualFallback: () => true,
+    findPage: async () => ((stopped = stop), undefined),
+    lookAtPage: async (job) => (asked.push('look ' + job.target.section), undefined),
+  });
+  const [third] = [during.queue('40.4', 'section')];
+  const [cut] = await during.settled([third!]);
+  assert.ok((cut!.detail ?? '').includes(stop), cut!.detail);
+  assert.ok(!asked.includes('look 40.4'), 'no look once the limit is reached');
+  assert.notEqual(during.store.jobCheckpoint(cut!.id).searched, true);
 });

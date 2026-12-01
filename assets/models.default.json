@@ -1,9 +1,32 @@
 {
-  "_note": "Preferences for a fresh install. The app lists the models your API key can call and you choose in Settings. 'prefer' is tried in order and the first model your key offers is selected. 'effort' is sent only to models that report the effort control. 'fallbacks' opts a model family into Anthropic's server-side fallback when a safety classifier declines a request.",
+  "_note": "What the app chooses for the user. 'prefer' is tried in order and the first model the API key offers is used while Settings says Automatic; a model picked by hand in Settings wins. 'effort' is how hard Claude thinks for that kind of work: it is sent only to models that report the effort control, and lowered to the highest level the model offers. 'look' is one look at a page (the screenshot fallback). 'fallbacks' opts a model family into Anthropic's server-side fallback when a safety classifier declines a request.",
   "roles": {
-    "agent": { "prefer": ["claude-sonnet-5-5", "claude-opus-5-5"], "effort": "medium" },
-    "planner": { "prefer": ["claude-opus-5-5", "claude-sonnet-5-5"], "effort": "high" }
+    "agent": {
+      "prefer": [
+        "claude-opus-5-5",
+        "claude-opus-5",
+        "claude-opus-4-8",
+        "claude-opus-4-7",
+        "claude-opus-4-6",
+        "claude-sonnet-5-5",
+        "claude-sonnet-5"
+      ],
+      "effort": "high"
+    },
+    "planner": {
+      "prefer": [
+        "claude-opus-5-5",
+        "claude-opus-5",
+        "claude-opus-4-8",
+        "claude-opus-4-7",
+        "claude-opus-4-6",
+        "claude-sonnet-5-5",
+        "claude-sonnet-5"
+      ],
+      "effort": "xhigh"
+    }
   },
+  "look": { "effort": "medium" },
   "models": {
     "claude-opus-5-5": { "fallbacks": true },
     "claude-sonnet-5-5": { "fallbacks": true },

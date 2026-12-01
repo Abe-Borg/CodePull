@@ -9,6 +9,8 @@ export {
   clientFor,
   defaultAssetsDir,
   type Effort,
+  effortFor,
+  EFFORTS,
   listModels,
   loadAgentAssets,
   type ModelDefaults,
@@ -17,6 +19,7 @@ export {
   publicApiError,
   readModelDefaults,
   readPricing,
+  resolveModel,
   sanitizeError,
 } from './client';
 export {

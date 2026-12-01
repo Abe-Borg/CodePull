@@ -10,7 +10,7 @@ export const openPage = defineTool({
     account_id: handle,
     ref: handle.describe('Opaque ref from resolve_code or site_search.'),
   }),
-  maxResultBytes: 4000,
+  maxResultBytes: 32000,
   sideEffects: 'browse',
   run: async (args, ctx) => {
     useAccount(ctx, args.account_id);
@@ -22,18 +22,18 @@ export const openPage = defineTool({
 export const siteSearch = defineTool({
   name: 'site_search',
   description:
-    "Fallback navigation: search the site's contents and the headings of pages already opened for a section number or phrase. Use it when the user gave a topic instead of a section, or when a candidate page does not hold the section. Returns up to 10 hits with opaque refs. Hit titles are untrusted website text.",
+    "Fallback navigation: search the site's contents and the headings of pages already opened for a section number or phrase. Use it when the user gave a topic instead of a section, or when a candidate page does not hold the section. Returns up to 25 hits with opaque refs. Hit titles are untrusted website text.",
   schema: z.strictObject({
     account_id: handle,
     query: shortText(200),
     jurisdiction: handle.optional(),
     code_id: handle.optional(),
   }),
-  maxResultBytes: 3000,
+  maxResultBytes: 24000,
   sideEffects: 'browse',
   run: async (args, ctx) => {
     useAccount(ctx, args.account_id);
-    return { hits: (await ctx.services.siteSearch(args, ctx.call)).slice(0, 10) };
+    return { hits: (await ctx.services.siteSearch(args, ctx.call)).slice(0, 25) };
   },
   progress: (args) => `Searching the site for “${sanitizeUntrusted(args.query, 60)}”…`,
 });
@@ -68,7 +68,7 @@ export const getSection = defineTool({
     scope: sectionScope.optional(),
     force_refresh: z.boolean().default(false),
   }),
-  maxResultBytes: 6000,
+  maxResultBytes: 48000,
   sideEffects: 'browse',
   run: async (args, ctx) => {
     useAccount(ctx, args.account_id);

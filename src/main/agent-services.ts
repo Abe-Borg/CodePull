@@ -558,7 +558,7 @@ export function createAgentServices(deps: AgentServiceDeps) {
           stopped(error, who.id);
         }
       }
-      return catalog.search(SITE, args.query, { jurisdiction, codeId }, 10).map((h) => {
+      return catalog.search(SITE, args.query, { jurisdiction, codeId }, 25).map((h) => {
         const edition = editionOf(h.jurisdiction, h.codeId);
         const keyword = /^(Article|Section|Chapter)\s+(\S+)/i.exec(h.section ?? '');
         const target: Target =

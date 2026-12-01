@@ -454,6 +454,7 @@ export function harness(patch: Partial<Settings> = {}): Harness {
               agent: { prefer: ['model-agent'], effort: 'medium' },
               planner: { prefer: ['model-planner'], effort: 'high' },
             },
+            look: { effort: 'medium' },
             models: { 'model-agent': { fallbacks: false }, 'model-safe': { fallbacks: true } },
           },
         },

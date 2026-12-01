@@ -77,8 +77,11 @@ export function Workspace({
   waiting: number;
   /** The default account, with a short remark when it cannot pull as it is. */
   account?: { label: string; ready: boolean; remark: string };
-  /** This month's Claude usage, and whether Claude is working now. */
-  usage: { tokens: number; cost: number; working: boolean };
+  /**
+   * This month's Claude usage, whether Claude is working now, and whether the month's spending
+   * limit has stopped it.
+   */
+  usage: { tokens: number; cost: number; working: boolean; stopped: boolean };
 }) {
   const [mobileMenu, setMobileMenu] = useState(false);
   const nav = (name: Page) => {
@@ -158,15 +161,18 @@ export function Workspace({
           </div>
           <div className="topbar-end">
             <button
-              className="chip token-meter"
+              className={'chip token-meter' + (usage.stopped ? ' token-meter-stopped' : '')}
               title={
-                (usage.working ? 'Claude is working now; the figures grow as it replies. ' : '') +
-                'Claude usage this month. The cost is an estimate. Open settings.'
+                usage.stopped
+                  ? 'Claude is stopped: this month’s estimated cost reached your spending limit. Open settings to raise it.'
+                  : (usage.working ? 'Claude is working now; the figures grow as it replies. ' : '') +
+                    'Claude usage this month. The cost is an estimate. Open settings.'
               }
               onClick={() => nav('Settings')}
             >
               {usage.working && <LoaderCircle size={12} className="spin" aria-hidden="true" />}
-              Claude · {compact(usage.tokens)} tokens · est. {money(usage.cost)} this month
+              {usage.stopped ? 'Claude stopped at your limit' : 'Claude'} · {compact(usage.tokens)}{' '}
+              tokens · est. {money(usage.cost)} this month
             </button>
             <button
               className="chip account-indicator"

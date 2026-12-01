@@ -886,20 +886,14 @@ export function PlanReview({ initial, back }: { initial: Plan; back: () => void 
                     </>
                   )}
                   <br />
-                  <PlanClaude
-                    plan={plan}
-                    jobs={jobs}
-                    pulls={toBrowse}
-                    more={follows ? total : 0}
-                    unit={unit}
-                  />
+                  <PlanClaude plan={plan} jobs={jobs} pulls={toBrowse} unit={unit} />
                 </>
               ) : (
                 <>
                   {plural(included.length, 'section')} ·{' '}
                   {jobs.filter((j) => j.fromCache && j.pull).length} served from your library
                   <br />
-                  <PlanClaude plan={plan} jobs={jobs} pulls={0} more={0} unit={unit} />
+                  <PlanClaude plan={plan} jobs={jobs} pulls={0} unit={unit} />
                 </>
               )}
             </div>

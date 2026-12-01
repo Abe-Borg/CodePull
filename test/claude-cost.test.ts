@@ -1,117 +1,93 @@
-// What Claude costs while the queue works: the ceiling for one pull, the projection for the pulls
-// still to run, and the figures the store gives the screens for each job, plan and the history.
+// What Claude costs while the queue works: what was spent, what the pulls still to run will likely
+// cost, what is left under the month's spending limit, and the figures the store gives the screens
+// for each job, plan, the history and the month.
 import test, { type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { cpSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { estimateCost, limitsFor, QUEUE_SEARCH_TOKENS } from '../src/agent/budget';
 import type { RunRecord } from '../src/agent/services';
-import { VISUAL_LIMITS } from '../src/agent/visual';
 import { Store, now } from '../src/db/store';
 import type { ClaudeOutlook, Job, ModelPrice, Plan, Target } from '../src/shared/bridge';
 import {
   averagePerPull,
   claudeWorking,
   HISTORY_MIN,
-  spentOn,
-  project,
-  pullCeiling,
+  leftUnderLimit,
+  likelyFor,
+  priceOf,
   queueOutlook,
-  runCeiling,
+  spendState,
+  spendStopMessage,
+  spentOn,
   stillToRun,
 } from '../src/shared/claude-cost';
-import { defaultSettings } from '../src/shared/validation';
 
 const price: ModelPrice = { input: 4, output: 20, cacheRead: 0.2, cacheWrite: 5 };
-// What `Workspace.state` sends for the queue's search: its fixed budgets.
-const searchTokens = (() => {
-  const { tokens } = limitsFor('fallback_nav', defaultSettings);
-  return { inputTokens: tokens!.input, outputTokens: tokens!.output };
-})();
 const outlook = (patch: Partial<ClaudeOutlook> = {}): ClaudeOutlook => ({
   model: 'model-a',
+  plannerModel: 'model-a',
+  automatic: { model: 'model-a', plannerModel: 'model-a' },
   prices: { 'model-a': price },
   available: true,
-  search: { ...searchTokens, perCall: 128_000 },
-  look: {
-    inputTokens: VISUAL_LIMITS.inputTokens,
-    outputTokens: VISUAL_LIMITS.actions * VISUAL_LIMITS.maxTokens,
-  },
+  spend: spendState(0, 200),
   history: { pulls: 0, helped: 0, estCostUsd: 0 },
   ...patch,
 });
 const close = (actual: number, expected: number) =>
   assert.ok(Math.abs(actual - expected) < 1e-9, `${actual} is not ${expected}`);
 
-test('a run at its limits never costs more than its ceiling, however its input was billed', () => {
-  // Every input token at the dearest rate: a cache write here.
-  close(runCeiling(price, 1_000_000, 1_000_000), 5 + 20);
-  close(runCeiling({ ...price, cacheWrite: 1 }, 1_000_000, 0), 4);
-  const ceiling = pullCeiling(outlook(), false)!;
-  // The search the queue starts sends at most its input budget, and receives its output budget plus
-  // one whole reply, which may ask for the model's whole output.
-  for (const billed of [
-    { input_tokens: QUEUE_SEARCH_TOKENS.input },
-    { cache_creation_input_tokens: QUEUE_SEARCH_TOKENS.input },
-    { cache_read_input_tokens: QUEUE_SEARCH_TOKENS.input },
-  ])
-    assert.ok(
-      estimateCost(
-        'model-a',
-        { ...billed, output_tokens: QUEUE_SEARCH_TOKENS.output + 128_000 },
-        { 'model-a': price },
-      ) <=
-        ceiling.search + 1e-12,
-    );
-  // The look at the page: its own fixed limits, no cache.
-  assert.ok(
-    estimateCost(
-      'model-a',
-      {
-        input_tokens: VISUAL_LIMITS.inputTokens,
-        output_tokens: VISUAL_LIMITS.actions * VISUAL_LIMITS.maxTokens,
-      },
-      { 'model-a': price },
-    ) <= ceiling.look,
+test('the month’s spending limit is reached at the limit, and what is left under it is never negative', () => {
+  assert.deepEqual(spendState(49.5, 200), { monthUsd: 49.5, limitUsd: 200, reached: false });
+  close(leftUnderLimit(outlook({ spend: spendState(49.5, 200) }))!, 150.5);
+  // At the limit and past it: reached, and nothing is left. One call may carry it past.
+  for (const spent of [200, 200.01, 5_000]) {
+    const spend = spendState(spent, 200);
+    assert.equal(spend.reached, true, String(spent));
+    assert.equal(leftUnderLimit(outlook({ spend })), 0);
+  }
+  assert.equal(spendState(199.999, 200).reached, false);
+  // 0 is no limit: never reached, and there is no "left" to show.
+  const none = spendState(12_345, 0);
+  assert.equal(none.reached, false);
+  assert.equal(leftUnderLimit(outlook({ spend: none })), undefined);
+  // Figures that are not amounts count as nothing spent and no limit.
+  assert.deepEqual(spendState(Number.NaN, Number.POSITIVE_INFINITY), {
+    monthUsd: 0,
+    limitUsd: 0,
+    reached: false,
+  });
+  assert.deepEqual(spendState(-3, -1), { monthUsd: 0, limitUsd: 0, reached: false });
+  // The same words wherever the stop is shown, with what to do about it.
+  const message = spendStopMessage({ limitUsd: 2500 });
+  assert.match(
+    message,
+    /^Claude is stopped: this month's estimated cost reached your limit of \$2,500\./,
   );
+  assert.match(message, /Raise the limit in Settings to go on, or wait for next month\.$/);
 });
 
-test('the ceiling for one pull counts the look at the page only while it is on, and nothing without Claude', () => {
-  const off = pullCeiling(outlook(), false)!;
-  const on = pullCeiling(outlook(), true)!;
-  close(off.total, off.search);
-  close(on.total, on.search + on.look);
-  close(off.search, (150_000 * 5 + (24_000 + 128_000) * 20) / 1_000_000);
-  // A model that may write more in one reply raises it.
-  assert.ok(
-    pullCeiling(outlook({ search: { ...searchTokens, perCall: 256_000 } }), false)!.search > off.search,
-  );
-  // Without a key or a model the queue cannot call Claude: the most it can cost is nothing.
-  assert.equal(pullCeiling(outlook({ available: false }), true)!.total, 0);
-  // A model the price list does not know costs an unknown amount, not nothing.
-  assert.equal(pullCeiling(outlook({ prices: {} }), true), undefined);
-  assert.equal(pullCeiling(outlook(), true, 'model-b'), undefined);
+test('a model the price list does not know costs an unknown amount, not nothing', () => {
+  assert.deepEqual(priceOf(outlook()), price);
+  assert.equal(priceOf(outlook({ prices: {} })), undefined);
+  assert.equal(priceOf(outlook(), 'model-b'), undefined);
   // A name that is not a model ID is not looked up on the object's prototype.
-  assert.equal(pullCeiling(outlook(), true, 'constructor'), undefined);
+  assert.equal(priceOf(outlook(), 'constructor'), undefined);
+  const enough = outlook({ history: { pulls: 40, helped: 2, estCostUsd: 0.8 } });
+  assert.equal(likelyFor(25, { ...enough, prices: {} }), undefined);
 });
 
-test('the likely cost waits for enough history and never exceeds the ceiling', () => {
-  const ceiling = pullCeiling(outlook(), false)!;
+test('the likely cost waits for enough history', () => {
   const few = outlook({ history: { pulls: HISTORY_MIN - 1, helped: 3, estCostUsd: 9 } });
   assert.equal(averagePerPull(few), undefined);
-  assert.deepEqual(Object.keys(project(10, few, ceiling)), ['ceilingUsd']);
+  assert.equal(likelyFor(10, few), undefined);
 
   const enough = outlook({ history: { pulls: 40, helped: 2, estCostUsd: 0.8 } });
   close(averagePerPull(enough)!, 0.02);
-  const projection = project(25, enough, ceiling);
-  close(projection.ceilingUsd!, 25 * ceiling.total);
-  close(projection.likelyUsd!, 25 * 0.02);
-  // An average dearer than the current limits allow is capped by them.
-  const dear = outlook({ history: { pulls: 10, helped: 10, estCostUsd: 1000 } });
-  close(project(3, dear, ceiling).likelyUsd!, 3 * ceiling.total);
-  assert.deepEqual(project(5, enough, undefined), {}, 'no price, no amounts');
+  close(likelyFor(25, enough)!, 25 * 0.02);
+  assert.equal(likelyFor(0, enough), 0);
+  assert.equal(likelyFor(-4, enough), 0);
 });
 
 const target: Target = {
@@ -153,15 +129,17 @@ test('the queue adds up what was spent and projects only the pulls still to run'
     [true, true, false, false, false, false],
     'a stopped pull runs again only when the user retries it',
   );
-  const ceiling = pullCeiling(outlook(), true)!;
-  const q = queueOutlook(jobs, outlook(), ceiling);
+  const q = queueOutlook(jobs, outlook());
   close(q.spent.estCostUsd, 0.34);
   assert.equal(q.spent.tokens, 59_100);
   assert.equal(q.spent.unpricedTokens, 100);
   assert.equal(q.spent.running, true);
   assert.equal(q.remaining, 2);
-  close(q.ceilingUsd!, 2 * ceiling.total);
-  assert.equal(q.likelyUsd, undefined);
+  assert.equal(q.likelyUsd, undefined, 'too few finished pulls to project from');
+  assert.ok(!('ceilingUsd' in q), 'no pull has a ceiling of its own: the month’s limit bounds it');
+  // With history, the two pulls still to run are projected at its rate.
+  const known = outlook({ history: { pulls: 40, helped: 2, estCostUsd: 0.8 } });
+  close(queueOutlook(jobs, known).likelyUsd!, 2 * 0.02);
   assert.deepEqual(
     q.working.map((j) => j.status),
     ['searching'],
@@ -174,7 +152,7 @@ test('the queue adds up what was spent and projects only the pulls still to run'
     ...jobs,
     ...jobs.slice(0, 3).map((j) => ({ ...j, planId: 'p2', itemId: randomUUID() })),
   ];
-  const again = queueOutlook(shared, outlook(), ceiling);
+  const again = queueOutlook(shared, outlook());
   assert.deepEqual(again.spent, q.spent);
   assert.equal(again.remaining, 2);
   assert.equal(again.working.length, 1);
@@ -341,6 +319,32 @@ test('a run on a model with no listed price is an unknown cost, never a free one
   close(history.estCostUsd, 0.1);
 });
 
+test('the month’s spending counts every run begun in the month, and survives deleting all content', (t) => {
+  const db = workspace(t).open();
+  const account = db.addAccount('Engineering');
+  const { job } = approved(db, account, '40.2');
+  const month = now().slice(0, 7) + '-01';
+  assert.deepEqual(db.monthSpend(month), { input: 0, output: 0, estCostUsd: 0 });
+  // A queue run, a request of the user's own, and one on a model with no listed price.
+  claudeRun(db, { jobId: job.id });
+  claudeRun(db, { kind: 'request', usage: { ...claudeRun(db, {}).usage, estCostUsd: 1.5 } });
+  claudeRun(db, {
+    model: 'model-without-a-price',
+    usage: { iterations: 1, input: 5_000, output: 300, cacheRead: 0, cacheWrite: 0, estCostUsd: 0 },
+  });
+  // A run from an earlier month is not this month's spending.
+  claudeRun(db, { createdAt: '2020-01-15T00:00:00.000Z', updatedAt: '2020-01-15T00:00:00.000Z' });
+  const spent = db.monthSpend(month);
+  close(spent.estCostUsd, 0.1 + 0.1 + 1.5);
+  assert.equal(spent.input, 3 * 4_500 + 5_000);
+  assert.equal(spent.output, 3 * 200 + 300);
+  assert.equal(spendState(spent.estCostUsd, 1).reached, true);
+  assert.equal(spendState(spent.estCostUsd, 2).reached, false);
+  // Deleting all content keeps what was spent, so it cannot be used to reset the limit.
+  db.clearContent();
+  close(db.monthSpend(month).estCostUsd, 1.7);
+});
+
 test('a section two plans ask for is one pull, and its Claude cost is counted once', (t) => {
   const db = workspace(t).open();
   const account = db.addAccount('Engineering');
@@ -351,7 +355,7 @@ test('a section two plans ask for is one pull, and its Claude cost is counted on
   const rows = db.jobs().filter((j) => j.id === first.job.id);
   assert.equal(rows.length, 2, 'listed once for each plan');
   close(spentOn(rows).estCostUsd, 0.1);
-  const q = queueOutlook(rows, outlook(), pullCeiling(outlook(), false));
+  const q = queueOutlook(rows, outlook());
   close(q.spent.estCostUsd, 0.1);
   assert.equal(q.remaining, 1);
 });

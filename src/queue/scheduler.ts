@@ -58,8 +58,16 @@ export interface SchedulerDeps {
    * Throws why it did not find the section. Asked at most once per job.
    */
   lookAtPage?: (job: Job, signal: AbortSignal) => Promise<string | undefined>;
-  /** Whether the user allowed the screenshot fallback, to say so on a pull it could have helped. */
+  /**
+   * Whether the screenshot fallback is on. When the user turned it off, a pull it could have helped
+   * says so.
+   */
   visualFallback?: () => boolean;
+  /**
+   * Why nothing may call Claude now, when the month's spending limit is reached. A pull is then
+   * not searched or looked for, and stays free to be when it is retried after the limit is raised.
+   */
+  claudeStopped?: () => string | undefined;
   now?: () => number;
   setTimer?: (fn: () => void, ms: number) => unknown;
   clearTimer?: (handle: unknown) => void;
@@ -340,7 +348,13 @@ export class Scheduler {
               ? 'verification_failed'
               : undefined;
         const checkpoint = store.jobCheckpoint(job.id);
-        if (reason === 'not_found' && this.deps.findPage && !checkpoint.searched) {
+        // The kill switch: at the month's spending limit Claude is not asked, and the pull says so.
+        const unasked =
+          reason === 'not_found' || reason === 'layout_changed'
+            ? this.deps.claudeStopped?.()
+            : undefined;
+        if (unasked) message += ' ' + unasked;
+        if (!unasked && reason === 'not_found' && this.deps.findPage && !checkpoint.searched) {
           // The catalog and the numbering convention both missed. Let Claude search the contents once.
           store.jobCheckpoint(job.id, { searched: true });
           store.run(
@@ -381,6 +395,13 @@ export class Scheduler {
             this.deps.changed();
             continue;
           }
+          // The limit was reached while it searched: the search did not run its course, and may
+          // again once the user has raised the limit and retries the pull.
+          const stoppedMeanwhile = this.deps.claudeStopped?.();
+          if (stoppedMeanwhile) {
+            store.jobCheckpoint(job.id, { searched: false });
+            message += ' ' + stoppedMeanwhile;
+          }
           const restarts = Number(checkpoint.searchRestarts ?? 0);
           if ((cutShort || controller.signal.aborted || !this.enabled()) && restarts < SEARCH_RESTARTS) {
             // The search did not run its course: the user took the window, pulling was stopped, or
@@ -393,6 +414,8 @@ export class Scheduler {
           }
         }
         if (
+          !unasked &&
+          !this.deps.claudeStopped?.() &&
           (reason === 'not_found' || reason === 'layout_changed') &&
           this.deps.lookAtPage &&
           // A whole chapter cannot be pointed at within one look, and a page that read as far less
@@ -432,6 +455,10 @@ export class Scheduler {
             if (lookError instanceof BlockedError && stopsAccount.includes(lookError.reason)) {
               reason = lookError.reason;
               message = this.deps.sanitize(lookError);
+            } else if (this.deps.claudeStopped?.()) {
+              // The limit was reached while it looked. It may look again after a retry.
+              store.jobCheckpoint(job.id, { looked: false });
+              message += ' ' + this.deps.claudeStopped();
             } else
               message += ' Looking at the page did not find it either: ' + this.deps.sanitize(lookError);
           }

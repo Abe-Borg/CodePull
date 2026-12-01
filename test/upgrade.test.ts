@@ -80,7 +80,11 @@ test('a workspace made by 0.1.3 opens with its accounts, plans, queue, library a
   assert.ok(!('acceptedTerms' in stored), 'the old notice key is gone from what is stored');
   assert.equal(settings.stalenessDays, 90);
   assert.equal(settings.autoRefreshStale, true);
-  assert.equal(settings.visualFallback, false);
+  // What this version chooses for the user applies to a workspace that never stored it.
+  assert.equal(settings.visualFallback, true);
+  assert.equal(settings.spendLimitUsd, 200);
+  assert.equal(settings.model, '');
+  assert.deepEqual(settings.budgets, { requestIterations: 40, planIterations: 60, maxPlanItems: 60 });
   assert.equal(db.get('paused', false), true, 'a paused queue stays paused');
 });
 

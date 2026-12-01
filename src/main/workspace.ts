@@ -7,15 +7,17 @@ import JSZip from 'jszip';
 import { z } from 'zod';
 import {
   createRuntime,
-  limitsFor,
+  effortFor,
   listModels,
   loadAgentAssets,
-  pickModel,
+  type ModelRole,
   publicApiError,
+  resolveModel,
   sanitizeError,
   type AgentAssets,
   type AgentRuntime,
 } from '../agent';
+import { type SpendState, spendState, spendStopMessage } from '../agent/budget';
 import type { RunRecord } from '../agent/services';
 import { ElectronViewDriver, pacedDriver, type SitePolicy } from '../browser/driver';
 import { Pacing, systemClock, type Clock } from '../browser/pacing';
@@ -217,6 +219,7 @@ export class Workspace implements Omit<Bridge, 'subscribe'> {
       findPage: (job, signal) => this.findPage(job, signal),
       lookAtPage: (job, signal) => this.lookAtPage(job, signal),
       visualFallback: () => store.settings().visualFallback,
+      claudeStopped: () => this.claudeStopped(),
       signIn: (accountId, signal) => this.signInAgain(accountId, signal),
     });
     this.agent = createAgentServices({
@@ -246,6 +249,7 @@ export class Workspace implements Omit<Bridge, 'subscribe'> {
       clientFactory: options.clientFactory as never,
       assets: this.assets,
       models: () => store.models(),
+      spend: () => this.spend(),
     });
     this.driver.on({
       done: (accountId) => {
@@ -311,16 +315,16 @@ export class Workspace implements Omit<Bridge, 'subscribe'> {
    * confirm the page, pull and save. Returns the saved pull when it is the unit that was asked for.
    */
   private async findPage(job: Job, signal: AbortSignal): Promise<string | undefined> {
-    const settings = this.store.settings();
     if (!(await this.apiKey())) return;
-    if (!this.store.models().some((m) => m.id === settings.model)) return;
+    const model = this.modelFor('agent');
+    if (!model || this.spend().reached) return;
     const t = job.target;
     const { runId, done } = this.runtime.start({
       kind: 'fallback_nav',
       // Names the unit and its scope: a whole chapter is not a section with the chapter's number.
       userText: pageSearchRequest(t),
       options: { accountId: job.accountId, includeDocx: false, forceRefresh: true },
-      model: settings.model,
+      model,
       jobId: job.id,
     });
     this.log('queue', 'fallback_nav.started', {}, { jobId: job.id, runId });
@@ -350,7 +354,7 @@ export class Workspace implements Omit<Bridge, 'subscribe'> {
     return;
   }
   /**
-   * The screenshot fallback, when the user allowed it: Claude looks at the page and points to
+   * The screenshot fallback, unless the user turned it off: Claude looks at the page and points to
    * where the section starts and ends; CodePull reads the text from the page between those points,
    * checks it like any capture, and saves it marked for review. Returns the saved pull, or nothing
    * when the fallback is off or cannot run. Throws why it did not find the section.
@@ -359,8 +363,9 @@ export class Workspace implements Omit<Bridge, 'subscribe'> {
     const settings = this.store.settings();
     if (!settings.visualFallback) return;
     const key = await this.apiKey();
-    const model = this.store.models().find((m) => m.id === settings.model);
-    if (!key || !model) return;
+    const modelId = this.modelFor('agent');
+    const model = this.store.models().find((m) => m.id === modelId);
+    if (!key || !model || this.spend().reached) return;
     const accountId = job.accountId;
     const account = this.store.account(accountId);
     const t = captureTarget(job.target);
@@ -379,7 +384,7 @@ export class Workspace implements Omit<Bridge, 'subscribe'> {
       kind: 'fallback_nav',
       status: 'running',
       request: 'Look at the page for § ' + t.section + ' of ' + t.codeId + ' ' + t.edition,
-      model: settings.model,
+      model: model.id,
       messages: [],
       log: [{ at, text: 'Claude is looking at the page for § ' + t.section + '.' }],
       result: { pullIds: [], jobIds: [job.id] },
@@ -415,8 +420,10 @@ export class Workspace implements Omit<Bridge, 'subscribe'> {
         return lookForSection({
           client:
             (this.options.clientFactory as ((k: string) => never) | undefined)?.(key) ?? clientFor(key),
-          model: settings.model,
+          model: model.id,
           modelInfo: model,
+          effort: effortFor(model, this.assets.modelDefaults.look.effort),
+          spend: () => this.spend(),
           secrets: [key, ...this.sitePasswords.values()],
           pricing: this.assets.pricing,
           target: t,
@@ -630,16 +637,62 @@ export class Workspace implements Omit<Bridge, 'subscribe'> {
       dismissed: dismissed.has(r.id),
     };
   }
-  async state(): Promise<State> {
-    const usage = this.store.one(
-      'SELECT SUM(input_tokens+cache_read_tokens+cache_write_tokens) i,SUM(output_tokens) o,SUM(est_cost_usd) c FROM agent_runs WHERE created_at>=?',
-      now().slice(0, 7) + '-01',
+  /**
+   * The first day of the month now (UTC), as the start of what the spending limit counts. By the
+   * same clock that dates each run, so a run always falls in the month it was begun in.
+   */
+  private monthStart() {
+    return now().slice(0, 7) + '-01';
+  }
+  /**
+   * The month's estimated Claude cost against the user's limit. Read before every call to Claude,
+   * by every kind of work: while `reached` is true nothing is sent.
+   */
+  private spend(): SpendState {
+    return spendState(
+      this.store.monthSpend(this.monthStart()).estCostUsd,
+      this.store.settings().spendLimitUsd,
     );
+  }
+  /** Why nothing may call Claude now, when the month's spending limit is reached. */
+  private claudeStopped(): string | undefined {
+    const spend = this.spend();
+    return spend.reached ? spendStopMessage(spend) : undefined;
+  }
+  private freshened = false;
+  /**
+   * A model list saved by a version that did not record effort levels is read once more from
+   * Anthropic, right before a request that is about to call it anyway. Without the levels a plan
+   * would run at a lower effort than the model offers. Quiet: on any failure the saved list stays.
+   */
+  private async freshenModels() {
+    // Once for each start of the app: a model that reports no levels would ask every time.
+    if (this.freshened || !this.store.models().some((m) => m.effort && !m.efforts?.length)) return;
+    this.freshened = true;
+    try {
+      await this.key('models');
+    } catch {
+      // The request goes on with the list as saved.
+    }
+  }
+  /** The model a kind of work uses: the user's pick, or the automatic choice. Empty when none. */
+  private modelFor(role: ModelRole): string {
+    const settings = this.store.settings();
+    return resolveModel(
+      role,
+      role === 'planner' ? settings.plannerModel : settings.model,
+      this.store.models(),
+      this.assets.modelDefaults,
+    );
+  }
+  async state(): Promise<State> {
+    const usage = this.store.monthSpend(this.monthStart());
     const settings = this.store.settings();
     const models = this.store.models();
     const hasKey = !!(this.memoryKey || existsSync(this.keyFile));
-    const search = limitsFor('fallback_nav', settings);
-    const selected = models.find((m) => m.id === settings.model);
+    const model = this.modelFor('agent');
+    const spend = this.spend();
+    const automatic = (role: ModelRole) => resolveModel(role, '', models, this.assets.modelDefaults);
     return {
       accounts: this.store.accounts().map((a) => ({
         ...a,
@@ -658,33 +711,19 @@ export class Workspace implements Omit<Bridge, 'subscribe'> {
       models,
       hasKey,
       keyStorage: (await this.encryption()) ? 'OS-encrypted storage' : 'Memory for this session',
-      usage: {
-        input: Number(usage?.i ?? 0),
-        output: Number(usage?.o ?? 0),
-        estCostUsd: Number(usage?.c ?? 0),
-      },
+      usage,
       claude: {
-        model: settings.model,
+        model,
+        plannerModel: this.modelFor('planner'),
+        automatic: { model: automatic('agent'), plannerModel: automatic('planner') },
         prices: Object.fromEntries(
           models
             .filter((m) => Object.hasOwn(this.assets.pricing, m.id))
             .map((m) => [m.id, this.assets.pricing[m.id]!]),
         ),
         // The same conditions `findPage` and `lookAtPage` check before they call Claude.
-        available: hasKey && !!selected,
-        search: {
-          inputTokens: search.tokens!.input,
-          outputTokens: search.tokens!.output,
-          // A search's request asks for the model's whole output, as `runtime.ts` sends it.
-          perCall: selected?.maxOutputTokens ?? search.fallbackTokensPerCall,
-        },
-        look: {
-          inputTokens: VISUAL_LIMITS.inputTokens,
-          // Each step asks for at most this, as `lookForSection` sends it.
-          outputTokens:
-            VISUAL_LIMITS.actions *
-            Math.min(selected?.maxOutputTokens ?? VISUAL_LIMITS.maxTokens, VISUAL_LIMITS.maxTokens),
-        },
+        available: hasKey && !!model && !spend.reached,
+        spend,
         history: this.store.claudeHistory(),
       },
       version: app.getVersion(),
@@ -740,14 +779,13 @@ export class Workspace implements Omit<Bridge, 'subscribe'> {
         this.memoryKey = undefined;
       } else this.memoryKey = key;
     }
-    this.store.setModels(models, (role, available) =>
-      pickModel(role, available, this.assets.modelDefaults),
-    );
+    this.store.setModels(models);
     this.changed();
   }
   async settings(patch: Parameters<Bridge['settings']>[0]) {
     const values = settingsPatch.parse(patch);
     const models = this.store.models();
+    // An empty pick is the automatic choice.
     for (const model of [values.model, values.plannerModel])
       if (model && !models.some((m) => m.id === model)) throw Error('Select a model your key can use.');
     this.store.set('preferences', mergeSettings(this.store.settings(), values));
@@ -1038,12 +1076,14 @@ export class Workspace implements Omit<Bridge, 'subscribe'> {
       this.changed();
       return run.id;
     }
-    const settings = this.store.settings();
     if (!(await this.apiKey()))
       throw Error('Add your Anthropic API key in Settings, or enter an exact section.');
-    const model = req.mode === 'project' ? settings.plannerModel || settings.model : settings.model;
-    if (!this.store.models().some((m) => m.id === model))
-      throw Error('Refresh models in Settings and select a model your key can use.');
+    await this.freshenModels();
+    const model = this.modelFor(req.mode === 'project' ? 'planner' : 'agent');
+    if (!model)
+      throw Error('No Claude model is available to your API key. Choose Refresh models in Settings.');
+    const stopped = this.claudeStopped();
+    if (stopped) throw Error(stopped);
     const previous = req.previousPlanId ? this.store.plan(req.previousPlanId) : undefined;
     if (previous && previous.status !== 'draft') throw Error('Only a draft can be revised.');
     const { runId, done } = this.runtime.start({

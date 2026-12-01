@@ -23,6 +23,13 @@ waiting are still waiting, each on its own account, and run by themselves unless
 queue. Requests you made to Claude in 0.1 are closed and not listed. The plans they drafted are kept.
 If 0.1 was waiting on a question, ask again from **New request**.
 
+This version chooses the settings for you, and moves an install that already exists to them once,
+on its first start: both models go to **Automatic** (the newest Claude Opus your key offers, also if
+you had picked another); step limits and the plan size that still held the earlier defaults move to
+the new ones; **Let Claude look at the page** is turned on; and a monthly spending limit of $200 is
+set. Pacing, text sharing and everything else you set stay as they were. All of it can be changed
+under **Settings → Show advanced settings**.
+
 ## The layout
 
 The left side has six screens.
@@ -78,16 +85,32 @@ the one that new requests start with.
 
 ### 2. Add an Anthropic API key (optional)
 
-Open **Settings → Claude**, paste the key and choose **Save key**. The app asks Anthropic which models
-the key can use and lists them. Pick a **Model for requests** and a **Model for project plans**, or
-keep the ones chosen for you.
+Open **Settings**, paste the key and choose **Save key**. That is the whole setup. The app picks the
+Claude model for you, the newest Claude Opus your key offers, for requests and for project plans,
+and the page says which it is. Every other setting has a value already.
 
 Without a key, everything works except plain-language requests, project plans and the screenshot
 fallback.
 
-In the same section, **Let Claude look at the page when CodePull cannot find a section on it** is off.
-Turn it on if you want Claude to find sections the reader cannot place; see
-[When Claude looks at the page](#when-claude-looks-at-the-page).
+### 3. Look at the spending limit (optional)
+
+The Settings page shows one more thing: **Monthly spending limit for Claude**, in US dollars, $200
+to begin with. When this month's estimated cost reaches it, every call to Claude stops: requests,
+plans and the queue's own. Nothing calls Claude again until you raise the limit or the next month
+begins. Pulls that need no help from Claude carry on. Set it to what you are comfortable with, or
+to 0 for no limit, and choose **Save settings**. See [The spending limit](#the-spending-limit).
+
+### Everything else is chosen for you
+
+**Show advanced settings** opens the rest: the models, what Claude may see from a page, the step
+limits, pacing, the library, diagnostics and deleting data. CodePull has chosen values that work,
+and you do not need to change any of them. Two are worth knowing about:
+
+- **Let Claude look at the page when CodePull cannot find a section on it** is on. When the reader
+  cannot place a section, the app sends Claude screenshots of that page, which show code text. Turn
+  it off if you do not want that; see [When Claude looks at the page](#when-claude-looks-at-the-page).
+- **Model for requests** and **Model for project plans** say **Automatic**, with the model that
+  stands for. Pick another from the list if you want one.
 
 ## Ask for a section
 
@@ -171,10 +194,14 @@ The request shows what is happening, one line at a time, and how many steps and 
 page. You can leave: the pull keeps running in the queue. Once the request has ended, **×** puts its
 panel away.
 
-A request has a limit on its steps (14 by default; 24 for a project plan). A step is one call to
-Claude: it reads what its tools found so far and decides what to do next. Tokens are not capped. At
-the step limit, or after 15 minutes of work, the request stops and asks whether to continue with
-another allowance of the same size. You can change the step limits in **Settings → Claude**.
+A request has a limit on its steps (40; 60 for a project plan), high enough that an ordinary
+request never reaches it. A step is one call to Claude: it reads what its tools found so far and
+decides what to do next. Tokens are not capped. At the step limit, or after 60 minutes of work, the
+request stops and asks whether to continue with another allowance of the same size. The step limits
+are under **Settings → Show advanced settings**.
+
+If the request stops and says **Claude is stopped**, this month's spending limit was reached. Raise
+it in **Settings**, then choose **Continue**. See [The spending limit](#the-spending-limit).
 
 When it finishes you get a summary: what was pulled, from which code, edition and jurisdiction, when,
 and anything that was blocked. **Open pull** shows the section. **Edit and start again** puts the
@@ -411,10 +438,9 @@ page that is already open is still pulled, because it needs no page load.
 ### What Claude costs
 
 Most pulls cost nothing in Claude. Claude is asked about a pull only when the app cannot find its
-page: first to search the code's contents, then, if **Let Claude look at the page** is on, to look at
-the page. Unlike your own requests, both have fixed token budgets that no setting changes, so one
-pull can cost only so much: with Claude Sonnet 5.5 and the look on, about $4.55 at most. If a search
-uses up its budget, the pull stops for you like one CodePull could not find.
+page: first to search the code's contents, then, unless you turned **Let Claude look at the page**
+off, to look at the page. Neither has a token limit. The search has 24 steps and the look 40; if
+either runs out, the pull stops for you like one CodePull could not find.
 
 While pulls are waiting or running, the **Claude cost** panel shows three figures, which update as
 each of Claude's replies comes in:
@@ -422,18 +448,40 @@ each of Claude's replies comes in:
 - **Spent so far**: what Claude has cost on these pulls, and the tokens.
 - **Likely for the rest**: the pulls still to run, at what Claude cost per pull over your last 200
   finished pulls. It appears once 10 have finished.
-- **At most for the rest**: the pulls still to run, each at the most Claude can cost on one pull.
+- **Left under your limit**: your monthly spending limit less what Claude has cost this month, for
+  all of its work. This is the most Claude can still cost this month.
 
 The panel covers every plan and request with pulls still open. Filter the queue by plan to see one
 plan's figures. While Claude works on a pull, a line under the figures names it and shows its cost so
 far, and the same line appears on the pull. A pull Claude was asked about keeps its cost, and each
-plan's progress line shows its total. **Claude settings** opens Settings, where the line under the
-limits shows the most one pull can cost with the model and the look switch as you choose them.
+plan's progress line shows its total. **Claude settings** opens Settings, where the spending limit
+is.
 
 These are estimates from the price list in the app, not a bill. If the list has no price for your
 model, amounts show as unknown, and so does work Claude already did on such a model (or "over" the
 part that had a price). Without an API key the queue never calls Claude: a pull it cannot find
 stops and waits for you, and the panel says so.
+
+### The spending limit
+
+The monthly spending limit in **Settings** is a kill switch for everything Claude does. Before each
+call to Claude the app adds up what Claude has cost since the first of the month. Once that reaches
+your limit:
+
+- No call to Claude is made, for a request, a plan, the queue's search for a page or a look at a
+  page.
+- A request or plan that was working stops before its next step and asks. Raise the limit and choose
+  **Continue**, or **Stop**.
+- A new request or plan does not start, and says why. An exact section or a page address still
+  works: those never use Claude.
+- The queue keeps pulling what it can read by itself. A pull it cannot place stops with **Claude is
+  stopped** in its reason. After you raise the limit, **Retry** asks Claude as usual.
+- The top bar says **Claude stopped at your limit**.
+
+It lifts when you raise the limit and save, or when the next month begins. The call that carries the
+month past the limit finishes, so the month can end a little above it. The cost is the app's
+estimate from its price list; a model with no listed price counts as nothing. **Delete all content**
+keeps the month's usage, so it does not reset the limit.
 
 ### Pulls that need attention
 
@@ -445,8 +493,8 @@ A pull that stops shows a reason and the buttons that deal with it.
 | Subscription needed | Check the subscription. **Retry** once it is sorted |
 | Human check | Complete the check yourself in the account window. Then **Resume account**, and **Resume** on the banner |
 | Asked to slow down | Wait. Then **Resume account**, and **Resume** on the banner |
-| Section not found | Check the number. Or start a new request with the page address. With **Let Claude look at the page** on, Claude has already tried to find it on a screenshot |
-| Page not recognised | **Capture by hand**. Consider saving a page outline and exporting diagnostics. The stop says when turning on **Let Claude look at the page** could help; then choose **Retry** |
+| Section not found | Check the number. Or start a new request with the page address. Claude has already searched for the page and, unless you turned **Let Claude look at the page** off, tried to find the section on a screenshot. If the reason says **Claude is stopped**, raise the spending limit in **Settings**, then **Retry** |
+| Page not recognised | **Capture by hand**. Consider saving a page outline and exporting diagnostics. If you turned **Let Claude look at the page** off, the stop says when it could help; turn it on, then choose **Retry** |
 | Check failed | The page was read, but the PDF or Word document made from it did not read back the same, so nothing was saved. The pull names the document, the page, the block and the character that differ, never the text. **Retry** reads the same page and ends the same way: it helps only after an update. Export diagnostics from **Settings → Advanced** and send them with the message |
 | Network problem | **Retry** |
 | Failed: "The page did not answer CodePull" | The page loaded but was too busy to be read, or never finished loading. **Retry** loads it afresh; if it repeats, look at the page in the account window |
@@ -565,8 +613,9 @@ banner** in the account window's toolbar, so the banner on record is one you poi
 
 ## When Claude looks at the page
 
-**Settings → Claude → Let Claude look at the page when CodePull cannot find a section on it** is off
-until you turn it on. Screenshots show code text, and they go to the Anthropic API.
+**Let Claude look at the page when CodePull cannot find a section on it** is on unless you turn it
+off, under **Settings → Show advanced settings**. Screenshots show code text, and they go to the
+Anthropic API: turn it off if you do not want that.
 
 With it on, when a pull's page cannot be read, or its section cannot be placed, the app shows Claude a
 screenshot of the page with numbered marks: red on text blocks, blue on links. Claude points at
@@ -577,14 +626,14 @@ section's text from the page between the two marks, with the same checks as a ca
 The account window appears without taking the focus while this happens, and hides again afterwards.
 
 A section found this way is saved with **Needs review** and a note: compare where it starts and ends
-with the page before relying on it. If Claude cannot find the section in 15 steps, or within 100,000
-input tokens, the pull stops with Claude's one-line reason. It also stops, with a reason, if Claude
-answers a step without pointing at anything, or reaches its output limit for one step. What the look
+with the page before relying on it. If Claude cannot find the section in 40 steps, the pull stops with Claude's one-line reason. It
+also stops, with a reason, if Claude answers a step without pointing at anything, or when this
+month's spending limit is reached. What the look
 cost shows on the pull and in the queue's **Claude cost** panel.
 
 ## Starting over
 
-**Settings → Advanced** has two ways to start over.
+**Settings → Show advanced settings → Data and diagnostics** has two ways to start over.
 
 - **Delete all content** deletes every pull and document, every plan, the pull queue, every request
   and the activity log. Your settings, API key, accounts, saved passwords and sign-ins stay, and so
@@ -631,6 +680,8 @@ version's number and, like any web request, your network address. It sends nothi
   differently. Once one pull from a code looks right, the rest are read the same way.
 - **Leave the pacing alone.** It is set to what one careful person does. Lower it if you like. There
   is rarely a reason to raise it.
+- **Leave the advanced settings alone unless you have a reason.** They are chosen to work. The one
+  setting worth a look is the monthly spending limit.
 - **Use the page address when in doubt.** It removes any question about which page is meant.
 - **Read `GAPS.md` before handing a bundle to anyone.**
 - **Treat the plan as a starting list.** It tells you what to read, not what the code requires.

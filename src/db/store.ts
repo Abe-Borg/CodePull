@@ -201,26 +201,19 @@ export class Store {
       : [];
   }
   /**
-   * Save the model list. A role whose saved choice is no longer offered falls back to `pick`,
-   * which reads the shipped role defaults. No model ID is fixed in source.
+   * Save the model list. A model the user picked by hand that is no longer offered goes back to
+   * automatic (an empty pick), which follows the shipped role defaults. No model ID is fixed in
+   * source, and none is written here: the automatic choice is worked out when it is used.
    */
-  setModels(
-    models: Model[],
-    pick: (role: 'agent' | 'planner', available: Model[]) => string = () => '',
-  ) {
+  setModels(models: Model[]) {
     const settings = this.settings();
-    const offered = (id: string) => models.some((m) => m.id === id);
-    const choose = (current: string, role: 'agent' | 'planner') => {
-      if (offered(current)) return current;
-      const preferred = models.length ? pick(role, models) : '';
-      return offered(preferred) ? preferred : (models[0]?.id ?? '');
-    };
+    const keep = (current: string) => (models.some((m) => m.id === current) ? current : '');
     this.tx(() => {
       this.set('models', models);
       this.set('preferences', {
         ...settings,
-        model: choose(settings.model, 'agent'),
-        plannerModel: choose(settings.plannerModel, 'planner'),
+        model: keep(settings.model),
+        plannerModel: keep(settings.plannerModel),
       });
     });
   }
@@ -593,6 +586,18 @@ export class Store {
       const claude = readSpend(r);
       return claude ? { ...job, claude } : job;
     });
+  }
+  /**
+   * What Claude has cost in the runs begun since `monthStart` (the first day of the month, as an
+   * ISO date), by the price list. The month's spending limit is checked against this, and it is the
+   * same figure the top bar shows. Runs are kept when content is deleted, so it survives that.
+   */
+  monthSpend(monthStart: string): { input: number; output: number; estCostUsd: number } {
+    const r = this.one(
+      'SELECT SUM(input_tokens+cache_read_tokens+cache_write_tokens) i,SUM(output_tokens) o,SUM(est_cost_usd) c FROM agent_runs WHERE created_at>=?',
+      monthStart,
+    );
+    return { input: Number(r?.i ?? 0), output: Number(r?.o ?? 0), estCostUsd: Number(r?.c ?? 0) };
   }
   /**
    * The last finished pulls, newest first: how many there were, how many Claude was asked to help

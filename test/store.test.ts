@@ -1,7 +1,16 @@
 import test, { type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  cpSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { RUN_FACTS_PREFIX, Store, exactKey, now, type StoredResult } from '../src/db/store';
@@ -47,35 +56,136 @@ function workspace(t: TestContext) {
     },
   };
 }
-test('the model list is whatever the key offers, and a role falls back to the shipped preference', (t) => {
+test('the model list is whatever the key offers, and no model is written as the user’s pick', (t) => {
   const setup = workspace(t);
   const offered = ['model-b', 'model-a', 'model-c'].map((id) => ({
     id,
     name: id,
     maxOutputTokens: 64000,
   }));
-  const prefer = (role: 'agent' | 'planner') => (role === 'agent' ? 'model-a' : 'model-c');
-  setup.db.setModels(offered, prefer);
+  setup.db.setModels(offered);
   assert.deepEqual(
     setup.db.models().map((m) => m.id),
     ['model-b', 'model-a', 'model-c'],
   );
+  // Automatic is an empty pick. Saving the list does not turn it into a model.
+  assert.equal(setup.db.settings().model, '');
+  assert.equal(setup.db.settings().plannerModel, '');
+  // A pick by hand the key still offers is kept; one it no longer offers goes back to automatic.
+  setup.db.set('preferences', { ...setup.db.settings(), model: 'model-a', plannerModel: 'model-c' });
+  setup.db.setModels(offered.slice(0, 2));
   assert.equal(setup.db.settings().model, 'model-a');
-  assert.equal(setup.db.settings().plannerModel, 'model-c');
-  // A saved choice the key still offers is kept; one it no longer offers is replaced.
-  setup.db.setModels(offered.slice(0, 2), prefer);
-  assert.equal(setup.db.settings().model, 'model-a');
-  assert.equal(setup.db.settings().plannerModel, 'model-b');
+  assert.equal(setup.db.settings().plannerModel, '');
   const db = setup.reopen();
   assert.equal(db.models().length, 2);
   db.setModels([]);
   assert.equal(db.settings().model, '');
 });
+test('an install that already exists moves to the values CodePull now chooses, once', (t) => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'codepull-chosen-'));
+  const file = path.join(dir, 'workspace.sqlite');
+  const all = path.resolve('src/db/migrations');
+  const before = path.join(dir, 'before');
+  mkdirSync(before);
+  for (const script of readdirSync(all))
+    if (parseInt(script) < 10) cpSync(path.join(all, script), path.join(before, script));
+  const opened: Store[] = [];
+  const open = (migrations: string) => {
+    const store = new Store(file, migrations);
+    opened.push(store);
+    return store;
+  };
+  t.after(() => {
+    for (const store of opened)
+      try {
+        store.db.close();
+      } catch {
+        // Closed by the test already.
+      }
+    rmSync(dir, { recursive: true, force: true });
+  });
+  // What the previous version stored: every value, the earlier defaults among them.
+  const earlier = {
+    model: 'model-the-app-picked',
+    plannerModel: 'model-the-app-picked-for-plans',
+    stalenessDays: 30,
+    autoRefreshStale: true,
+    keepVersions: 3,
+    textSharing: 'excerpts',
+    visualFallback: false,
+    pacing: { minDelaySec: 20, jitterSec: 8, maxPerHour: 40, maxPerDay: 250 },
+    budgets: { requestIterations: 14, planIterations: 24, maxPlanItems: 30 },
+    showBrowser: true,
+    includeAdoptionTable: false,
+  };
+  const old = open(before);
+  old.set('preferences', earlier);
+  old.db.close();
+
+  const db = open(all);
+  const s = db.settings();
+  // Both models are automatic: the app cannot tell its own pick from the user's.
+  assert.equal(s.model, '');
+  assert.equal(s.plannerModel, '');
+  // The earlier defaults give way to the new ones.
+  assert.deepEqual(s.budgets, { requestIterations: 40, planIterations: 60, maxPlanItems: 60 });
+  assert.equal(s.visualFallback, true);
+  assert.equal(s.spendLimitUsd, 200);
+  // Everything the user chose is as it was. Pacing is never touched.
+  assert.equal(s.stalenessDays, 30);
+  assert.equal(s.autoRefreshStale, true);
+  assert.equal(s.textSharing, 'excerpts');
+  assert.equal(s.showBrowser, true);
+  assert.equal(s.pacing.minDelaySec, 20);
+
+  // Only once: what the user sets afterwards stays through every later start.
+  db.set('preferences', {
+    ...s,
+    model: 'model-by-hand',
+    visualFallback: false,
+    budgets: { requestIterations: 14, planIterations: 24, maxPlanItems: 30 },
+  });
+  db.db.close();
+  const again = open(all).settings();
+  assert.equal(again.model, 'model-by-hand');
+  assert.equal(again.visualFallback, false);
+  assert.deepEqual(again.budgets, { requestIterations: 14, planIterations: 24, maxPlanItems: 30 });
+});
+test('step limits the user changed by hand survive the move to the new defaults', (t) => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'codepull-chosen-'));
+  const file = path.join(dir, 'workspace.sqlite');
+  const all = path.resolve('src/db/migrations');
+  const before = path.join(dir, 'before');
+  mkdirSync(before);
+  for (const script of readdirSync(all))
+    if (parseInt(script) < 10) cpSync(path.join(all, script), path.join(before, script));
+  const old = new Store(file, before);
+  old.set('preferences', {
+    visualFallback: true,
+    budgets: { requestIterations: 9, planIterations: 24, maxPlanItems: 12 },
+  });
+  old.db.close();
+  const db = new Store(file, all);
+  t.after(() => {
+    db.db.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  assert.deepEqual(db.settings().budgets, {
+    requestIterations: 9,
+    planIterations: 60,
+    maxPlanItems: 12,
+  });
+  assert.equal(db.settings().visualFallback, true);
+});
 test('rule_R15_pacing_enforced_below_agent: saved settings are clamped to the hard limits', (t) => {
   const { db } = workspace(t);
   assert.ok(!('acceptedTerms' in db.settings()), 'there is no notice to accept');
   assert.equal(db.settings().textSharing, 'outline');
-  assert.equal(db.settings().visualFallback, false, 'no screenshot goes to Claude by default');
+  // The owner's decision, 1 December 2026: looking at the page is on unless the user turns it
+  // off. What Claude may see as text stays at outlines.
+  assert.equal(db.settings().visualFallback, true);
+  assert.equal(db.settings().spendLimitUsd, 200, 'a spending limit is set from the start');
+  assert.equal(db.settings().model, '', 'the model is chosen for the user');
   assert.deepEqual(db.settings().pacing, {
     minDelaySec: 12,
     jitterSec: 8,
@@ -94,7 +204,8 @@ test('rule_R15_pacing_enforced_below_agent: saved settings are clamped to the ha
       activeWorkers: 50,
     },
     budgets: { maxPlanItems: 500, requestIterations: 1000 },
-    visualFallback: 'yes',
+    visualFallback: 'no',
+    spendLimitUsd: -50,
     stalenessDays: 30,
   });
   const s = db.settings();
@@ -109,8 +220,13 @@ test('rule_R15_pacing_enforced_below_agent: saved settings are clamped to the ha
     [6, 120, 600, 500, 4],
   );
   assert.equal(s.budgets.maxPlanItems, 60);
-  assert.equal(s.budgets.requestIterations, 40);
-  assert.equal(s.visualFallback, false, 'a stored value of the wrong kind is not a yes');
+  assert.equal(s.budgets.requestIterations, 200);
+  assert.equal(
+    s.visualFallback,
+    true,
+    'a stored value of the wrong kind is not read: the default stands',
+  );
+  assert.equal(s.spendLimitUsd, 200, 'a limit that is not an amount is not read either');
   assert.equal(s.stalenessDays, 30);
   // Settings from the version with an access-mode switch are read without it.
   db.set('preferences', {

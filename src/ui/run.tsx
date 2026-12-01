@@ -171,7 +171,10 @@ export function RunPanel({
               </div>
             )}
             {question.kind === 'budget' && (
-              <p className="hint">You can change these limits in Settings, under Claude.</p>
+              <p className="hint">
+                You can change these limits in Settings: the monthly spending limit, and the step limits
+                under the advanced settings.
+              </p>
             )}
           </form>
         )}
