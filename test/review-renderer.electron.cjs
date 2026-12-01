@@ -1157,9 +1157,8 @@ async function exercise() {
     // The month's spending limit is a kill switch. With the month's estimate at the limit, nothing
     // calls Claude: the top bar and the form say so, a request does not start, and a pull by
     // section number still does. Raising the limit lifts it.
-    store.run(
-      'UPDATE agent_runs SET est_cost_usd=est_cost_usd+5 WHERE id=(SELECT id FROM agent_runs ORDER BY created_at DESC LIMIT 1)',
-    );
+    const thisMonth = new Date().toISOString().slice(0, 7);
+    store.run('UPDATE claude_months SET est_cost_usd=est_cost_usd+5 WHERE month=?', thisMonth);
     await ws.settings({ spendLimitUsd: 5 });
     assert.equal((await ws.state()).claude.spend.reached, true);
     assert.equal((await ws.state()).claude.available, false);
@@ -1186,9 +1185,7 @@ async function exercise() {
       t.expect(['Claude is stopped.', 'of your $5.00 limit']);
     });
     assert.equal(claude.state.calls.length, sentBeforeStop, 'nothing was sent past the limit');
-    store.run(
-      'UPDATE agent_runs SET est_cost_usd=est_cost_usd-5 WHERE id=(SELECT id FROM agent_runs ORDER BY created_at DESC LIMIT 1)',
-    );
+    store.run('UPDATE claude_months SET est_cost_usd=est_cost_usd-5 WHERE month=?', thisMonth);
     await ws.settings({ spendLimitUsd: spendLimit.initial });
     assert.equal((await ws.state()).claude.spend.reached, false);
     await ui(async () => {

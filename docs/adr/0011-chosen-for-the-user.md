@@ -99,12 +99,17 @@ that screenshots of code text go to Anthropic while it is on.
 
 - **`Settings.spendLimitUsd`**: whole US dollars for one calendar month, 0 to 100,000, $200 by
   default, 0 for no limit. It is the one value on the short Settings page.
-- **What it counts.** The estimated cost of every Claude run begun since the first of the month
-  (UTC), from `agent_runs` (`Store.monthSpend`): the same figure the top bar shows. Runs save their
-  usage after every reply, so the figure is current to the last reply of every run.
+- **What it counts.** The estimated cost of every reply recorded in the calendar month (UTC), from
+  `claude_months` (`Store.monthSpend`; migration 0011): the same figure the top bar shows. A run
+  saves its usage after every reply, and `runs.save` adds what the save added to the month it is
+  recorded in. Counting a run by the month it began, as the top bar did until now, would have let a
+  run paused in one month and continued in the next go on uncounted. Runs recorded before the table
+  count in the month they began.
 - **Where it is checked: before every call to Claude, in both loops.** `runtime.ts` reads
-  `deps.spend()` before a run starts and before each model call; `visual.ts` before each step. While
-  it is reached nothing is sent, by any kind of work.
+  `deps.spend()` before a run starts and before each model call, a call sent again after a reply
+  that could not be read included; what the interrupted reply had cost is saved first, so the
+  check sees it. `visual.ts` reads it before each step. While it is reached nothing is sent, by any
+  kind of work.
 - **What happens to work in hand.** A tool-loop run suspends with a `budget` question whose text is
   the stop message. Continue checks again: still reached, it asks again and sends nothing; raised,
   the run goes on and no step allowance is used up (`Header.spendStop`). A run nobody watches is
@@ -132,7 +137,7 @@ that screenshots of code text go to Anthropic while it is on.
   is priced, and a test keeps it so; a model picked by hand may not be.
 - **It is not Anthropic's limit.** A workspace spend limit in the Anthropic Console is the hard one.
   This one stops the app from calling.
-- **Deleting all content does not reset it.** Runs are kept for the month's totals.
+- **Deleting all content does not reset it.** `claude_months` is not content.
 
 ## Why
 

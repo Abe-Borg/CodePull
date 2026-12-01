@@ -244,8 +244,11 @@ the screens are told, so the figures move while the queue runs.
 to Claude ([decision 11](adr/0011-chosen-for-the-user.md)).
 
 - `Workspace.spend()` is `spendState(Store.monthSpend(first of the month), limit)`: the estimated
-  cost of every run begun this month, from `agent_runs`, against the limit.
-- It is read before a run starts and before each model call in `runtime.ts` (`RuntimeDeps.spend`),
+  cost of every reply recorded this month, from `claude_months`, against the limit. `runs.save`
+  adds what each save added to a run's usage to the month of the save, so a run continued in a
+  later month counts there.
+- It is read before a run starts and before each model call in `runtime.ts` (`RuntimeDeps.spend`;
+  `heldAtSpendLimit`, also before a request is sent again, after its partial usage is saved),
   before each step in `visual.ts` (`VisualDeps.spend`), and before `findPage`, `lookAtPage` and
   `startRun` begin anything.
 - Reached: a tool-loop run suspends with a `budget` question (`Header.spendStop`; Continue checks

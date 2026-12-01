@@ -802,11 +802,14 @@ It lifts when you raise the limit and save, or when the next month begins. Set i
 What to know about it:
 
 - **The limit is checked before each call, not during one.** The call that carries the month past the
-  limit finishes, so the month can end a little above it: by one reply.
+  limit finishes, so the month can end a little above it: by one reply. A reply that failed part-way
+  is counted for what it had cost, and is not asked for again past the limit.
 - **It is an estimate.** The app prices each reply from `assets/pricing.json`. Your Anthropic account
   shows what you are charged. A model with no price in that list counts as nothing, so the limit
   cannot stop work on such a model. Every model CodePull chooses by itself has a price.
-- **The month is the calendar month in UTC**, counted by when each piece of work began.
+- **The month is the calendar month in UTC.** Each of Claude's replies counts in the month it was
+  recorded, so a request begun at the end of one month and continued in the next counts in each for
+  what it cost there.
 - **Delete all content keeps the month's usage**, so it does not reset the limit.
 
 ## Settings

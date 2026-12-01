@@ -345,6 +345,67 @@ test('the month’s spending counts every run begun in the month, and survives d
   close(db.monthSpend(month).estCostUsd, 1.7);
 });
 
+test('a run continued in a later month counts each reply in the month it was recorded', (t) => {
+  const db = workspace(t).open();
+  const usage = (estCostUsd: number, output: number) => ({
+    iterations: 1,
+    input: 1_000,
+    output,
+    cacheRead: 0,
+    cacheWrite: 0,
+    estCostUsd,
+  });
+  // Begun, and paused for an answer, at the end of one month.
+  const run = claudeRun(db, {
+    kind: 'request',
+    status: 'awaiting_user',
+    createdAt: '2026-11-30T23:50:00.000Z',
+    updatedAt: '2026-11-30T23:55:00.000Z',
+    usage: usage(0.4, 200),
+  });
+  close(db.monthSpend('2026-11-01').estCostUsd, 0.4);
+  assert.equal(db.monthSpend('2026-12-01').estCostUsd, 0);
+  // Continued in the next: what it adds is that month's spending, and the limit sees it.
+  db.runs.save({ ...run, updatedAt: '2026-12-01T00:10:00.000Z', usage: usage(3.4, 900) });
+  close(db.monthSpend('2026-11-01').estCostUsd, 0.4);
+  close(db.monthSpend('2026-12-01').estCostUsd, 3);
+  assert.equal(db.monthSpend('2026-12-01').output, 700);
+  assert.equal(spendState(db.monthSpend('2026-12-01').estCostUsd, 3).reached, true);
+  // Saving it again with nothing new adds nothing, and a smaller figure takes nothing away.
+  db.runs.save({ ...run, updatedAt: '2026-12-02T00:00:00.000Z', usage: usage(3.4, 900) });
+  db.runs.save({ ...run, updatedAt: '2026-12-02T00:00:00.000Z', usage: usage(1, 100) });
+  close(db.monthSpend('2026-12-01').estCostUsd, 3);
+  // The run itself still carries its whole cost, for the pull and the plan it worked for.
+  close(db.runs.get(run.id)!.usage.estCostUsd, 1);
+});
+
+test('runs recorded before each reply was dated count in the month they began', (t) => {
+  const w = workspace(t);
+  const before = path.join(w.dir, 'before');
+  mkdirSync(before);
+  for (const script of readdirSync(path.resolve('src/db/migrations')))
+    if (parseInt(script) < 11)
+      cpSync(path.join(path.resolve('src/db/migrations'), script), path.join(before, script));
+  const old = w.open(before);
+  const insert = (id: string, at: string, cost: number) =>
+    old.run(
+      `INSERT INTO agent_runs(id,kind,status,request_text,messages_json,model,input_tokens,output_tokens,cache_read_tokens,est_cost_usd,created_at,updated_at)
+       VALUES(?,'request','complete','x','[]','model-a',1000,200,3000,?,?,?)`,
+      id,
+      cost,
+      at,
+      at,
+    );
+  insert('october', '2026-10-09T10:00:00.000Z', 2);
+  insert('november-a', '2026-11-03T10:00:00.000Z', 0.5);
+  insert('november-b', '2026-11-28T10:00:00.000Z', 0.25);
+  old.db.close();
+  const db = w.open();
+  assert.deepEqual(db.monthSpend('2026-11-01'), { input: 8_000, output: 400, estCostUsd: 0.75 });
+  assert.deepEqual(db.monthSpend('2026-10-01'), { input: 4_000, output: 200, estCostUsd: 2 });
+  assert.deepEqual(db.monthSpend('2026-12-01'), { input: 0, output: 0, estCostUsd: 0 });
+});
+
 test('a section two plans ask for is one pull, and its Claude cost is counted once', (t) => {
   const db = workspace(t).open();
   const account = db.addAccount('Engineering');

@@ -136,9 +136,11 @@ original plan and any signed-in notes stay out of the repository (see `.gitignor
   goes in circles is its steps and its working time. What bounds the money is
   `Settings.spendLimitUsd`, a kill switch: a new place that calls Claude reads the spend state
   (`Workspace.spend`, passed as `spend` to the runtime and to `lookForSection`) before each request
-  and sends nothing while it is reached, or the limit stops being true. Never reset or skip it for a
-  kind of work, and keep what was spent when content is deleted (`Store.monthSpend` counts
-  `agent_runs`, which `clearContent` keeps).
+  and sends nothing while it is reached, or the limit stops being true. That includes a request sent
+  again after a failure: save what the failed attempt cost, then check. Never reset or skip it for a
+  kind of work. The month's spending is `claude_months`, which `runs.save` adds to as a run's usage
+  grows; record a Claude call's usage through `runs.save` and it is counted. That table is not
+  content: `clearContent` must keep it.
 - **Saved site passwords:** page programs in `src/sites/upcodes/sign-in.ts` take field names only;
   `test/security.test.ts` checks it. Focus a field with `evaluate(…, { afterLoad: true })`: `typeInto`
   refuses a page that is still loading. Sign-in uses `ctx.driver.openSignIn` and `ctx.driver.pace` so

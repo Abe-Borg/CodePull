@@ -119,6 +119,32 @@ test('the month’s spending limit is a kill switch: nothing is sent while it is
     assert.ok(!done.log.some((line) => /another allowance/.test(line.text)), kind);
   }
 
+  // A request that failed part-way is not sent again past the limit. What the interrupted reply
+  // already cost is recorded at once, so the month's spending counts it before anything is sent.
+  const dropped = () => [
+    { error: Error('The connection dropped.'), partial: { input_tokens: 0, output_tokens: 1_000 } },
+    'Done on the second attempt.',
+  ];
+  const tight = harness();
+  const recorded = () => tight.runs.list(50).reduce((sum, run) => sum + run.usage.estCostUsd, 0);
+  const once = scriptedClient(dropped());
+  // 1,000 output tokens of the test model cost $0.01: past a limit of half a cent.
+  const cut = await createRuntime(
+    tight.deps(once, { spend: () => spendState(recorded(), 0.005) }),
+  ).start(request('CEC 2022 695.3')).done;
+  assert.equal(once.calls.length, 1, 'the failed request was sent again past the limit');
+  assert.equal(cut.status, 'awaiting_user');
+  assert.match(cut.question?.text ?? '', /Claude is stopped/);
+  assert.equal(cut.usage.output, 1_000);
+  assert.equal(tight.runs.get(cut.id)!.usage.output, 1_000, 'the partial usage was recorded');
+  // Below the limit, the same failure is sent again as before.
+  const twice = scriptedClient(dropped());
+  const retried = await createRuntime(
+    harness().deps(twice, { spend: () => spendState(0.01, 200) }),
+  ).start(request('CEC 2022 695.3')).done;
+  assert.equal(twice.calls.length, 2);
+  assert.equal(retried.status, 'complete');
+
   // No limit set: nothing stops, however much was spent.
   const free = scriptedClient([[lookup('a')], 'Done.']);
   const open = await createRuntime(

@@ -413,15 +413,43 @@ export function createRuntime(deps: RuntimeDeps): AgentRuntime {
     return checked.def.progress(checked.args as never);
   }
 
-  /** One model call. Re-issues a turn whose streamed tool input could not be parsed. */
+  /**
+   * The kill switch: at the month's spending limit the run stops and waits, and nothing is sent.
+   * True when it did. Asked before every request, a request sent again included.
+   */
+  function heldAtSpendLimit(state: Live): boolean {
+    const spend = deps.spend?.();
+    if (!spend?.reached) return false;
+    state.header.spendStop = true;
+    suspend(
+      state,
+      {
+        text: spendStopMessage(spend) + ' Then choose Continue.',
+        options: ['Continue', 'Stop'],
+        allowFreeText: false,
+        kind: 'budget',
+      },
+      'Reached the spending limit for this month. Waiting for your decision.',
+    );
+    return true;
+  }
+
+  /**
+   * One model call. Re-issues a turn whose streamed tool input could not be parsed. Resolves to
+   * nothing when the month's spending limit was reached before it could be sent again: the run is
+   * then waiting for the user.
+   */
   async function request(
     state: Live,
     client: Anthropic,
     body: StreamParams,
     pricing: ReturnType<AgentDeps['pricing']>,
-  ): Promise<Anthropic.Beta.BetaMessage> {
+  ): Promise<Anthropic.Beta.BetaMessage | undefined> {
     const signal = state.controller.signal;
     for (let attempt = 0; ; attempt++) {
+      // A request sent again is a request: the limit may have been reached by the attempt before
+      // it, or by other work meanwhile.
+      if (attempt > 0 && heldAtSpendLimit(state)) return undefined;
       const { fallbacks: _fallbacks, betas: _betas, ...plain } = body;
       const params = state.header.fallbacksOff ? (plain as StreamParams) : body;
       let stream: ReturnType<typeof client.beta.messages.stream> | undefined;
@@ -429,9 +457,13 @@ export function createRuntime(deps: RuntimeDeps): AgentRuntime {
         stream = client.beta.messages.stream(params, { signal });
         return await stream.finalMessage();
       } catch (error) {
-        // An interrupted stream can still carry usage the provider bills.
+        // An interrupted stream can still carry usage the provider bills. It is recorded at once,
+        // so the month's spending counts it before anything else is sent.
         const partial = stream?.currentMessage?.usage;
-        if (partial) state.run.usage = addUsage(state.run.usage, partial, state.run.model, pricing);
+        if (partial) {
+          state.run.usage = addUsage(state.run.usage, partial, state.run.model, pricing);
+          persist(state);
+        }
         if (signal.aborted) throw error;
         if (
           error instanceof Anthropic.BadRequestError &&
@@ -494,20 +526,7 @@ export function createRuntime(deps: RuntimeDeps): AgentRuntime {
         );
       header.sharing = sharing;
       // The kill switch: at the month's spending limit nothing is sent, whatever the run is for.
-      const spend = deps.spend?.();
-      if (spend?.reached) {
-        header.spendStop = true;
-        return suspend(
-          state,
-          {
-            text: spendStopMessage(spend) + ' Then choose Continue.',
-            options: ['Continue', 'Stop'],
-            allowFreeText: false,
-            kind: 'budget',
-          },
-          'Reached the spending limit for this month. Waiting for your decision.',
-        );
-      }
+      if (heldAtSpendLimit(state)) return;
       const stop: BudgetStop | undefined = budgetStop(
         run.usage,
         limits,
@@ -540,6 +559,7 @@ export function createRuntime(deps: RuntimeDeps): AgentRuntime {
       };
       scanOutbound(body, secrets);
       const message = await request(state, client, body, pricing);
+      if (!message) return;
       run.usage = addUsage(run.usage, message.usage, run.model, pricing);
       run.usage.iterations += 1;
       if (message.stop_reason === 'refusal') return finish(state, 'failed', refusalMessage);
