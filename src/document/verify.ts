@@ -428,6 +428,169 @@ function repeatedHead(lines: string[], heads: string[], expectedRest: string): n
   return 0;
 }
 
+/**
+ * What a document prints as one text, with where each table cell's own text lies in it. Nothing
+ * when the pieces do not add up to `expected` exactly, which no ordinary text does.
+ */
+export function cellRegions(tree: SectionTree, includeAdoptionTable: boolean, expected: string) {
+  const regions: { start: number; end: number; table?: string }[] = [];
+  let text = '';
+  const add = (piece: string, table?: string) => {
+    const normal = normalizeForCompare(piece);
+    if (!normal) return;
+    if (text) text += ' ';
+    regions.push({ start: text.length, end: text.length + normal.length, table });
+    text += normal;
+  };
+  add(tree.meta.headerLine);
+  for (const b of exportBlocks(tree, includeAdoptionTable)) {
+    if (b.type === 'gap') add('· · ·');
+    else if (b.type === 'table') {
+      if (b.caption) add(b.caption);
+      for (const row of [...b.header, ...b.rows]) for (const c of row) add(c.text, b.id);
+    } else for (const line of flattenBlock(b)) add(line);
+  }
+  return text === expected ? regions : undefined;
+}
+
+/** How many times the second reading may go back to a line it could have read another way. */
+const SPLIT_ROW_TURNS = 20_000;
+
+/**
+ * Read the pages again, allowing for one thing the plain reading cannot follow: a table row
+ * taller than a page. Such a row is cut across pages with its cells side by side, so a page
+ * prints the first part of one cell and then the first part of the next, and the following page
+ * prints the rest of each. Every character of every cell is there, in order, but not in the order
+ * of the text, where a cell is whole before the next begins. The same holds for a cell that spans
+ * several rows and runs over a page.
+ *
+ * So a cell of a table may be left unfinished where the next line begins the table's next cell.
+ * What is left of it must then go on at the top of the next page, before anything else of that
+ * page, and so on every page after until it is finished: a page that holds none of it, while it
+ * is unfinished, is refused, so no later row is ever read before the rest of an earlier one.
+ * Nothing else is allowed: every printed line must be the very text that is expected at one of
+ * those places, a cell is never taken up again on the page it was left on, and at the end
+ * nothing may be left over on either side.
+ *
+ * Two cells can hold the same line, and such a line can then be read as either's. Each way is
+ * followed, the plainest first, until one reads every page to the end; each obeys every rule
+ * above, so this accepts nothing more, and only stops a correct document being refused for the
+ * way it was first read. Resolves to how many cells were read across a page break, or to nothing
+ * when the pages do not read as the text this way either.
+ */
+export function readSplitRows(
+  pages: string[][],
+  heads: string[],
+  expected: string,
+  regions: { start: number; end: number; table?: string }[],
+): number | undefined {
+  /** What is left of a cell: the page it was left on or last set aside on, and the last page it had a line of. */
+  interface Left {
+    start: number;
+    end: number;
+    page: number;
+    took: number;
+  }
+  /** Where the reading stands: the line in hand (or none, and the next to fetch), and what was read. */
+  interface Standing {
+    page: number;
+    index: number;
+    line: string;
+    pos: number;
+    left: Left[];
+    split: number;
+  }
+  /** Where `line` ends if it is the text expected at `at`, within `limit`. A line break may stand for a space. */
+  const fits = (line: string, at: number, limit: number) => {
+    const from = at > 0 && expected[at] === ' ' ? at + 1 : at;
+    return from + line.length <= limit && expected.startsWith(line, from) ? from + line.length : -1;
+  };
+  /** The unfinished table cell `pos` is in, and the cell after it when that is of the same table. */
+  const cellAt = (pos: number) => {
+    let low = 0,
+      high = regions.length - 1;
+    while (low < high) {
+      const mid = (low + high + 1) >> 1;
+      if (regions[mid]!.start <= pos) low = mid;
+      else high = mid - 1;
+    }
+    const cell = regions[low];
+    const following = regions[low + 1];
+    return cell?.table && cell.start <= pos && pos < cell.end && following?.table === cell.table
+      ? { cell, following }
+      : undefined;
+  };
+  /** Every way to read on from `s`, the plainest first; none when it cannot be; a number at the end. */
+  const ways = (s: Standing): Standing[] | number => {
+    let { page, index, line } = s;
+    while (!line) {
+      const lines = pages[page];
+      if (!lines) return s.pos === expected.length && !s.left.length && s.split ? s.split : [];
+      if (index < lines.length) line = lines[index++]!;
+      else {
+        page++;
+        const next = pages[page];
+        index = next ? repeatedHead(next, heads, expected.slice(s.pos)) : 0;
+      }
+    }
+    const here = { ...s, page, index, line };
+    // What an earlier page left of a cell comes first on a later one.
+    const which = s.left.findIndex((rest) => rest.page < page);
+    if (which >= 0) {
+      const rest = s.left[which]!;
+      const without = s.left.filter((other) => other !== rest);
+      const instead = (now: Left) => s.left.map((other) => (other === rest ? now : other));
+      const out: Standing[] = [];
+      const end = fits(line, rest.start, rest.end);
+      if (end >= 0) {
+        const more = end < rest.end;
+        out.push({
+          ...here,
+          line: '',
+          left: more ? instead({ ...rest, start: end, took: page }) : without,
+        });
+      } else {
+        // The last line of two cells can stand on one baseline, and is then read as one line:
+        // the end of this cell, a space, and what belongs to the next.
+        const from = expected[rest.start] === ' ' ? rest.start + 1 : rest.start;
+        const tail = expected.slice(from, rest.end);
+        if (tail && line.startsWith(tail + ' '))
+          out.push({ ...here, line: line.slice(tail.length + 1), left: without });
+      }
+      // Its part of this page is over, and it is not taken up again here. A cell that has had no
+      // line of this page is never passed over: nothing is read before the rest of it.
+      if (rest.took === page) out.push({ ...here, left: instead({ ...rest, page }) });
+      return out;
+    }
+    const out: Standing[] = [];
+    const end = fits(line, s.pos, expected.length);
+    if (end >= 0) out.push({ ...here, line: '', pos: end });
+    // Inside a table cell, the line may begin the table's next cell instead.
+    const at = cellAt(s.pos);
+    const begun = at ? fits(line, at.following.start, expected.length) : -1;
+    if (at && begun >= 0)
+      out.push({
+        ...here,
+        line: '',
+        pos: begun,
+        split: s.split + 1,
+        left: [...s.left, { start: s.pos, end: at.cell.end, page, took: page }],
+      });
+    return out;
+  };
+  const others: Standing[] = [];
+  let turns = 0;
+  let standing: Standing | undefined = { page: 0, index: 0, line: '', pos: 0, left: [], split: 0 };
+  while (standing) {
+    const next = ways(standing);
+    if (typeof next === 'number') return next;
+    for (let i = next.length - 1; i > 0; i--) others.push(next[i]!);
+    if (!next.length && ++turns > SPLIT_ROW_TURNS) return undefined;
+    standing = next[0] ?? others.pop();
+  }
+  return undefined;
+}
+
 export async function verifyPdf(bytes: Buffer, tree: SectionTree, includeAdoptionTable = false) {
   const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs');
   const task = pdfjs.getDocument({ data: new Uint8Array(bytes), useSystemFonts: false, verbosity: 0 });
@@ -486,7 +649,15 @@ export async function verifyPdf(bytes: Buffer, tree: SectionTree, includeAdoptio
         actual += printed;
       }
     }
-    const result = checkText(actual, expected);
+    let result: ReturnType<typeof checkText> = checkText(actual, expected);
+    // The plain reading failed. A table row taller than a page is printed in another order than
+    // the text, every character of it all the same: read the pages once more with that allowed.
+    let cellsAcrossPages: number | undefined;
+    if (!result.ok) {
+      const regions = cellRegions(tree, includeAdoptionTable, expected);
+      cellsAcrossPages = regions && readSplitRows(pages, heads, expected, regions);
+      if (cellsAcrossPages) result = { ok: true };
+    }
     const images = pictures(tree, includeAdoptionTable);
     const imagesOk = painted === images;
     const footerOk = !footerPage;
@@ -502,6 +673,8 @@ export async function verifyPdf(bytes: Buffer, tree: SectionTree, includeAdoptio
         footerOk,
         ...(footerPage && { footerPage }),
         ...((images || !imagesOk) && { images, imagesPrinted: painted }),
+        // Cells of a table row taller than a page, read across the page break that cuts them.
+        ...(cellsAcrossPages && { cellsAcrossPages }),
       },
       pageCount: pdf.numPages,
     };

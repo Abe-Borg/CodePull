@@ -6,6 +6,8 @@ import { z } from 'zod';
 import JSZip from 'jszip';
 import { describeVerification } from '../src/document/review';
 import {
+  cellRegions,
+  readSplitRows,
   UNPRINTED,
   VerificationError,
   explainFailure,
@@ -315,6 +317,161 @@ test('a failed check says which document, which block, which page and which char
     [last.id, 'paragraph', 'space', 'end'],
   );
   assert.ok(!JSON.stringify(check.details).includes('Zzz'));
+});
+test('a table row cut across pages reads cell by cell, and only that', async () => {
+  const { tree } = await reference;
+  const doc: SectionTree = {
+    ...tree,
+    blocks: [
+      tree.blocks[0]!,
+      {
+        id: 't',
+        depth: 0,
+        type: 'table',
+        caption: 'Table 1 Samples',
+        header: [[{ text: 'Left' }, { text: 'Right' }]],
+        rows: [
+          [{ text: 'a1 a2 a3 a4 a5 a6' }, { text: 'b1 b2 b3 b4 b5 b6' }],
+          [{ text: 'c1' }, { text: 'd1' }],
+        ],
+      },
+      { id: 'p', depth: 0, type: 'paragraph', variant: 'body', text: 'After.', spans: [] },
+    ],
+  };
+  const first = tree.blocks[0]!;
+  const heading = first.type === 'heading' ? first.marker + ' ' + first.text : '';
+  const before = [tree.meta.headerLine, heading, 'Table 1 Samples', 'Left Right'].map(
+    normalizeForCompare,
+  );
+  const expected = [...before, 'a1 a2 a3 a4 a5 a6 b1 b2 b3 b4 b5 b6', 'c1 d1', 'After.'].join(' ');
+  const regions = cellRegions(doc, false, expected)!;
+  assert.ok(regions, 'the cells add up to the text');
+  const heads = ['Left Right'];
+  const read = (...pages: string[][]) => readSplitRows(pages, heads, expected, regions);
+
+  // The row cut over two pages: part of each cell on each, the header rows repeated.
+  assert.equal(
+    read([...before, 'a1 a2 a3', 'b1 b2 b3'], ['Left Right', 'a4 a5 a6', 'b4 b5 b6', 'c1 d1', 'After.']),
+    1,
+  );
+  // Over three pages.
+  assert.equal(
+    read(
+      [...before, 'a1 a2', 'b1 b2'],
+      ['Left Right', 'a3 a4', 'b3 b4'],
+      ['Left Right', 'a5 a6', 'b5 b6', 'c1 d1', 'After.'],
+    ),
+    1,
+  );
+  // The last lines of both cells on one baseline, read as one line.
+  assert.equal(
+    read([...before, 'a1 a2 a3', 'b1 b2 b3'], ['Left Right', 'a4 a5 a6 b4 b5 b6', 'c1 d1', 'After.']),
+    1,
+  );
+  // One cell ends on the first page; only the other runs on.
+  assert.equal(
+    read([...before, 'a1 a2 a3', 'b1 b2 b3 b4 b5 b6'], ['Left Right', 'a4 a5 a6', 'c1 d1', 'After.']),
+    1,
+  );
+
+  // Refused: text read in order needs no second reading, so this one has nothing to say.
+  assert.equal(
+    read([...before, 'a1 a2 a3 a4 a5 a6', 'b1 b2 b3 b4 b5 b6', 'c1 d1', 'After.']),
+    undefined,
+  );
+  // A cell left unfinished and taken up again on the same page.
+  assert.equal(
+    read([...before, 'a1 a2 a3', 'b1 b2 b3 b4 b5 b6', 'a4 a5 a6', 'c1 d1', 'After.']),
+    undefined,
+  );
+  // The rest of a cell never printed.
+  assert.equal(
+    read([...before, 'a1 a2 a3', 'b1 b2 b3'], ['Left Right', 'b4 b5 b6', 'c1 d1', 'After.']),
+    undefined,
+  );
+  // The rest printed after something else of the later page.
+  assert.equal(
+    read([...before, 'a1 a2 a3', 'b1 b2 b3 b4 b5 b6'], ['Left Right', 'c1 d1', 'a4 a5 a6', 'After.']),
+    undefined,
+  );
+  // The rest printed a page late, after the next row: no row is read before the rest of an earlier one.
+  assert.equal(
+    read([...before, 'a1 a2 a3', 'b1 b2 b3 b4 b5 b6'], ['Left Right', 'c1 d1'], ['a4 a5 a6', 'After.']),
+    undefined,
+  );
+  // Nor is a page of the other cell alone read while the first is unfinished.
+  assert.equal(
+    read(
+      [...before, 'a1 a2 a3', 'b1 b2'],
+      ['Left Right', 'b3 b4'],
+      ['Left Right', 'a4 a5 a6', 'b5 b6', 'c1 d1', 'After.'],
+    ),
+    undefined,
+  );
+  // A word that is not the text's.
+  assert.equal(
+    read([...before, 'a1 a2 a3', 'b1 b2 b3'], ['Left Right', 'a4 a5 a7', 'b4 b5 b6', 'c1 d1', 'After.']),
+    undefined,
+  );
+  // The cells the other way round on the page.
+  assert.equal(
+    read([...before, 'b1 b2 b3', 'a1 a2 a3'], ['Left Right', 'b4 b5 b6', 'a4 a5 a6', 'c1 d1', 'After.']),
+    undefined,
+  );
+  // Text outside a table is never read this way.
+  assert.equal(
+    read([
+      ...before.slice(0, 1),
+      before[2]!,
+      before[1]!,
+      ...before.slice(3),
+      'a1 a2 a3 a4 a5 a6 b1 b2 b3 b4 b5 b6',
+      'c1 d1',
+      'After.',
+    ]),
+    undefined,
+  );
+  // Two cells that hold the same line: a line can be read as either cell's, and the first way
+  // tried must not decide. Regions are given directly; the pieces are joined by single spaces.
+  const laid = (...pieces: (string | [string])[]) => {
+    let text = '';
+    const places: { start: number; end: number; table?: string }[] = [];
+    for (const piece of pieces) {
+      const [words, table] = typeof piece === 'string' ? [piece, undefined] : [piece[0], 't'];
+      if (text) text += ' ';
+      places.push({ start: text.length, end: text.length + words.length, table });
+      text += words;
+    }
+    return (...pages: string[][]) => readSplitRows(pages, [], text, places);
+  };
+  const same = laid('Head', ['a1 same same same a4'], ['b1 same b3 b4'], 'After.');
+  // The third "same" of the second page is the second cell's, though the first cell could take it.
+  assert.equal(
+    same(['Head', 'a1', 'b1'], ['same', 'same', 'same', 'b3'], ['same', 'a4', 'b4', 'After.']),
+    1,
+  );
+  assert.equal(same(['Head', 'a1', 'b1'], ['same', 'same', 'same', 'b3'], ['same a4 b4', 'After.']), 1);
+  // A line that could go on with its cell begins the next one instead.
+  const begins = laid('Head', ['a1 same a3'], ['same b2'], 'After.');
+  assert.equal(begins(['Head', 'a1', 'same'], ['same', 'a3', 'b2', 'After.']), 1);
+  // Reading a line another way never lets a word go missing or change places.
+  assert.equal(
+    same(['Head', 'a1', 'b1'], ['same', 'same', 'b3'], ['same', 'a4', 'b4', 'After.']),
+    undefined,
+  );
+  assert.equal(
+    same(['Head', 'a1', 'b1'], ['same', 'same', 'same', 'b3'], ['a4', 'same', 'b4', 'After.']),
+    undefined,
+  );
+  // Many cells of the same lines end in an answer, and soon: the ways tried are counted.
+  const many = Array.from({ length: 14 }, (): [string] => [Array(12).fill('same').join(' ')]);
+  const flood = laid('Head', ...many, 'After.');
+  const page = () => Array<string>(40).fill('same');
+  const started = Date.now();
+  assert.equal(flood(['Head', ...page()], page(), page(), [...page(), 'Never.']), undefined);
+  assert.ok(Date.now() - started < 5000, 'the search is bounded');
+  // Text that does not add up from its cells gives no regions to read by.
+  assert.equal(cellRegions(doc, false, expected + ' more'), undefined);
 });
 test('DOCX roundtrip uses literal markers, source cells and exact runs, detects residual text', async () => {
   const { tree } = await reference;

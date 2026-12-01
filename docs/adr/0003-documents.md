@@ -112,10 +112,43 @@ The marker's column now takes the width of its marker, never less than before
 always follows it. An item whose marker fitted prints exactly where it did. Word was never
 affected: its items are a hanging indent with a tab.
 
-Still open, found while testing this: a single table row taller than a whole page. Its cells
-are split across pages side by side, so the PDF reads part of the first cell, then part of the
-second, where the text has the whole first cell first. The check refuses it. No such row has been
-met on a live page.
+## A table row taller than a page
+
+Added 1 December 2026. Found while testing the list markers. A row that is taller than a whole page
+has to be cut, and it is cut with its cells side by side: one page prints the first part of the
+first cell and then the first part of the second, and the next page prints the rest of each. Every
+character of every cell is printed, in order. But the text has the first cell whole before the
+second begins, so the PDF, read page by page, did not read back as the text, and the check refused
+a document that was right. A cell that spans several rows and runs over a page reads the same way.
+
+The row is printed as before. Shrinking it to fit a page would make a long cell unreadable, and
+printing its cells one under the other would not be the table the page shows. What changed is the
+reading (`readSplitRows` in `src/document/verify.ts`), and only as a second reading, after the
+plain one has failed, so every document that passed before is judged exactly as it was:
+
+- A table cell may be left unfinished where the next line begins the same table's next cell.
+- What is left of it must go on at the top of the next page, before anything else of that page,
+  and so on every page after until it is finished. A page that holds none of it while it is
+  unfinished is refused, so no later row is ever read before the rest of an earlier one. (Cells are
+  set from the top, so the rest of a cut cell is always the first thing of its next page.) It is
+  never taken up again on the page it was left on, so a table on one page is read only in its own
+  order.
+- Every printed line must be the very text expected at one of those places. Nothing may be left
+  over at the end, of the pages or of the text.
+- The last lines of two cells may stand on one baseline and come back as one line; that is the end
+  of the one, a space, and the rest of the other.
+- Two cells of a row can hold the same line, and such a line can be read as either's. The reader
+  follows each way, the plainest first, until one reads every page to the end. Every way obeys the
+  rules above, so this accepts nothing more; it only keeps a correct document from being refused
+  for the way a line was first read. The ways tried are counted (`SPLIT_ROW_TURNS`), and a document
+  that runs out of them is refused.
+
+The report then carries `cellsAcrossPages`, a count. The check refuses the same PDF for a text
+with a word changed, with text added to a cell, or with the cells the other way round, and
+`test/fidelity.electron.cjs` holds it to that.
+
+Rejected: comparing the words of a row without regard to order. That would pass a row whose
+cells were printed in the wrong columns.
 
 ## Pagination
 
