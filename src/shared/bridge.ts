@@ -183,10 +183,20 @@ export interface Pull extends PullReview {
   /** Taken off the home screen's recent list by the user. It stays in the library. */
   dismissed: boolean;
 }
+/** A pull removed from the library whose documents are still on disk, in the trash. */
+export interface TrashedPull extends Pull {
+  /** When it was removed. Pulls removed before the trash recorded a time have none. */
+  removedAt?: string;
+}
 /** What a library action did, when there is something to tell the user. */
 export interface LibraryOutcome {
   /** Removing the current pull made this earlier revision of the same section current again. */
   restoredPullId?: string;
+  /**
+   * A pull put back from the trash: `current` when it is the section's current pull again,
+   * `earlier` when a newer pull of the section is current and it came back as an earlier version.
+   */
+  putBack?: 'current' | 'earlier';
 }
 export interface Check {
   id: string;
@@ -363,6 +373,8 @@ export interface State {
   plans: Plan[];
   jobs: Job[];
   pulls: Pull[];
+  /** Removed pulls whose documents are still on disk: the trash. */
+  trash: TrashedPull[];
   settings: Settings;
   paused: boolean;
   hasKey: boolean;
@@ -478,11 +490,14 @@ export interface Bridge {
   importSample(): Promise<string>;
   pull(id: string): Promise<PullDetail>;
   /**
-   * `delete` removes a pull from the library. When it was the current revision of its section and
-   * an earlier revision is kept, that one becomes current again and the answer names it.
+   * `delete` moves a pull to the trash. When it was the current revision of its section and an
+   * earlier revision is kept, that one becomes current again and the answer names it. `putBack`
+   * returns a pull from the trash to the library and says whether it is current again.
+   * `emptyTrash` deletes the documents of every pull in the trash; `prune` deletes those of
+   * earlier versions beyond the number kept, and leaves the trash alone.
    */
   library(
-    action: 'review' | 'delete' | 'refresh' | 'reveal' | 'rerender' | 'prune' | 'emptyTrash',
+    action: 'review' | 'delete' | 'putBack' | 'refresh' | 'reveal' | 'rerender' | 'prune' | 'emptyTrash',
     id: string,
   ): Promise<LibraryOutcome | void>;
   exportPull(id: string, format: 'pdf' | 'docx'): Promise<boolean>;

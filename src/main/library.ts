@@ -429,28 +429,39 @@ export class Library {
       seen.set(key, count);
       if (count > keep) drop.push(String(r.id));
     }
-    for (const id of drop) this.store.run("UPDATE pulls SET status='deleted' WHERE id=?", id);
-    await this.emptyTrash();
+    for (const id of drop)
+      this.store.run("UPDATE pulls SET status='deleted',removed_at=? WHERE id=?", now(), id);
+    // Only the versions dropped here: pulls the user removed stay in the trash until they empty it.
+    await this.emptyTrash(drop);
     return drop.length;
   }
-  /** Delete the documents of removed pulls. Their rows stay so plans and history remain readable. */
-  async emptyTrash() {
-    const rows = this.store.all(
-      "SELECT a.path FROM artifacts a JOIN pulls p ON p.id=a.pull_id WHERE p.status='deleted' " +
-        "UNION SELECT r.old_path FROM reissues r JOIN pulls p ON p.id=r.pull_id WHERE p.status='deleted'",
-    );
-    const folders = new Set<string>();
-    for (const r of rows) folders.add(path.dirname(path.join(this.root, String(r.path))));
-    for (const folder of folders)
-      if (path.resolve(folder).startsWith(path.resolve(this.root) + path.sep))
-        await fs.rm(folder, { recursive: true, force: true }).catch(() => {});
-    this.store.run(
-      "DELETE FROM artifacts WHERE pull_id IN (SELECT id FROM pulls WHERE status='deleted')",
-    );
-    this.store.run(
-      "DELETE FROM reissues WHERE pull_id IN (SELECT id FROM pulls WHERE status='deleted')",
-    );
-    return folders.size;
+  /**
+   * Delete the documents of removed pulls: every pull in the trash, or only those named. Their rows
+   * stay so plans and history remain readable; with no documents, they leave the trash and can no
+   * longer be put back. Resolves to the number of pulls whose documents were deleted.
+   */
+  async emptyTrash(only?: string[]) {
+    const ids = this.store
+      .all("SELECT id FROM pulls WHERE status='deleted'")
+      .map((r) => String(r.id))
+      .filter((id) => !only || only.includes(id));
+    let emptied = 0;
+    for (const id of ids) {
+      const rows = this.store.all(
+        'SELECT path FROM artifacts WHERE pull_id=? UNION SELECT old_path FROM reissues WHERE pull_id=?',
+        id,
+        id,
+      );
+      if (!rows.length) continue;
+      const folders = new Set(rows.map((r) => path.dirname(path.join(this.root, String(r.path)))));
+      for (const folder of folders)
+        if (path.resolve(folder).startsWith(path.resolve(this.root) + path.sep))
+          await fs.rm(folder, { recursive: true, force: true }).catch(() => {});
+      this.store.run('DELETE FROM artifacts WHERE pull_id=?', id);
+      this.store.run('DELETE FROM reissues WHERE pull_id=?', id);
+      emptied++;
+    }
+    return emptied;
   }
   detail(id: string): PullDetail {
     const r = this.store.pullRow(id),

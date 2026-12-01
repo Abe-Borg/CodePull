@@ -7,6 +7,7 @@ import {
   isUserRun,
   openJobs,
   planKind,
+  putBackNotice,
   queueRows,
   removedNotice,
   runToShow,
@@ -187,9 +188,19 @@ test("only the user's requests are requests: the queue's own Claude runs are not
 test('removing a pull says so when the earlier version of its section became current again', () => {
   assert.equal(
     removedNotice({ restoredPullId: 'an-earlier-pull' }),
-    'Pull removed. The earlier version of this section is current again.',
+    'Pull moved to the trash. The earlier version of this section is current again.',
   );
-  // Nothing came back, or nothing to tell: the notice is the one it always was.
-  assert.equal(removedNotice(undefined), 'Pull removed from the library.');
-  assert.equal(removedNotice({}), 'Pull removed from the library.');
+  // Nothing came back, or nothing to tell: the notice says where the pull went.
+  const moved = 'Pull moved to the trash. You can put it back from the Library’s Trash.';
+  assert.equal(removedNotice(undefined), moved);
+  assert.equal(removedNotice({}), moved);
+});
+
+test('putting a pull back says when a newer pull of its section stays current', () => {
+  assert.equal(putBackNotice({ putBack: 'current' }), 'Pull put back in the library.');
+  assert.equal(
+    putBackNotice({ putBack: 'earlier' }),
+    'Pull put back as an earlier version. A newer pull of this section is current.',
+  );
+  assert.equal(putBackNotice(undefined), 'Pull put back in the library.');
 });

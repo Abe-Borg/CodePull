@@ -260,8 +260,9 @@ that comes out unchanged is kept as it was; one that changed replaces it, and th
 as an earlier version. It also repairs: a PDF or Word file that was changed or deleted in the library
 folder is put back as it was verified, after which exports work again.
 
-**Remove** takes a pull out of the library. If it was the current pull of its section and an earlier
-version is kept, that version is current again and the app tells you.
+**Remove** moves a pull to the trash (see [The trash](#the-trash)). If it was the current pull of its
+section and an earlier version is kept, that version is current again and the app tells you. Nothing is
+deleted until you empty the trash, so a pull removed by mistake can be put back.
 
 ## Plan a project
 
@@ -481,8 +482,25 @@ at the top stays until you choose **Resume**.
 - **Search** looks in code names, section numbers and the text itself.
 - **Filters** narrow by jurisdiction and by status.
 - **Export index** saves a spreadsheet of what you hold. It has no code text in it.
-- **Prune history** removes earlier versions beyond the number set in Settings.
-- **Empty trash** deletes the files of pulls you removed.
+- **Prune history** deletes earlier versions beyond the number set in Settings. The current version
+  of every section stays, and the trash is left as it is.
+- **Trash** shows the pulls you removed. The button shows how many there are, as in **Trash (2)**.
+
+### The trash
+
+When you remove a pull, it leaves the library but its PDF and Word files stay on disk. It waits in the
+trash. Open **Trash** in the Library to see each removed pull with its section, jurisdiction, pull date
+and the time you removed it.
+
+- **Put back** returns a pull to the library with its documents as they were. It is the current pull of
+  its section again, unless a newer pull of the same section has been saved since; then it comes back as
+  an earlier version, and the app tells you so.
+- **Empty trash…** asks first, then deletes the PDF and Word files of every pull in the trash. After
+  that they cannot be put back; pull the section again if you need it. Emptying the trash never touches
+  the pulls in your library or files you exported to your own folders, and removed pulls stay readable
+  in plans and history.
+
+If you have never removed a pull, the trash is empty and there is nothing to delete.
 
 ### Combine pulls into one PDF
 

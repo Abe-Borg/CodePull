@@ -21,10 +21,11 @@ import {
   Search,
   ShieldCheck,
   Trash2,
+  Undo2,
   X,
 } from 'lucide-react';
 import { useEffect, useRef, useState, type MouseEvent } from 'react';
-import type { Check, Pull, PullDetail, Target } from '../shared/bridge';
+import type { Check, Pull, PullDetail, Target, TrashedPull } from '../shared/bridge';
 import {
   codeOrder,
   containedIn,
@@ -38,6 +39,7 @@ import {
   isOpen,
   jobStatus,
   plural,
+  putBackNotice,
   readable,
   removedNotice,
   sameTarget,
@@ -99,7 +101,8 @@ export function LibraryPage() {
   const [resultQuery, setResultQuery] = useState('');
   const [filter, setFilter] = useState('');
   const [jurisdiction, setJurisdiction] = useState('');
-  const [confirm, setConfirm] = useState<'prune' | 'emptyTrash' | null>(null);
+  const [confirm, setConfirm] = useState<'prune' | null>(null);
+  const [showTrash, setShowTrash] = useState(false);
   // Ticked pulls, in the order they were ticked. They stay ticked through searches and filters.
   const [picked, setPicked] = useState<string[]>([]);
   const lastTicked = useRef('');
@@ -201,9 +204,14 @@ export function LibraryPage() {
               <Scissors size={14} />
               Prune history
             </button>
-            <button className="button" disabled={!!busy} onClick={() => setConfirm('emptyTrash')}>
+            <button
+              className="button"
+              disabled={!!busy}
+              title="Pulls you removed, waiting to be put back or deleted"
+              onClick={() => setShowTrash(true)}
+            >
               <Trash2 size={14} />
-              Empty trash
+              {state.trash.length ? `Trash (${state.trash.length})` : 'Trash'}
             </button>
           </div>
         }
@@ -428,24 +436,121 @@ export function LibraryPage() {
         >
           For each section, CodePull keeps the newest {state.settings.keepVersions} earlier{' '}
           {state.settings.keepVersions === 1 ? 'version' : 'versions'} and deletes the documents of older
-          ones. The current version of every section stays. This cannot be undone.
+          ones. The current version of every section stays, and the trash is left as it is. This cannot
+          be undone.
         </Confirm>
       )}
-      {confirm === 'emptyTrash' && (
-        <Confirm
-          title="Empty the trash?"
-          label="Empty trash"
-          close={() => setConfirm(null)}
-          action={async () => {
-            await window.codepull.library('emptyTrash', '');
-            notify('Trash emptied.');
-          }}
-        >
-          This deletes the documents of pulls you removed from the library. Their entries stay readable
-          in plans and history. This cannot be undone.
-        </Confirm>
-      )}
+      {showTrash && <TrashDialog close={() => setShowTrash(false)} />}
     </>
+  );
+}
+/**
+ * The trash: pulls the user removed from the library, with their documents still on disk. Each can
+ * be put back. Emptying it deletes those documents and nothing else.
+ */
+function TrashDialog({ close }: { close: () => void }) {
+  const { state, busy, run, notify } = useWorkspace();
+  const [emptying, setEmptying] = useState(false);
+  const [problem, setProblem] = useState('');
+  const trash = state.trash;
+  const name = (p: TrashedPull) => (p.title || p.target.codeId) + ' ' + sectionLabel(p.target);
+  const putBack = (p: TrashedPull) =>
+    void run('Putting the pull back…', async () => {
+      setProblem('');
+      try {
+        notify(putBackNotice(await window.codepull.library('putBack', p.id)));
+      } catch (e) {
+        setProblem(readable(e));
+      }
+    });
+  if (emptying)
+    return (
+      <Confirm
+        title="Empty the trash?"
+        label="Empty trash"
+        keep="Keep them"
+        close={() => setEmptying(false)}
+        action={async () => {
+          await window.codepull.library('emptyTrash', '');
+          notify('Trash emptied.');
+        }}
+      >
+        This deletes the PDF and Word files of the {plural(trash.length, 'pull')} in the trash, and they
+        can no longer be put back. Pulls in your library are not touched, and the removed ones stay
+        readable in plans and history. This cannot be undone.
+      </Confirm>
+    );
+  return (
+    <Modal title="Trash" wide close={close}>
+      <div className="stack">
+        <p className="hint">
+          When you remove a pull from the library, it waits here with its PDF and Word files. Put it back
+          if you removed it by mistake. Emptying the trash deletes these files for good; it never touches
+          the pulls in your library or files you exported.
+        </p>
+        {problem && <Notice tone="error">{problem}</Notice>}
+        {!trash.length ? (
+          <Empty icon={Trash2} title="The trash is empty">
+            Nothing has been removed from the library, or the trash was emptied.
+          </Empty>
+        ) : (
+          <div className="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th scope="col">Section</th>
+                  <th scope="col">Jurisdiction</th>
+                  <th scope="col">Pulled</th>
+                  <th scope="col">Removed</th>
+                  <th scope="col" className="cell-action">
+                    <span className="sr-only">Put back</span>
+                  </th>
+                </tr>
+              </thead>
+              <tbody>
+                {trash.map((p) => (
+                  <tr key={p.id} data-trashed={p.id}>
+                    <td>
+                      <strong>{p.title || p.target.codeId}</strong>
+                      <small>
+                        {sectionLabel(p.target)} · {p.target.edition}
+                      </small>
+                    </td>
+                    <td>{p.target.jurisdiction}</td>
+                    <td>{dateTime(p.pulledAt)}</td>
+                    <td>{dateTime(p.removedAt)}</td>
+                    <td className="cell-action">
+                      <button
+                        className="button"
+                        disabled={!!busy}
+                        aria-label={'Put back ' + name(p)}
+                        onClick={() => putBack(p)}
+                      >
+                        <Undo2 size={14} />
+                        Put back
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+        <div className="actions">
+          <button className="button" onClick={close}>
+            Close
+          </button>
+          <button
+            className="button danger"
+            disabled={!!busy || !trash.length}
+            onClick={() => setEmptying(true)}
+          >
+            <Trash2 size={14} />
+            Empty trash…
+          </button>
+        </div>
+      </div>
+    </Modal>
   );
 }
 export function Viewer({ pull, back }: { pull: PullDetail; back: () => void }) {
@@ -790,18 +895,18 @@ export function Viewer({ pull, back }: { pull: PullDetail; back: () => void }) {
       </div>
       {selectingBlocks && <PartialPullDialog pull={pull} close={() => setSelectingBlocks(false)} />}
       {remove && (
-        <Modal title="Remove this pull?" close={() => setRemove(false)}>
+        <Modal title="Move this pull to the trash?" close={() => setRemove(false)}>
           <div className="stack">
             <p className="hint">
-              Remove {pull.target.codeId} {sectionLabel(pull.target)} from the library. Its documents
-              stay on disk until you empty the trash.
+              {pull.target.codeId} {sectionLabel(pull.target)} leaves the library. Its PDF and Word files
+              stay on disk, and you can put it back from the Library’s Trash until you empty it.
             </p>
             <div className="actions">
               <button className="button" onClick={() => setRemove(false)}>
                 Keep pull
               </button>
               <button className="button danger" disabled={!!busy} onClick={() => op('delete')}>
-                Remove pull
+                Move to trash
               </button>
             </div>
           </div>

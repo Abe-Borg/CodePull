@@ -96,6 +96,10 @@ original plan and any signed-in notes stay out of the repository (see `.gitignor
 - **What the user types is checked for credentials before it is stored**, not only before it is
   sent: `Runtime.start` and `answer`, and `Workspace.savePlan` and `approve`. A new place that
   stores typed text needs the same check (`holdsSecret`).
+- **Removing a pull is not deleting it.** `Store.deletePull` moves it to the trash: a removed pull
+  that still has `artifacts` rows can be put back (`Store.putBack`). Only the user's **Empty trash**
+  deletes every removed pull's files; anything else that deletes files names its own pulls
+  (`Library.emptyTrash(ids)`, as `prune` does).
 - **A capture far shorter than the saved pull is refused in `Library.commit`** (`ShorterCapture`).
   Only a capture by hand passes `byHand`. Do not add another bypass.
 - **A folder written and then renamed uses `renameRetrying`** (`src/main/replace.ts`). On Windows
