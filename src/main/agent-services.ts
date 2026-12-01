@@ -27,7 +27,7 @@ import { DeferError, type PullService } from '../pull/pull-service';
 import type { Fact, Plan, PlanItem, Pull, Settings, Target } from '../shared/bridge';
 import { flattenFacts, projectFactsSchema, type ProjectFacts } from '../shared/project-facts';
 import { budgetLimits, fact as factSchema, section as sectionSchema } from '../shared/validation';
-import { BlockedError, Halted, NotUnamended, TakenByUser, type SiteAdapter } from '../sites/adapter';
+import { BlockedError, Halted, TakenByUser, type SiteAdapter } from '../sites/adapter';
 import type { Catalog } from '../sites/catalog';
 import type { Library, Staged } from './library';
 import { jurisdictionSlug, resolveTargets } from './resolver';
@@ -259,9 +259,7 @@ export function createAgentServices(deps: AgentServiceDeps) {
   function stopped(error: unknown, accountId: string): never {
     if (error instanceof BlockedError) {
       deps.blockAccount(accountId, error);
-      // A page that is not model text stays so: re-extracting it reads the same banner.
-      const said = error instanceof NotUnamended ? error.message + ' ' + error.advice : error.message;
-      throw new ServiceError('blocked', said, false, { blocked_reason: error.reason });
+      throw new ServiceError('blocked', error.message, false, { blocked_reason: error.reason });
     }
     if (error instanceof VerificationError)
       throw new ServiceError(

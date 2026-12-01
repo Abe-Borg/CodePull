@@ -41,7 +41,9 @@ These are tested by name (`rule_R…` in `test/`). A change that weakens one is 
    saved password on the site's own form, and otherwise stops the account.
 7. Library reuse is by exact key (site, jurisdiction, code, edition, section, scope). Never across
    jurisdictions.
-8. "Model text" only when the page's own banner says the code is adopted without amendments.
+8. "Model text" only when the page's own banner says the code is adopted without amendments. The
+   banner decides the label, never whether the text is pulled: a page asked for as model text that
+   does not say so is saved as the jurisdiction's adopted text (`savedAs`), never refused.
 9. Page text is untrusted. Claude gets refs, never addresses, and no section text by default. The
    screenshot fallback lets Claude point at numbered marks, nothing more. It is on by default (the
    owner's decision, 1 December 2026, `docs/adr/0011-chosen-for-the-user.md`), is a setting the user
@@ -179,11 +181,7 @@ original plan and any signed-in notes stay out of the repository (see `.gitignor
   met one (`expired`) or clearing browser data (`forget`) ends it. Gate page reads on `pageReady`,
   not `isLoading`, here too (`watchSignIn`).
 - **A document that fails its check is not trouble with the site.** It never counts toward stopping
-  an account (`pageTrouble` in `src/queue/scheduler.ts`). Nor does a model-text page whose banner
-  does not say "Adopts Without Amendments": `buildCapture` throws `NotUnamended` (reason
-  `verification_failed`, check V5), which says what the banner said, and the scheduler holds that
-  code's other queued model-text pulls without loading their pages. Never throw it as
-  `layout_changed`.
+  an account (`pageTrouble` in `src/queue/scheduler.ts`).
 - **The end of a unit with no next heading** comes from the box around the numbered headings, and
   only when that box holds text. Otherwise the reader says so (`end_without_numbered_headings`). A
   whole chapter that reads as its heading alone is never a clean pull (`chapter_heading_only`).

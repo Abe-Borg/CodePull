@@ -79,8 +79,6 @@ export interface DomCapture {
   chapter?: string;
   article?: string;
   adoption?: string;
-  /** Which adoption labels the reader found outside the text. With both, `adoption` is neither. */
-  adoptionSeen?: ('with' | 'without')[];
   parentSection?: string;
   followingHeading?: string;
   nextText?: string;
@@ -1273,7 +1271,7 @@ export function domKit() {
         if (!labels.has(status)) labels.set(status, value);
     }
     const adoption = labels.size === 1 ? [...labels.values()][0] : undefined;
-    return { title, chapter, article, adoption, adoptionSeen: [...labels.keys()] };
+    return { title, chapter, article, adoption };
   }
 
   function serialize(blocks: Block[]): DomCapture['lines'] {
@@ -1464,7 +1462,6 @@ export function readLocated(
     chapter: meta.chapter,
     article: meta.article,
     adoption: meta.adoption,
-    adoptionSeen: meta.adoptionSeen,
     parentSection: parent?.marker,
     followingHeading: nextBlock?.kind === 'text' ? nextBlock.text.slice(0, 180) : undefined,
     mode: 'located',
@@ -1585,7 +1582,6 @@ export function readSelection(
       labels.filter((t) => /^(?:Chapter|Appendix|Annex)\s+[\w.-]+\b/i.test(t)).pop() ?? meta.chapter,
     article: labels.filter((t) => /^Article\s+[\w.-]+\b/i.test(t)).pop() ?? meta.article,
     adoption: meta.adoption,
-    adoptionSeen: meta.adoptionSeen,
     parentSection,
     followingHeading: following ? kit.norm(kit.inner(following)).slice(0, 180) : undefined,
     nextText,
@@ -1606,7 +1602,6 @@ export function readIdentity(kit: DomKit, edition: string) {
     title: meta.title,
     chapter: first?.kind === 'text' ? first.text.slice(0, 140) : meta.chapter,
     adoption: meta.adoption,
-    adoptionSeen: meta.adoptionSeen,
     outline: kit.outlineOf(headings),
   };
 }

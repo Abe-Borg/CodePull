@@ -394,10 +394,11 @@ only the user can do that, one job at a time, and it is logged.
   once with those words and the page is loaded afresh next time. Waiting for something on a page
   that never answers at all ends the same way, never as "the page does not hold it".
 - Three pulls in a row that could not be read stop the account. Only Resume starts it again. A
-  pull whose documents failed their check is not one of them: its page was read. Nor is a model-text
-  pull whose page's banner did not say the code is adopted without amendments (`NotUnamended`,
-  check V5, blocked as `verification_failed`). Every chapter of a code shows the same banner, so the
-  scheduler then holds that code's other queued model-text pulls without loading their pages.
+  pull whose documents failed their check is not one of them: its page was read.
+- A model-text request is pulled whatever the page's banner says. `savedAs`
+  (`src/pull/pull-service.ts`), used by the queue, the screenshot fallback and capture by hand,
+  saves it as model text only when the banner says "Adopts Without Amendments", and otherwise as the
+  jurisdiction's adopted text with a note saying why. Nothing refuses the page for its banner.
 - Every line a queued pull logs carries its job (`PullRequest.jobId`), and so does a capture by
   hand, a cancel and a retry. After each pull, the requests its pages made that failed are logged
   by host, error and kind of resource (`page.requests_failed`, from `webRequest.onErrorOccurred`;

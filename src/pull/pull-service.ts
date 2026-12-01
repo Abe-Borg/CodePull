@@ -96,6 +96,33 @@ export function captureTarget(t: Target): CaptureTarget {
 }
 
 /**
+ * What a capture is saved as. A deep subsection the page prints no heading for is saved as the
+ * enclosing unit that was read. Model text is only what the page's own banner says is adopted without
+ * amendments (rule 8), but a page asked for as model text is pulled whatever its banner says: one
+ * that does not say so is saved as that jurisdiction's adopted text, and the note says why.
+ */
+export function savedAs(t: Target, capture: SourceCapture): { target: Target; note?: string } {
+  const section = capture.narrowedSection ?? t.section;
+  const banner = (capture.tree.meta.adoptionBannerRaw ?? '').trim();
+  if (t.textBasis !== 'model_via_unamended_page' || /^Adopts Without Amendments(?:\s|$)/i.test(banner))
+    return { target: { ...t, section }, note: capture.note };
+  const why = /^Adopts With Amendments\b/i.test(banner)
+    ? 'the page’s banner says the code is adopted with amendments'
+    : 'the page shows no banner saying the code is adopted without amendments';
+  return {
+    target: { ...t, section, textBasis: 'jurisdiction_adopted' },
+    note: [
+      capture.note,
+      'Asked for model text, but ' +
+        why +
+        ', so this is saved as the jurisdiction’s adopted text, not as model text.',
+    ]
+      .filter(Boolean)
+      .join(' '),
+  };
+}
+
+/**
  * Target → page → DOM → tree → verified documents. No model is involved. One operation at a time
  * per account, every page load paced, and a stop state always surfaces as BlockedError.
  */
@@ -417,9 +444,9 @@ export class PullService {
                 'Reserved: the page prints this chapter as reserved, with no text. No document was made.',
               );
             req.onStage?.('checking', 'Verifying the source, PDF and Word document.');
-            const effective: Target = capture.narrowedSection
-              ? { ...t, section: capture.narrowedSection }
-              : t;
+            const saved = savedAs(t, capture);
+            const effective = saved.target;
+            capture = { ...capture, note: saved.note };
             const staged = await this.deps.library.stage(
               capture,
               effective,

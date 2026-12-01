@@ -27,7 +27,7 @@ import { Store, exactKey, now } from '../db/store';
 import { derivePartialSection } from '../document/partial';
 import { failedChecks, loadReference, sampleFile, validateTree, VerificationError } from '../document';
 import { readOutline } from '../extract/page';
-import { captureTarget, PullService } from '../pull/pull-service';
+import { captureTarget, PullService, savedAs } from '../pull/pull-service';
 import { Scheduler } from '../queue/scheduler';
 import type {
   AgentRun,
@@ -340,12 +340,8 @@ export class Workspace implements Omit<Bridge, 'subscribe'> {
       else if (run.status === 'cancelled') throw new Halted('The search for the page was cut short.');
       for (const pullId of run.result.pullIds) {
         const row = this.store.one("SELECT * FROM pulls WHERE id=? AND status='active'", pullId);
-        if (
-          row &&
-          exactKey(this.store.summary(row).target) === exactKey(t) &&
-          (t.textBasis !== 'model_via_unamended_page' || row.is_model_text)
-        )
-          return pullId;
+        // A model-text request whose page's banner did not say so is saved as adopted text.
+        if (row && exactKey(this.store.summary(row).target) === exactKey(t)) return pullId;
       }
     } finally {
       signal.removeEventListener('abort', halt);
@@ -472,16 +468,14 @@ export class Workspace implements Omit<Bridge, 'subscribe'> {
         });
       });
       this.pulls.learn(SITE, this.adapter, this.driver.currentUrl(accountId), capture);
-      const effective: Target = capture.narrowedSection
-        ? { ...job.target, section: capture.narrowedSection }
-        : job.target;
+      const saved = savedAs(job.target, capture);
       // Saved as a pull from the queue is: the adapter that read the page is recorded, and the
       // documents follow the user's setting for the adopting-agency table. Claude chose where the
       // text starts and ends, so a capture far shorter than the saved pull is refused, as the
       // queue's own is.
       const pullId = await this.libraryService.publish(
-        capture,
-        effective,
+        { ...capture, note: saved.note },
+        saved.target,
         accountId,
         account.label,
         false,
@@ -1474,23 +1468,29 @@ export class Workspace implements Omit<Bridge, 'subscribe'> {
       );
       this.store.moveJob(j.id, 'extracting', 'checking', 'Verifying the source, PDF and Word document.');
       this.changed();
-      // The page may print no separate heading for a deep subsection; the enclosing unit is what was read.
-      const effective: Target = capture.narrowedSection
-        ? { ...j.target, section: capture.narrowedSection }
-        : j.target;
-      const saved = await this.libraryService.publish(capture, effective, a.id, a.label, false, {
-        adapterVersion: this.adapter.version,
-        includeAdoptionTable: this.store.settings().includeAdoptionTable,
-        // The person is looking at the page: what they captured is saved, however short.
-        byHand: true,
-        onCommit: (pullId) => {
-          if (this.store.job(j.id).status === 'cancelled') throw Error('Capture cancelled.');
-          this.store.finish(j.id, 'complete', 'Capture saved.', null, pullId);
-          if (capture.note) this.store.jobNote(j.id, capture.note);
-          for (const linked of this.store.all('SELECT item_id FROM job_items WHERE job_id=?', j.id))
-            expandReferences(this.store, String(linked.item_id), capture.tree);
+      // The page may print no separate heading for a deep subsection; the enclosing unit is what was
+      // read. A model-text request whose page's banner does not say so is saved as adopted text.
+      const { target: effective, note } = savedAs(j.target, capture);
+      const saved = await this.libraryService.publish(
+        { ...capture, note },
+        effective,
+        a.id,
+        a.label,
+        false,
+        {
+          adapterVersion: this.adapter.version,
+          includeAdoptionTable: this.store.settings().includeAdoptionTable,
+          // The person is looking at the page: what they captured is saved, however short.
+          byHand: true,
+          onCommit: (pullId) => {
+            if (this.store.job(j.id).status === 'cancelled') throw Error('Capture cancelled.');
+            this.store.finish(j.id, 'complete', 'Capture saved.', null, pullId);
+            if (note) this.store.jobNote(j.id, note);
+            for (const linked of this.store.all('SELECT item_id FROM job_items WHERE job_id=?', j.id))
+              expandReferences(this.store, String(linked.item_id), capture.tree);
+          },
         },
-      });
+      );
       this.log(
         'queue',
         'job.complete',

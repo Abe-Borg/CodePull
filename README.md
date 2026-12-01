@@ -303,11 +303,10 @@ When the pull is done, choose **Open pull** to see the section, its checks and i
 - **Text basis.** *As adopted by the jurisdiction* is the jurisdiction's own text, amendments
   included. *Model code text* is the unamended model code. The app accepts a page as model text only
   when the page's own banner says the code is adopted **without** amendments, and it records that
-  banner as printed. A page whose banner does not say so ends the pull **Check failed**, and the
-  message says what the page showed: a banner that says *with amendments*, no banner the app could
-  read, or both labels at once. Every chapter of a code shows the same banner, so the same code's
-  other model-text pulls waiting in the queue are held then and there, without loading their pages.
-  The account keeps working.
+  banner as printed. A page asked for as model text is pulled whatever its banner says. One whose
+  banner does not say *without amendments* is saved as that jurisdiction's adopted text, and the
+  pull's note says so and why: the banner says *with amendments*, or the app found no banner saying
+  *without amendments*.
 - **Pull again even if the section is already in the library.** Otherwise a saved copy is reused and
   its pull date is shown.
 
@@ -404,7 +403,7 @@ export, a capture or another action is still running.
 | Asked to slow down | The site sent a rate-limit response | Wait a while, then **Resume**. Every account waits until you do |
 | Section not found | The section is not printed on the pages the app opened | Check the number, or start a new request with the page address. With an API key, Claude is asked once to find the page before this is shown, and then, unless you turned that off, to look at a screenshot of it. A stop that says **Claude is stopped** means this month's spending limit was reached before Claude could be asked: raise the limit in **Settings**, then **Retry** |
 | Page not recognised | The page did not look the way the reader expects, or it takes text away at the top as it is scrolled, so it never holds the whole chapter at once | Claude tries to find the section on a screenshot first, unless you turned **Let Claude look at the page** off or this month's spending limit is reached. Otherwise **Capture by hand**, or export diagnostics (see below). The stop says when the screenshot fallback could have helped. A page that takes text away is never read in pieces: pull a smaller part, or capture it by hand |
-| Check failed | The page was read, but the PDF or Word document made from it did not read back the same, so nothing was saved. The pull says which document, which page of it, which block and which character differ: for example "the page has a letter where the PDF has a hyphen (U+002D)". It never repeats the text. On a **model-text** pull it can instead mean that the page's banner did not say the code is adopted without amendments: the message says whether the banner said *with amendments*, whether the app found no banner it could read, or whether the page printed both labels. The code's other model-text pulls in the queue are then held without loading their pages | **Retry** reads the same page and ends the same way, so it helps only after an update. Use **Settings → Show advanced settings → Export diagnostics** and send it with the message; the log holds the same details. **Capture by hand** of a smaller part can get you the rest of the section meanwhile. For a model-text pull, pull the jurisdiction's adopted text instead, or model text from a jurisdiction whose page says it adopts the code without amendments. If the page in the account window does say "Adopts Without Amendments", save a page outline and export diagnostics (see [When something goes wrong](#when-something-goes-wrong)) |
+| Check failed | The page was read, but the PDF or Word document made from it did not read back the same, so nothing was saved. The pull says which document, which page of it, which block and which character differ: for example "the page has a letter where the PDF has a hyphen (U+002D)". It never repeats the text | **Retry** reads the same page and ends the same way, so it helps only after an update. Use **Settings → Show advanced settings → Export diagnostics** and send it with the message; the log holds the same details. **Capture by hand** of a smaller part can get you the rest of the section meanwhile |
 | Network problem | No connection, or a server fault, after three tries | Check the connection, then **Retry** |
 | Failed: "The page did not answer CodePull" | The page loaded, but did not answer the app's reading code within its time limit: its own scripts were busy, or it never finished loading. This is not the connection, so it is not tried again by itself | **Retry** loads the page afresh. If it repeats, open the account window and look at the page |
 
@@ -416,8 +415,7 @@ Two safeguards keep a queue from running into trouble over and over:
 - After three pulls in a row that could not be read on one account, that account is stopped and you
   are told. Look at the site in the account window before resuming. A pull whose documents failed
   their check does not count: its page was read, and what failed is the app's own rendering, so the
-  account's other pulls carry on. Nor does a model-text pull whose page's banner did not say the code
-  is adopted without amendments: that page was read too, and is the wrong source for model text.
+  account's other pulls carry on.
 - After three failed page loads in a row, the account's waiting pulls rest for ten minutes.
 
 **Re-assign to…** moves a stopped pull to another of your accounts. The app never does this by itself.
@@ -992,14 +990,6 @@ where `<n>` is the number of the last update the old version applied. Things to 
   character. Export diagnostics: `logs.jsonl` has a `job.blocked` line for that pull with the same
   details under `checks`, and `queue.json` gives every pull's ID so a log line can be matched to it.
   None of it holds code text.
-- **A model-text pull ends "Check failed" though the page says "Adopts Without Amendments".** The
-  app did not find the banner where its reader looks. With that account's window on the page, choose
-  **Save page outline** in **Accounts**, then export diagnostics. The outline's `adoption` list
-  describes every adoption label on the page with no words beyond *with* or *without*: where it
-  sits, whether other elements are inside it, whether it is in a side panel or a fixed bar, whether
-  it is shown, and whether it comes after the chapter heading. In the log, that pull's `job.blocked`
-  line has `"check": "V5"` and `"banner"`: `with_amendments`, `none` or `both`. Pulls held without
-  loading their pages say `"notLoaded": true`.
 - **Lines like `handshake failed … net_error -202` in the terminal.** Chromium prints these when
   you start the app from a terminal. `-202` means a server presented a certificate that the machine
   does not trust. The page itself loaded, so it is some other host the page asks for: typically an
