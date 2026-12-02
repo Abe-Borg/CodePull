@@ -189,6 +189,8 @@ export interface Pull extends PullReview {
   title: string;
   headerLine: string;
   sourceUrl: string;
+  /** The account it was pulled with. Empty for the sample. */
+  accountId: string;
   accountLabel: string;
   isSample: boolean;
   isModelText: boolean;
@@ -211,6 +213,12 @@ export interface LibraryOutcome {
    * `earlier` when a newer pull of the section is current and it came back as an earlier version.
    */
   putBack?: 'current' | 'earlier';
+  /**
+   * The job a refresh put in the queue, or the one already waiting to pull the same section again.
+   */
+  jobId?: string;
+  /** The refresh queued nothing: `jobId` is a job something else put in the queue. */
+  alreadyWaiting?: true;
 }
 export interface Check {
   id: string;
@@ -528,7 +536,9 @@ export interface Bridge {
    * earlier revision is kept, that one becomes current again and the answer names it. `putBack`
    * returns a pull from the trash to the library and says whether it is current again.
    * `emptyTrash` deletes the documents of every pull in the trash; `prune` deletes those of
-   * earlier versions beyond the number kept, and leaves the trash alone.
+   * earlier versions beyond the number kept, and leaves the trash alone. `refresh` queues a fresh
+   * pull of the section with the account it was pulled with and names its job; while one is still
+   * waiting, it names that one and queues nothing more.
    */
   library(
     action: 'review' | 'delete' | 'putBack' | 'refresh' | 'reveal' | 'rerender' | 'prune' | 'emptyTrash',

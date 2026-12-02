@@ -295,7 +295,8 @@ selected parts, with your reason recorded. The complete pull stays in the librar
 ### Refresh
 
 **Pull again** fetches the section from the site and keeps the old copy as an earlier version. If the
-text changed, the new pull says so. **Make documents again** rebuilds the PDF and Word file from the
+text changed, the new pull says so. The same button is on every row of the library, to pull several
+sections again without opening each one (see [Pull sections again](#pull-sections-again)). **Make documents again** rebuilds the PDF and Word file from the
 saved copy without visiting the site. The same saved copy always makes the same file, so a document
 that comes out unchanged is kept as it was; one that changed replaces it, and the earlier file is kept
 as an earlier version. It also repairs: a PDF or Word file that was changed or deleted in the library
@@ -555,6 +556,36 @@ at the top stays until you choose **Resume**.
 - **Prune history** deletes earlier versions beyond the number set in Settings. The current version
   of every section stays, and the trash is left as it is.
 - **Trash** shows the pulls you removed. The button shows how many there are, as in **Trash (2)**.
+- **Pull again**, at the end of each row, queues a fresh pull of that section and keeps you on the
+  list. See below.
+
+### Pull sections again
+
+Read down the list, and click **Pull again** on each row you want fresh: a section that needs
+review, one pulled a long time ago, one whose code you know has changed. Each click puts one pull in
+the queue. You stay on the library, so you can keep going.
+
+It is the same pull as **Pull again** on a pull's page: the section is read again from the site with
+the account it was pulled with, never copied from the library, and the queue paces it like any other
+page load. Twenty clicks are twenty pulls that each wait their turn.
+
+- While a pull waits, its row says **Waiting**, or **Waiting · queue paused** while the queue is
+  paused. **Undo** beside it takes it back out of the queue.
+- While it runs, the row says what it is doing: **Finding the page**, **Reading the section**,
+  **Checking the documents**.
+- When the new pull is saved, the row updates where it is, with the new date and status, and lights
+  up for a moment. It does not jump to the top of the list while you are on the screen, so nothing
+  moves under your mouse; the newest-first order comes back the next time you open the library. A
+  ticked row stays ticked.
+- If the pull stops, the row says why (for example **Sign-in expired**). Click it to open the queue
+  and deal with it there.
+
+Some rows have no button. The sample has nothing to pull. A partial pull is made from a whole
+section, so pull the whole section again and then keep only some parts again. A section already in
+the queue shows where it is instead, and **Undo** appears only for pulls you queued from the
+library that nothing else has asked for since: taking one out of the queue would take it from every
+request waiting on it. If the account a pull came from was removed, the button is greyed; start a new request to
+pull it with another account.
 
 ### The trash
 

@@ -2037,6 +2037,50 @@ async function exercise() {
       JSON.parse(fs.readFileSync(combinedFile.replace(/\.pdf$/, '.pull.json'), 'utf8')).order,
       'custom',
     );
+    // Pull again from a library row: the screen stays, the row says where its pull is, a second
+    // click queues nothing more, and Undo takes it back out. The queue is paused so the pull waits.
+    await ws.pause(true);
+    const plansBefore = (await ws.state()).plans.length;
+    await ui(async (ids) => {
+      const t = window.t;
+      await t.go('Library');
+      const row = () => t.find('tbody tr[data-pull="' + ids.standby + '"]');
+      await t.waitFor('the row to pull again', () => row() && t.button('Pull again', row()));
+      const order = t.all('tbody tr').map((tr) => tr.dataset.pull);
+      await t.click('Pull again', row);
+      await t.waitFor('the pull waiting', () => t.text(row()).includes('Waiting · queue paused'));
+      if (!t.find('h1', (el) => t.text(el) === 'Library')) throw Error('Pull again left the library.');
+      if (t.button('Pull again', row())) throw Error('A waiting pull can be queued twice.');
+      if (
+        t
+          .all('tbody tr')
+          .map((tr) => tr.dataset.pull)
+          .join() !== order.join()
+      )
+        throw Error('The rows moved when a pull was queued.');
+      window.scrollTo(0, 0);
+      t.plainCopy();
+    }, ids);
+    await shot('05c-library-pull-again.png');
+    // The same pull again from somewhere else while it waits: the waiting job, and no second plan.
+    const waiting = await ws.library('refresh', ids.standby);
+    const state = await ws.state();
+    assert.equal(state.plans.length, plansBefore + 1, 'one plan for the pull again');
+    assert.equal(waiting.alreadyWaiting, true, 'the second request says it queued nothing');
+    assert.equal(
+      state.jobs.filter((j) => j.status === 'queued' && j.id === waiting.jobId).length,
+      1,
+      'the waiting job is named',
+    );
+    await ui(async (ids) => {
+      const t = window.t;
+      const row = () => t.find('tbody tr[data-pull="' + ids.standby + '"]');
+      await t.click('Undo', row);
+      await t.waitFor('the pull taken back out', () => t.button('Pull again', row()));
+      await t.idle();
+    }, ids);
+    assert.equal((await ws.state()).jobs.find((j) => j.id === waiting.jobId)?.status, 'cancelled');
+    await ws.pause(false);
     await ui(async () => {
       const t = window.t;
       // The whole § 695.4 cites § 700.12, which the plan pulled.
@@ -2105,6 +2149,12 @@ async function exercise() {
       t.expect('Sample', t.find('.page-title'));
       if (t.button('Pull again') || t.button('Queue pull'))
         throw Error('A sample offers pulls from the site.');
+      await t.go('Library');
+      const sampleRow = await t.waitFor('the sample in the library', () =>
+        t.find('tbody tr', (tr) => t.text(tr).includes('Field Recording Handbook')),
+      );
+      t.expect('Not for a sample', sampleRow);
+      if (t.button('Pull again', sampleRow)) throw Error('A sample offers to be pulled again.');
       await t.go('Project plans');
       await t.click('Sacramento lab building');
       await t.waitFor('the plan details', () => t.find('h1', (el) => t.text(el) === 'Plan details'));
@@ -2540,7 +2590,7 @@ async function exercise() {
         'model text, a narrowed subsection with its note, a cross-reference queued from the viewer, a Claude question ' +
         'answered with an option, a project plan with a corrected fact, a re-plan, edits and approval, queue progress, ' +
         'expired sign-in with Sign in and Retry, explicit re-assignment, the site-paused banner and Resume, Pause all, ' +
-        'the pacing countdown, cancelling a running pull, capture by hand, library badges and clean-up, a pull put back from the trash, ticking and combining library pulls into one PDF, ' +
+        'the pacing countdown, cancelling a running pull, capture by hand, library badges and clean-up, a pull put back from the trash, ticking and combining library pulls into one PDF, a library row pulled again and taken back with Undo, ' +
         'a limit question, stopping and restarting a request, a refused credential, the sample, a finished plan and ' +
         'its bundle, the other account actions with a saved password, a whole code drafted with its estimate, checking for updates, diagnostics, the app without a key, ' +
         'the home lists folded and cleared, the brand and breadcrumb leading home, a workspace that began in ' +

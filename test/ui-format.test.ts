@@ -2,9 +2,10 @@
 // is called, which Claude runs are the user's own requests, and what a notice says.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import type { AgentRun, Job, Plan, PlanItem } from '../src/shared/bridge';
+import type { AgentRun, Job, Plan, PlanItem, Target } from '../src/shared/bridge';
 import {
   isUserRun,
+  keepPlaces,
   openJobs,
   planKind,
   putBackNotice,
@@ -12,6 +13,7 @@ import {
   removedNotice,
   runToShow,
   showsProgress,
+  undoable,
 } from '../src/ui/format';
 
 const item = (id: string, section: string): PlanItem => ({
@@ -203,4 +205,79 @@ test('putting a pull back says when a newer pull of its section stays current', 
     'Pull put back as an earlier version. A newer pull of this section is current.',
   );
   assert.equal(putBackNotice(undefined), 'Pull put back in the library.');
+});
+
+test('a section pulled again keeps its row in the library while the screen is open', () => {
+  const at = (section: string, scope: Target['scope'] = 'section'): Target => ({
+    jurisdiction: 'california',
+    codeId: 'sample-code-2025',
+    edition: '2025',
+    section,
+    scope,
+    textBasis: 'jurisdiction_adopted',
+  });
+  const row = (id: string, section: string, scope?: Target['scope']) => ({
+    id,
+    target: at(section, scope),
+  });
+  // The screen opens on the order given: newest first.
+  const opened = keepPlaces(undefined, [row('c', '903.4'), row('b', '903.2'), row('a', '9', 'chapter')]);
+  assert.deepEqual(
+    opened.rows.map((p) => p.id),
+    ['c', 'b', 'a'],
+  );
+  assert.equal(opened.replaced.size, 0);
+  // § 903.2 is pulled again. Its new pull is listed first, newest first, but takes the old row.
+  const again = keepPlaces(opened, [row('b2', '903.2'), row('c', '903.4'), row('a', '9', 'chapter')]);
+  assert.deepEqual(
+    again.rows.map((p) => p.id),
+    ['c', 'b2', 'a'],
+  );
+  assert.deepEqual([...again.replaced], [['b', 'b2']]);
+  // A pull new to the screen goes where the newest-first order puts it among the rows that are in
+  // that order: a new pull on top, an older one at the end. A removed one leaves.
+  const later = keepPlaces(again, [
+    row('d', '905.3'),
+    row('b2', '903.2'),
+    row('c', '903.4'),
+    row('f', '912.2'),
+  ]);
+  assert.deepEqual(
+    later.rows.map((p) => p.id),
+    ['d', 'c', 'b2', 'f'],
+  );
+  assert.equal(later.replaced.size, 0);
+  assert.deepEqual([...later.kept], ['b2'], 'a row pulled again stays out of date order');
+  // One put back from the trash is newer than § 903.4 and older than § 905.3. § 903.2, pulled
+  // again, is newer than all of them but is not counted: it stays where it was.
+  const putBack = keepPlaces(later, [
+    row('d', '905.3'),
+    row('b2', '903.2'),
+    row('g', '907.2'),
+    row('c', '903.4'),
+    row('f', '912.2'),
+  ]);
+  assert.deepEqual(
+    putBack.rows.map((p) => p.id),
+    ['d', 'g', 'c', 'b2', 'f'],
+  );
+  // A chapter is not its first section: only the same target takes a row's place.
+  const chapter = keepPlaces(putBack, [row('e', '9', 'chapter'), row('d', '905.3'), row('c', '903.4')]);
+  assert.deepEqual(
+    chapter.rows.map((p) => p.id),
+    ['e', 'd', 'c'],
+  );
+});
+
+test('Undo on a library row takes back only its own click, never work another plan waits on', () => {
+  const mine = row('j1', 'refresh-plan', '903.2');
+  // Put in the queue from the library screen, waiting, and no other plan waits on it.
+  assert.equal(undoable(mine, [mine], ['j1']), true);
+  // A job the screen did not queue: a project plan's, or one a refresh found already waiting.
+  assert.equal(undoable(mine, [mine], []), false);
+  // Another plan joined it: cancelling would end that plan's pull too.
+  const joined = row('j1', 'project-plan', '903.2');
+  assert.equal(undoable(mine, [mine, joined], ['j1']), false);
+  // Once it runs, the queue is where it is stopped.
+  assert.equal(undoable({ ...mine, status: 'searching' }, [mine], ['j1']), false);
 });

@@ -1933,6 +1933,54 @@ tr.row-picked td {
 .combined-banner {
   padding: 14px 18px 0;
 }
+/* Library: pulling a row again. The column keeps one width whatever a row says, so the table does
+   not shift as pulls move through the queue. */
+.cell-again {
+  width: 1%;
+  white-space: nowrap;
+  text-align: right;
+  padding-left: 8px;
+}
+.again {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
+  min-width: 172px;
+}
+.again .button {
+  min-height: 31px;
+  padding: 6px 11px;
+}
+.again .badge {
+  gap: 5px;
+  padding: 4px 8px;
+}
+.again .plain-link {
+  padding: 0;
+}
+.again .again-stopped {
+  gap: 5px;
+  padding: 4px 8px;
+  border-radius: 4px;
+  color: #78511b;
+  background: #fff0d8;
+  font-size: 11px;
+}
+.again-none {
+  color: var(--muted);
+  font-size: 11px;
+  cursor: help;
+}
+tr.row-fresh td {
+  animation: row-fresh 3.2s ease-out;
+}
+@keyframes row-fresh {
+  0%,
+  30% {
+    background: #e3f1df;
+  }
+}
 .dialog-combine {
   width: min(1060px, 96vw);
 }

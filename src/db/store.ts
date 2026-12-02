@@ -63,6 +63,10 @@ export const scopeHash = (t: Target) =>
 export function exactKey(t: Target, site = 'upcodes') {
   return [site, t.jurisdiction, t.codeId, t.edition, t.section, t.scope, scopeHash(t)].join('|');
 }
+/** Two plan items with this key wait on one job: the same section, account, text and freshness. */
+function dedupKey(item: PlanItem, accountId: string) {
+  return [exactKey(item), accountId, item.textBasis, item.forceRefresh ? 'refresh' : 'reuse'].join('|');
+}
 function readTarget(r: Row): Target {
   return {
     selection: r.custom_scope_json ? obj(r, 'custom_scope_json', undefined) : undefined,
@@ -103,7 +107,7 @@ const active = "status='active' AND verify_status IN ('verified','verified_with_
 /** What a list of pulls reads of each row (`Store.summary`). */
 const listed = `id, pulled_at, needs_review, reviewed_at, jurisdiction, code_id, edition,
   target_canonical, scope_kind, custom_scope_json, text_basis, code_title, header_line, source_url,
-  account_label, is_sample, is_model_text, verify_status, text_changed, dismissed_at,
+  account_id, account_label, is_sample, is_model_text, verify_status, text_changed, dismissed_at,
   coalesce(json_extract(verify_report_json, '$.stats.gaps'), 0) AS gap_count`;
 /** The columns that make a pull's exact key (rule 7), and the condition that matches one. */
 const keyColumns = [
@@ -539,6 +543,14 @@ export class Store {
       return;
     return r;
   }
+  /** The job still open for this item and account, which approving it would wait on. */
+  pendingJob(item: PlanItem, accountId: string): string | undefined {
+    const row = this.one(
+      "SELECT id FROM queue_jobs WHERE dedup_key=? AND status IN ('queued','searching','checking','extracting','blocked')",
+      dedupKey(item, accountId),
+    );
+    return row ? str(row, 'id') : undefined;
+  }
   approve(p: Plan) {
     this.tx(() => {
       // A reference already available for review must stay excluded unless it became a selected item.
@@ -559,19 +571,9 @@ export class Store {
       this.account(p.accountId);
       for (const item of items) {
         const cached = !item.forceRefresh && this.cache(item);
-        const key = [
-          exactKey(item),
-          p.accountId,
-          item.textBasis,
-          item.forceRefresh ? 'refresh' : 'reuse',
-        ].join('|');
-        const pending =
-          !cached &&
-          this.one(
-            "SELECT id FROM queue_jobs WHERE dedup_key=? AND status IN ('queued','searching','checking','extracting','blocked')",
-            key,
-          );
-        const id = pending ? str(pending, 'id') : randomUUID(),
+        const key = dedupKey(item, p.accountId);
+        const pending = !cached && this.pendingJob(item, p.accountId);
+        const id = pending || randomUUID(),
           ts = now();
         if (!pending)
           this.run(
@@ -730,6 +732,7 @@ export class Store {
       title: str(r, 'code_title'),
       headerLine: str(r, 'header_line'),
       sourceUrl: str(r, 'source_url'),
+      accountId: str(r, 'account_id'),
       accountLabel: str(r, 'account_label'),
       isSample: !!r.is_sample,
       isModelText: !!r.is_model_text,

@@ -6,6 +6,7 @@ import {
   ArrowUp,
   BookOpen,
   ClipboardCopy,
+  Clock,
   Download,
   Eye,
   FileText,
@@ -15,17 +16,19 @@ import {
   History,
   LibraryBig,
   ListChecks,
+  LoaderCircle,
   Plus,
   RefreshCw,
   Scissors,
   Search,
   ShieldCheck,
   Trash2,
+  TriangleAlert,
   Undo2,
   X,
 } from 'lucide-react';
-import { useEffect, useRef, useState, type MouseEvent } from 'react';
-import type { Check, Pull, PullDetail, Target, TrashedPull } from '../shared/bridge';
+import { useEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
+import type { Check, Job, Pull, PullDetail, Target, TrashedPull } from '../shared/bridge';
 import {
   codeOrder,
   containedIn,
@@ -36,8 +39,13 @@ import {
 import { Badge, Confirm, dateTime, Empty, Modal, Notice, PageTitle } from './components';
 import { useWorkspace } from './context';
 import {
+  blockReason,
   isOpen,
+  isRunning,
   jobStatus,
+  keepPlaces,
+  type Places,
+  undoable,
   plural,
   putBackNotice,
   readable,
@@ -96,6 +104,96 @@ function PullBadges({ pull, days }: { pull: Pull; days: number }) {
     </div>
   );
 }
+/** Where a library row's section is in the queue, or the button that pulls it again. */
+function PullAgain({
+  pull,
+  job,
+  mine,
+  pullAgain,
+  undo,
+}: {
+  pull: Pull;
+  /** The open job for this section, if there is one. */
+  job?: Job;
+  /** The job was put in the queue from this screen and no other plan waits on it (`undoable`). */
+  mine: boolean;
+  pullAgain: () => void;
+  undo: () => void;
+}) {
+  const { state, busy, navigate } = useWorkspace();
+  const name = (pull.title || pull.target.codeId) + ' ' + sectionLabel(pull.target);
+  if (pull.isSample)
+    return (
+      <span className="again-none" title="A sample has nothing to pull.">
+        Not for a sample
+      </span>
+    );
+  if (pull.target.scope === 'custom')
+    return (
+      <span
+        className="again-none"
+        title="A partial pull is made from a whole section. Pull the whole section again, then keep only some parts again."
+      >
+        Not for a partial pull
+      </span>
+    );
+  if (job?.status === 'blocked')
+    return (
+      <button
+        className="plain-link again-stopped"
+        title="Open the pull queue"
+        onClick={() => navigate('Pull queue')}
+      >
+        <TriangleAlert size={12} />
+        {job.blockedReason ? blockReason[job.blockedReason] : jobStatus.blocked.label}
+        <ArrowRight size={12} />
+      </button>
+    );
+  if (job && isRunning(job.status))
+    return (
+      <span className="badge badge-info">
+        <LoaderCircle size={12} className="spin" />
+        {jobStatus[job.status].label}
+      </span>
+    );
+  if (job)
+    return (
+      <>
+        <span className="badge">
+          <Clock size={12} />
+          {state.paused || state.automation.sitePaused ? 'Waiting · queue paused' : 'Waiting'}
+        </span>
+        {mine && (
+          <button
+            className="plain-link"
+            disabled={!!busy}
+            aria-label={'Take ' + name + ' out of the queue'}
+            onClick={undo}
+          >
+            <Undo2 size={12} />
+            Undo
+          </button>
+        )}
+      </>
+    );
+  const removed = !state.accounts.some((a) => a.id === pull.accountId);
+  return (
+    <button
+      className="button"
+      disabled={!!busy || removed}
+      title={
+        removed
+          ? 'The account this was pulled with was removed. Start a new request to pull it with another account.'
+          : undefined
+      }
+      aria-label={'Pull again: ' + name}
+      onClick={pullAgain}
+    >
+      <RefreshCw size={13} />
+      Pull again
+    </button>
+  );
+}
 export function LibraryPage() {
   const { state, busy, run, notify, openPull, openSample } = useWorkspace();
   const [query, setQuery] = useState('');
@@ -113,14 +211,32 @@ export function LibraryPage() {
   const [combining, setCombining] = useState(false);
   const [combined, setCombined] = useState<CombineResult | null>(null);
   const live = new Map(state.pulls.filter((p) => p.status !== 'deleted').map((p) => [p.id, p]));
-  // A pull removed from the library, or replaced by a newer pull, is no longer ticked.
+  // The rows as this screen shows them: a section pulled again keeps its row's place.
+  const shownBefore = useRef<Places<Pull>>(undefined);
+  const places = useMemo(
+    () =>
+      keepPlaces(
+        shownBefore.current,
+        state.pulls.filter((p) => p.status !== 'deleted'),
+      ),
+    [state.pulls],
+  );
+  // Jobs put in the queue from this screen, which Undo can take back out.
+  const [mine, setMine] = useState<string[]>([]);
+  // Rows whose new pull arrived while the screen was open. They light up once.
+  const [arrived, setArrived] = useState<string[]>([]);
+  // A pull pulled again stays ticked as its new pull; one removed from the library is no longer ticked.
   useEffect(() => {
+    shownBefore.current = places;
+    const moved = (id: string) => places.replaced.get(id) ?? id;
+    lastTicked.current = moved(lastTicked.current);
+    if (places.replaced.size) setArrived((before) => [...before, ...places.replaced.values()]);
     setPicked((before) => {
-      const after = before.filter((id) => live.has(id));
-      return after.length === before.length ? before : after;
+      const after = before.map(moved).filter((id) => live.has(id));
+      return after.length === before.length && after.every((id, i) => id === before[i]) ? before : after;
     });
-    // `live` is derived from the pulls.
-  }, [state.pulls]);
+    // `live` is derived from the same pulls as `places`.
+  }, [places]);
   useEffect(() => {
     if (!query.trim()) return;
     let active = true;
@@ -149,7 +265,10 @@ export function LibraryPage() {
   }, [query, state.pulls]);
   const days = state.settings.stalenessDays;
   const searching = !!query.trim() && resultQuery !== query;
-  const rows = (query.trim() ? matches : state.pulls).filter(
+  const slot = new Map(places.rows.map((p, i) => [p.id, i]));
+  const byPlace = (list: Pull[]) =>
+    [...list].sort((a, b) => (slot.get(a.id) ?? -1) - (slot.get(b.id) ?? -1));
+  const rows = (query.trim() ? byPlace(matches) : places.rows).filter(
     (p) =>
       p.status !== 'deleted' &&
       (!jurisdiction || p.target.jurisdiction === jurisdiction) &&
@@ -165,6 +284,17 @@ export function LibraryPage() {
                 : p.isSample)),
   );
   const ticked = picked.filter((id) => live.has(id));
+  const openJob = (p: Pull) =>
+    state.jobs.find((j) => isOpen(j.status) && sameTarget(j.target, p.target));
+  const pullAgain = (p: Pull) =>
+    void run('Putting the pull in the queue…', async () => {
+      const outcome = await window.codepull.library('refresh', p.id);
+      // A job something else queued is never this screen's to undo.
+      const jobId = outcome && !outcome.alreadyWaiting ? outcome.jobId : undefined;
+      if (jobId) setMine((before) => (before.includes(jobId) ? before : [...before, jobId]));
+    });
+  const undo = (job: Job) =>
+    void run('Taking the pull out of the queue…', () => window.codepull.job('cancel', job.id));
   const shownTicked = rows.filter((p) => ticked.includes(p.id)).length;
   const hiddenTicked = ticked.length - shownTicked;
   useEffect(() => {
@@ -333,58 +463,82 @@ export function LibraryPage() {
                   <th scope="col">Pulled</th>
                   <th scope="col">Status</th>
                   <th scope="col">PDF</th>
+                  <th scope="col" className="cell-again">
+                    <span className="sr-only">Pull again</span>
+                  </th>
                 </tr>
               </thead>
               <tbody>
-                {rows.map((p) => (
-                  <tr
-                    key={p.id}
-                    data-pull={p.id}
-                    className={ticked.includes(p.id) ? 'row-picked' : undefined}
-                  >
-                    <td className="cell-check">
-                      <input
-                        type="checkbox"
-                        aria-label={
-                          'Tick ' + (p.title || p.target.codeId) + ' ' + sectionLabel(p.target)
-                        }
-                        checked={ticked.includes(p.id)}
-                        // Handled on click, which says whether Shift was held.
-                        onChange={() => undefined}
-                        onClick={(e: MouseEvent<HTMLInputElement>) =>
-                          tick(p.id, e.currentTarget.checked, e.shiftKey)
-                        }
-                      />
-                    </td>
-                    <td>
-                      <button className="plain-title" onClick={() => void openPull(p.id)}>
-                        {p.title || p.target.codeId}
-                      </button>
-                      <small>
-                        {sectionLabel(p.target)} · {p.target.edition}
-                      </small>
-                    </td>
-                    <td>{place(p.target.jurisdiction)}</td>
-                    <td>{dateTime(p.pulledAt)}</td>
-                    <td>
-                      <PullBadges pull={p} days={days} />
-                    </td>
-                    <td>
-                      <button
-                        disabled={!!busy}
-                        className="icon-button"
-                        aria-label={'Export PDF for ' + (p.title || p.target.codeId)}
-                        onClick={() =>
-                          void run('Exporting PDF…', async () => {
-                            if (await window.codepull.exportPull(p.id, 'pdf')) notify('PDF exported.');
-                          })
-                        }
-                      >
-                        <Download size={16} />
-                      </button>
-                    </td>
-                  </tr>
-                ))}
+                {rows.map((p) => {
+                  const job = openJob(p);
+                  return (
+                    <tr
+                      key={p.id}
+                      data-pull={p.id}
+                      className={
+                        [
+                          ticked.includes(p.id) ? 'row-picked' : '',
+                          arrived.includes(p.id) ? 'row-fresh' : '',
+                        ]
+                          .join(' ')
+                          .trim() || undefined
+                      }
+                    >
+                      <td className="cell-check">
+                        <input
+                          type="checkbox"
+                          aria-label={
+                            'Tick ' + (p.title || p.target.codeId) + ' ' + sectionLabel(p.target)
+                          }
+                          checked={ticked.includes(p.id)}
+                          // Handled on click, which says whether Shift was held.
+                          onChange={() => undefined}
+                          onClick={(e: MouseEvent<HTMLInputElement>) =>
+                            tick(p.id, e.currentTarget.checked, e.shiftKey)
+                          }
+                        />
+                      </td>
+                      <td>
+                        <button className="plain-title" onClick={() => void openPull(p.id)}>
+                          {p.title || p.target.codeId}
+                        </button>
+                        <small>
+                          {sectionLabel(p.target)} · {p.target.edition}
+                        </small>
+                      </td>
+                      <td>{place(p.target.jurisdiction)}</td>
+                      <td>{dateTime(p.pulledAt)}</td>
+                      <td>
+                        <PullBadges pull={p} days={days} />
+                      </td>
+                      <td>
+                        <button
+                          disabled={!!busy}
+                          className="icon-button"
+                          aria-label={'Export PDF for ' + (p.title || p.target.codeId)}
+                          onClick={() =>
+                            void run('Exporting PDF…', async () => {
+                              if (await window.codepull.exportPull(p.id, 'pdf')) notify('PDF exported.');
+                            })
+                          }
+                        >
+                          <Download size={16} />
+                        </button>
+                      </td>
+                      <td className="cell-again">
+                        <span className="again">
+                          <PullAgain
+                            pull={p}
+                            job={job}
+                            mine={!!job && undoable(job, state.jobs, mine)}
+                            pullAgain={() => pullAgain(p)}
+                            undo={() => job && undo(job)}
+                          />
+                        </span>
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>
