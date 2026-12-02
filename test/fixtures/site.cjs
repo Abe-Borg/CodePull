@@ -77,6 +77,16 @@ const amend2 = amended + '/chapter/2/sample-hangars';
 const amend3 = amended + '/chapter/3/sample-laboratories';
 // A page that shows no code text, and whose entry is printed plainly everywhere: not deleted.
 const amend4 = amended + '/chapter/4/sample-blank';
+// A fifth code, written by a state itself. Its chapters and sections are numbered with a word in
+// front ("Chapter SPS 381", "SPS 381.01"), the site writes that word into the chapter's address
+// with underscores, lists an appendix beside one chapter, and the code's title prints no year
+// anywhere. Every word but the numbering is invented.
+const statePlumbing = '/viewer/wisconsin/example-state-plumbing-code-1';
+const sps381 = statePlumbing + '/chapter/SPS_381_/sps-381-sample-definitions';
+const sps382 = statePlumbing + '/chapter/SPS_382_/sps-382-sample-design';
+const sps382a = statePlumbing + '/chapter/SPS_382_APPENDIX_/sps-382-appendix';
+// Struck through in the contents, as a chapter the state repealed: never loaded.
+const sps386 = statePlumbing + '/chapter/SPS_386_/sps-386-sample-facilities';
 
 const page = (title, body, head = '') =>
   `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>${title}</title>${head}</head><body>${body}</body></html>`;
@@ -478,6 +488,58 @@ const emptyNotice = `<div class="notice"><h3>Sample styling notice</h3>
 const amendedTwo = amendedPage('Chapter 2 Sample Hangars', emptyNotice);
 const amendedThree = amendedPage('Chapter 3 Sample Laboratories', emptyNotice);
 const amendedFour = amendedPage('Chapter 4 Sample Blank', emptyNotice);
+// The state's own code. Its search box and title name it without a year.
+const stateContents = `<ol>
+   <li><a href="${sps381}">Chapter SPS 381 Sample Definitions</a></li>
+   <li><a href="${sps382}">Chapter SPS 382 Sample Design</a></li>
+   <li class="cut"><a href="${sps386}">Chapter SPS 386 Sample Facilities</a></li>
+   <li><a href="${sps382a}">Chapter SPS 382 Appendix</a></li></ol>`;
+const statePlumbingRoot = page(
+  'Example State Plumbing Code | UpCodes',
+  `${chrome('Example State Plumbing Code')}<main><h1>Example State Plumbing Code</h1>
+   <nav>${stateContents}</nav></main>${footer}`,
+  strikeStyles,
+);
+const statePage = (title, body) =>
+  page(
+    title + ' | Example State Plumbing Code | UpCodes',
+    `${chrome('Example State Plumbing Code')}
+    <aside class="side">${stateContents}</aside>
+    <main>${body}</main>${footer}`,
+    listStyles + strikeStyles,
+  );
+const stateOne = statePage(
+  'Chapter SPS 381 Sample Definitions',
+  `<h1 id="SPS_381_">Chapter SPS 381 Sample Definitions</h1>
+   <h2 id="SPS_381.01">SPS 381.01 Sample purpose.</h2>
+   <p>These placeholder rules keep sample water where sample water belongs.</p>
+   <h2 id="SPS_381.02">SPS 381.02 Sample terms.</h2>
+   <p>In this sample chapter:</p>
+   <ol class="u-list-parenthesized"><li>"Sample basin" means a placeholder bowl.</li>
+   <li>"Sample drain" means a placeholder pipe.</li></ol>
+   <h2 id="SPS_381.03">SPS 381.03 Sample standards.</h2>
+   <p>See SPS 382.20 for the sample slopes. TABLE 381.03 lists nothing.</p>`,
+);
+const stateTwo = statePage(
+  'Chapter SPS 382 Sample Design',
+  `<h1 id="SPS_382_">Chapter SPS 382 Sample Design</h1>
+   <h2 id="SPS_382.10">SPS 382.10 Sample layout.</h2>
+   <p>Each sample fixture has a placeholder outlet.</p>
+   <h2 id="SPS_382.20">SPS 382.20 Sample slopes.</h2>
+   <p>A sample drain falls toward its sample outlet.</p>
+   <ol class="u-list-parenthesized"><li>Placeholder pipes fall one sample unit.</li>
+   <li>Placeholder vents rise one sample unit.</li></ol>
+   <h2 id="SPS_382.30">SPS 382.30 Sample inspection.</h2>
+   <p>A sample inspector looks at every placeholder joint.</p>`,
+);
+// The appendix prints its notes under numbers that are not section headings.
+const stateAppendix = statePage(
+  'Chapter SPS 382 Appendix',
+  `<h1 id="SPS_382_APPENDIX_">Chapter SPS 382 Appendix</h1>
+   <p>The sample material in this appendix explains the sample chapter.</p>
+   <p><strong>A-382.10</strong> Sample note on the placeholder layout.</p>
+   <p><strong>A-382.20</strong> Sample note on the placeholder slopes.</p>`,
+);
 const mechanicalSix = mechanicalPage('Chapter 6 Sample Plumbing', `<h1>Chapter 6 [Reserved]</h1>`);
 // A long chapter: sections of different lengths, so that exception labels, lead-ins, list numbers
 // and table captions fall at many places on a page. Every word is a placeholder.
@@ -706,6 +768,10 @@ function createSite() {
     [amend2]: amendedTwo,
     [amend3]: amendedThree,
     [amend4]: amendedFour,
+    [statePlumbing]: statePlumbingRoot,
+    [sps381]: stateOne,
+    [sps382]: stateTwo,
+    [sps382a]: stateAppendix,
     '/login': signIn,
   };
   const redirect = (to) => new Response(null, { status: 302, headers: { Location: origin + to } });
@@ -827,5 +893,10 @@ module.exports = {
   amend2,
   amend3,
   amend4,
+  statePlumbing,
+  sps381,
+  sps382,
+  sps382a,
+  sps386,
   createSite,
 };

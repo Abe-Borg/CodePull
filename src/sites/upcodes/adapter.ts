@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { blockedByStatus } from '../../browser/policy';
 import { chapterDesignation } from '../../shared/harvest';
+import { canonicalSection } from '../../shared/section';
 import { findCrossReferences } from '../../document/references';
 import { flaggedBlocks } from '../../document/verify';
 import { buildCapture } from '../../extract/build-tree';
@@ -76,7 +77,7 @@ const titled = (slug: string) =>
 type Probe = ReturnType<typeof renderProbe>;
 /** The designation of a contents entry the site lists without a page, such as "Informative Annex B". */
 const UNHOSTED =
-  /^(?:(?:Informative|Normative)\s+)?(?:Chapter|Appendix|Annex)\s+([A-Z]?\d+[A-Z]?|[A-Z]{1,2})(?=[\s.:—–-]|$)/i;
+  /^(?:(?:Informative|Normative)\s+)?(?:Chapter|Appendix|Annex)\s+([A-Z]?\d+[A-Z]?|[A-Z]{2,4}\s\d+[A-Z]?(?:\sAppendix)?|[A-Z]{1,2})(?=[\s.:—–-]|$)/i;
 /**
  * The time any page gets to be scrolled through, and the most a very long one gets. Between the
  * two, a page gets the time its height needs (`scrollBudget`): a section near the end of a long
@@ -535,7 +536,9 @@ export const upcodes: SiteAdapter = Object.freeze({
     const strikes = new Map<string, { links: number; struck: number }>();
     for (const entry of listed.some((e) => e.path) ? listed : all) {
       if (!entry.path) {
-        const designation = UNHOSTED.exec(entry.label)?.[1]?.toUpperCase();
+        const printed = UNHOSTED.exec(entry.label)?.[1];
+        // "SPS 381" is the chapter SPS381, as `chapterDesignation` names its linked neighbours.
+        const designation = printed && canonicalSection(printed).toUpperCase();
         const key = 'unlinked/' + (designation ?? entry.label);
         if (designation && !chapters.has(key))
           chapters.set(key, { n: designation, slug: '', title: entry.label, unlinked: true });

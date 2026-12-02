@@ -16,9 +16,24 @@ import {
   type ViewerIdentity,
 } from '../sites/adapter';
 
-/** A printed designation at the start of a heading. The marker is kept exactly as printed. */
+/**
+ * A printed designation at the start of a heading. The marker is kept exactly as printed. A state
+ * code's number with a word in front is one: "Chapter SPS 381", "Chapter SPS 382 Appendix" and,
+ * with a dot, "SPS 381.01" (see `markerMatch`).
+ */
 const markerPattern =
-  /^(?<prefix>(?:\[[A-Za-z]+\]\s+)*)(?<marker>(?:Appendix|Annex)\s+(?:\d+|[A-Za-z]{1,2})(?=\s|$)|(?:(?:Section|Article|Chapter|§)\s+)?(?:[A-Za-z]*\d+[A-Za-z]?(?:[.-]\d+[A-Za-z]?)*(?:\([\w]+\))*\*?|\([\w]+\)|[a-z]\.))(?=\s|$)\s*/i;
+  /^(?<prefix>(?:\[[A-Za-z]+\]\s+)*)(?<marker>(?:Appendix|Annex)\s+(?:\d+|[A-Za-z]{1,2})(?=\s|$)|Chapter\s+[A-Z]{2,4}\s\d+[A-Za-z]?(?:\sAppendix)?(?=\s|$)|(?:(?:Section|Article|Chapter|§)\s+)?(?:[A-Za-z]*\d+[A-Za-z]?(?:[.-]\d+[A-Za-z]?)*(?:\([\w]+\))*\*?|[A-Z]{2,4}\s\d+[A-Za-z]?(?:\.\d+[A-Za-z]?)+(?:\([\w]+\))*\*?|\([\w]+\)|[a-z]\.))(?=\s|$)\s*/i;
+/**
+ * `markerPattern`, with a word in front of a number taken only in capitals, as a state code
+ * prints it ("SPS 381.01"). The pattern ignores case, and "See 1.2" is a sentence.
+ */
+function markerMatch(text: string) {
+  const match = markerPattern.exec(text);
+  const word = /^(?:(?:Section|Chapter|§)\s+)?([A-Za-z]{2,4})\s\d/i.exec(
+    match?.groups?.marker ?? '',
+  )?.[1];
+  return word && word !== word.toUpperCase() ? null : match;
+}
 const listPrefix = /^(\([\w]+\)|[\w]+[.)]|[•◦▪])\s+/;
 const plainListPrefix = /^(\(\d+\)|\d+\.|[a-z]\.)\s+(?=\S)/;
 const agencies =
@@ -138,13 +153,23 @@ export function buildCapture(
     mismatch(
       'The open viewer belongs to a different code or jurisdiction. Open the source listed for this request.',
     );
+  // The code's title must print the edition asked for. A code whose title prints no year at all,
+  // as a state's own code may be titled, is read, and the pull says the edition is the one given.
+  const printsYear = /(?:^|[^0-9])(?:19|20)\d{2}(?:$|[^0-9])/.test(data.title);
   if (
     !target.edition.trim() ||
-    !new RegExp(
-      '(?:^|[^0-9])' + target.edition.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '(?:$|[^0-9])',
-    ).test(data.title)
+    !data.title.trim() ||
+    (printsYear &&
+      !new RegExp(
+        '(?:^|[^0-9])' + target.edition.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '(?:$|[^0-9])',
+      ).test(data.title))
   )
     mismatch('The displayed code title does not match the requested edition.');
+  const editionNote = printsYear
+    ? undefined
+    : 'The code’s page prints no edition year. ' +
+      target.edition +
+      ' is the edition given when it was asked for, and names this pull in the library.';
   // A page asked for as model text is read whatever its banner says. Whether it is saved as model
   // text is decided from the banner recorded here (`savedAs`, rule 8), never by refusing the page.
   // Chromium's own account of the visible text must agree with the reader's, character for
@@ -275,11 +300,12 @@ export function buildCapture(
     }
     const text = line.text,
       spans = markSource(text, line.spans);
-    const match = markerPattern.exec(text);
+    const match = markerMatch(text);
     const marker = match?.groups?.marker;
     const first = !firstTextSeen;
     firstTextSeen = true;
-    const numbered = !!marker && /^(?:(?:Section|Article|Chapter|§)\s+)?[A-Za-z]*\d/i.test(marker);
+    const numbered =
+      !!marker && /^(?:(?:Section|Article|Chapter|§)\s+)?(?:[A-Za-z]*|[A-Z]{2,4}\s)\d/i.test(marker);
     const boldPrefix = line.boldPrefix ?? 0;
     // A heading run into its paragraph: the bold run is the heading, the rest is the body.
     const runIn =
@@ -326,7 +352,7 @@ export function buildCapture(
         )
           mismatch('The selection extends into the next article or chapter. End before its heading.');
         if (
-          /^[A-Za-z]?\d+\./.test(current) &&
+          /^(?:[A-Za-z]?|[A-Z]{2,4})\d+\./.test(current) &&
           !current.startsWith(canonical + '.') &&
           !current.startsWith(canonical + '(') &&
           scope.kind !== 'article' &&
@@ -445,7 +471,7 @@ export function buildCapture(
   else {
     // The next peer must be both the next semantic heading and the first visible text after the selection.
     const next = data.followingHeading,
-      nextMarker = next && markerPattern.exec(next)?.groups?.marker;
+      nextMarker = next && markerMatch(next)?.groups?.marker;
     const peer =
       nextMarker &&
       (scope.kind === 'chapter'
@@ -456,7 +482,7 @@ export function buildCapture(
               /^\([A-Z]\)$/.test(firstMarker) &&
               /^\([A-Z]\)$/.test(nextMarker)
             ? true
-            : /^[A-Za-z]?\d+\./.test(nextMarker) &&
+            : /^(?:[A-Za-z]?|[A-Z]{2,4})\d+\./.test(canonicalMarker(nextMarker)) &&
               !canonicalMarker(nextMarker).startsWith(canonical + '.') &&
               !canonicalMarker(nextMarker).startsWith(canonical + '('));
     boundaryConfirmed = Boolean(peer && data.nextText && next?.startsWith(data.nextText));
@@ -527,7 +553,7 @@ export function buildCapture(
     tree,
     rawLines: baseline,
     boundaryConfirmed,
-    note,
+    note: [note, editionNote].filter(Boolean).join(' ') || undefined,
     narrowedSection,
     outline: data.outline,
     adoptionTable,

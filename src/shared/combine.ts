@@ -89,6 +89,10 @@ export function compareNumbers(a: string, b: string): number {
 export function chapterOf(p: Orderable): string {
   if (p.target.scope === 'chapter') return p.target.section;
   if (p.chapter) return p.chapter;
+  // A state code numbered with a word in front keeps its whole chapter number: SPS382.30 is in
+  // SPS382.
+  const worded = /^([A-Za-z]{3,4})(\d+)(?=[.-]|$)/.exec(p.target.section);
+  if (worded) return worded[1]!.toUpperCase() + worded[2];
   const lead = /^[A-Za-z]{0,2}(\d+)/.exec(p.target.section)?.[1];
   if (!lead) return '';
   const n = Number(lead);

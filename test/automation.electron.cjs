@@ -1102,6 +1102,91 @@ async function exercise() {
     );
     await ws.job('cancel', amendedJob['4'].id);
 
+    // 13d. A code a state wrote itself: chapters and sections numbered with a word in front
+    // ("Chapter SPS 381", "SPS 381.01"), an appendix listed beside one chapter, and a title that
+    // prints no year anywhere. Every chapter is placed, the appendix is a unit of its own, the
+    // struck chapter is never loaded, and each pull says the year is the one given.
+    const W = {
+      jurisdiction: 'wisconsin',
+      codeId: 'example-state-plumbing-code-1',
+      edition: '2025',
+    };
+    clock.t += 60 * 60_000;
+    const stateCode = await ws.harvest({
+      ...W,
+      textBasis: 'jurisdiction_adopted',
+      accountId: A.id,
+      includeDocx: false,
+    });
+    assert.deepEqual(
+      stateCode.harvest.chapters.map((c) => [c.designation, c.contents]),
+      [
+        ['SPS381', 'text'],
+        ['SPS382', 'text'],
+        ['SPS386', 'deleted'],
+        ['SPS382-APPENDIX', 'text'],
+      ],
+    );
+    assert.deepEqual(
+      stateCode.items.map((i) => i.section),
+      ['SPS381', 'SPS382', 'SPS382-APPENDIX'],
+    );
+    await ws.approve(stateCode);
+    const stateJobs = await until(
+      'every state chapter job to finish',
+      (s) => {
+        const jobs = s.jobs.filter((j) => j.planId === stateCode.id);
+        return (
+          jobs.length === 3 &&
+          jobs.every((j) => ['complete', 'blocked', 'failed'].includes(j.status)) &&
+          jobs
+        );
+      },
+      120_000,
+    );
+    const stateJob = Object.fromEntries(stateJobs.map((j) => [j.target.section, j]));
+    for (const unit of ['SPS381', 'SPS382', 'SPS382-APPENDIX'])
+      assert.ok(
+        stateJob[unit].status === 'complete' && stateJob[unit].pullId,
+        unit +
+          ' pulled: ' +
+          JSON.stringify([stateJob[unit].status, stateJob[unit].blockedReason, stateJob[unit].detail]),
+      );
+    const stateOne = tree(stateJob.SPS381.pullId);
+    assert.equal(
+      stateOne.meta.headerLine,
+      'Example State Plumbing Code · Chapter SPS 381 Sample Definitions',
+    );
+    assert.deepEqual(
+      stateOne.blocks.filter((b) => b.type === 'heading').map((b) => b.marker),
+      ['Chapter SPS 381', 'SPS 381.01', 'SPS 381.02', 'SPS 381.03'],
+      'the numbers are kept as printed',
+    );
+    assert.match(stateJob.SPS381.note ?? '', /prints no edition year\. 2025 is the edition given/);
+    assert.equal(
+      tree(stateJob['SPS382-APPENDIX'].pullId).blocks.find((b) => b.type === 'heading').marker,
+      'Chapter SPS 382 Appendix',
+      'the appendix, not chapter SPS 382 again',
+    );
+    assert.notEqual(stateJob.SPS382.pullId, stateJob['SPS382-APPENDIX'].pullId);
+    assert.ok(!a.state.requests.includes(fixture.sps386), 'a struck chapter is never loaded');
+    assert.equal(
+      (await ws.state()).accounts.find((x) => x.id === A.id).status,
+      'ok',
+      'a code numbered this way is no trouble with the site',
+    );
+    // A section asked for by its printed number is found in the chapter its number names.
+    const stateSection = await finished(await quick(A.id, target(W, 'SPS 382.20')));
+    assert.equal((await ws.pull(stateSection.pullId)).target.section, 'SPS382.20');
+    assert.deepEqual(
+      tree(stateSection.pullId)
+        .blocks.filter((b) => b.type === 'heading')
+        .map((b) => b.marker),
+      ['SPS 382.20'],
+    );
+    // A model code's name in front of a number is the code, not part of the number.
+    await assert.rejects(quick(A.id, target(F, 'IBC 903.2')), /without the code’s name/);
+
     // 14. A capture interrupted by a crash returns to the queue for the same account.
     const interrupted = await quick(A.id, target(E, '700.16'), { forceRefresh: true });
     await finished(interrupted);
@@ -1129,7 +1214,8 @@ async function exercise() {
         'a server fault retried, an account stopped after three unreadable pulls, a watch window that loads nothing, ' +
         'network retry, not-found stop, manual reassignment, ' +
         'forbidden addresses, text-free diagnostics, capture by hand, a whole code chapter by chapter (reserved and missing ' +
-        'chapters included) with its chapter index, chapters the jurisdiction deleted, and crash recovery.',
+        'chapters included) with its chapter index, chapters the jurisdiction deleted, a state-written code numbered with a word ' +
+        'and no year in its title, and crash recovery.',
     );
   } finally {
     await ws.stop().catch(() => {});

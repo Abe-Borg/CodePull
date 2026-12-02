@@ -24,6 +24,31 @@ test('a chapter or appendix is named by its printed designation, never guessed',
   assert.equal(chapterDesignation('Sample Definitions', 'definitions'), undefined);
 });
 
+test('a state code numbered with a word in front is placed, and its appendix is a unit of its own', () => {
+  // As the contents print them, and as the site writes them into the address.
+  assert.equal(chapterDesignation('Chapter SPS 381 Sample Definitions', 'SPS_381_'), 'SPS381');
+  assert.equal(chapterDesignation('Chapter SPS 382 Appendix', 'SPS_382_APPENDIX_'), 'SPS382-APPENDIX');
+  assert.equal(chapterDesignation('Sample Definitions', 'SPS_381_'), 'SPS381');
+  assert.equal(chapterDesignation('Sample Notes', 'SPS_382_APPENDIX_'), 'SPS382-APPENDIX');
+  // The appendix is never the chapter it explains.
+  assert.notEqual(
+    chapterDesignation('Chapter SPS 382 Appendix', 'SPS_382_APPENDIX_'),
+    chapterDesignation('Chapter SPS 382 Sample Design', 'SPS_382_'),
+  );
+  // Both are identifiers a plan item may carry.
+  for (const unit of ['SPS381', 'SPS382-APPENDIX']) assert.equal(section.parse(unit), unit);
+  assert.equal(section.parse('Chapter SPS 382 Appendix'.slice(8)), 'SPS382-APPENDIX');
+  // A chapter that is only words, or a model code's chapter, is unchanged.
+  assert.equal(chapterDesignation('Chapter Sample Definitions', 'sample'), undefined);
+  assert.equal(chapterDesignation('Chapter 10 Sample Egress', '10'), '10');
+  // A long designation fits a whole-code plan.
+  assert.ok(
+    planSchema.shape.harvest
+      .unwrap()
+      .shape.chapters.element.shape.designation.safeParse('SPS382-APPENDIX').success,
+  );
+});
+
 test('a reserved chapter is recognised from the contents and from the page', () => {
   assert.equal(reservedLabel('Chapter 3 [Reserved]'), true);
   assert.equal(reservedLabel('Chapter 7 Reserved'), true);

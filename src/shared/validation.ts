@@ -13,15 +13,28 @@ const slug = z
     /^[a-z0-9]+(?:[-_][a-z0-9]+)*$/,
     'Use the jurisdiction or code slug from the UpCodes viewer URL.',
   );
+/**
+ * A model code's own name in front of a section number ("IBC 903.2") is the code, not part of the
+ * number. A state code's word in front ("SPS 381.01") is part of it (`canonicalSection`).
+ */
+const MODEL_CODE_NAME =
+  /^(?:IBC|IFC|IMC|IPC|IRC|IECC|IEBC|IFGC|IPMC|IZC|IGCC|NEC|NFPA|UPC|UMC|CBC|CFC|CMC|CPC|CEC|CRC|ASCE|ASME|ANSI)\d/i;
 export const section = z
   .string()
   .transform(canonicalSection)
   .pipe(
-    z.string().regex(
-      // A section, or the letter of an appendix pulled whole.
-      /^(?:[A-Z]*\d+[A-Z]?(?:[.-]\d+[A-Z]?)*(?:\([a-z0-9]+\))*|[A-Z]{1,2})$/i,
-      'Enter a section identifier such as 695.3 or 695.4(B).',
-    ),
+    z
+      .string()
+      .regex(
+        // A section, the letter of an appendix pulled whole, or the appendix a state code lists
+        // beside one of its chapters ("SPS382-APPENDIX").
+        /^(?:[A-Z]*\d+[A-Z]?(?:[.-]\d+[A-Z]?)*(?:\([a-z0-9]+\))*|[A-Z]{1,2}|[A-Z]{2,4}\d+[A-Z]?-APPENDIX)$/i,
+        'Enter a section identifier such as 695.3 or 695.4(B).',
+      )
+      .refine(
+        (s) => !MODEL_CODE_NAME.test(s),
+        'Enter the section number without the code’s name, such as 903.2.',
+      ),
   );
 export const target = z.object({
   jurisdiction: slug,
@@ -89,7 +102,7 @@ export const plan = z.object({
       chapters: z
         .array(
           z.object({
-            designation: z.string().max(12).optional(),
+            designation: z.string().max(24).optional(),
             title: z.string().max(200),
             url: viewerUrl,
             contents: z.enum(['text', 'reserved', 'deleted', 'gap']),

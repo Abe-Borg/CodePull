@@ -10,11 +10,19 @@ type Unit = Pick<Target, 'section' | 'scope'>;
  * A unit of a code as a person names it: "§ 903.2", "Article 695", "Chapter 5", "Appendix A". A
  * whole chapter or appendix is requested by its designation alone, as the contents print it: a
  * designation that starts with a digit is a chapter, one that starts with a letter an appendix.
+ * A state code's chapter numbered with a word in front is named as printed: "Chapter SPS 381",
+ * "Chapter SPS 382 Appendix", and its sections "§ SPS 381.01".
  */
 export function unitName(t: Unit): string {
-  if (t.scope === 'chapter') return (/^\d/.test(t.section) ? 'Chapter ' : 'Appendix ') + t.section;
+  if (t.scope === 'chapter') {
+    const prefixed = /^([A-Z]{2,4})(\d+[A-Z]?)(-APPENDIX)?$/.exec(t.section);
+    if (prefixed) return 'Chapter ' + prefixed[1] + ' ' + prefixed[2] + (prefixed[3] ? ' Appendix' : '');
+    return (/^\d/.test(t.section) ? 'Chapter ' : 'Appendix ') + t.section;
+  }
   if (t.scope === 'article') return 'Article ' + t.section;
-  return '§ ' + t.section;
+  // Two capitals stay joined: "AJ102.1" is printed so in an appendix of a model code.
+  const word = /^([A-Z]{3,4})(\d.*)$/.exec(t.section);
+  return '§ ' + (word ? word[1] + ' ' + word[2] : t.section);
 }
 
 /**

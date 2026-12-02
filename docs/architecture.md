@@ -353,7 +353,9 @@ print twice; the rules are pure functions in `src/shared/combine.ts`, shared by 
 - `codeOrder`: jurisdiction, code title, edition, text basis, chapter, a chapter pull ahead of its
   sections, section number compared part by part as numbers (`compareNumbers`), a partial pull after
   the whole one. The chapter is the one the pull's header line names (`CombineEntry.chapter`), so an
-  I-code § 903.2 sorts in Chapter 9; without one, the usual numbering is assumed (`chapterOf`).
+  I-code § 903.2 sorts in Chapter 9; without one, the usual numbering is assumed (`chapterOf`). A
+  state code numbered with a word in front keeps its whole chapter number: `SPS382.30` is in
+  `SPS382`, and the appendix `SPS382-APPENDIX` sorts after that chapter.
 - `containedIn`: a pull whose text another ticked pull of the same code, edition and text basis holds
   whole: a section in a ticked chapter, a subsection in its section, a partial pull beside the whole
   section. A partial pull never holds another.

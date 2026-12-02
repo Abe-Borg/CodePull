@@ -124,6 +124,10 @@ Open **New request** and choose **Quick pull**.
 3. Enter the **Edition (year)** and the **Section**, for example `2022` and `695.3`.
 4. Leave **Scope** at *Whole section with its subsections* unless you want less. `695.4(B)` with
    *One subsection* asks for that subsection alone.
+
+   A code a state wrote itself may number its sections with a word in front, as Wisconsin's
+   plumbing code prints `SPS 381.01`. Enter it as printed, with or without the space. Do not put a
+   model code's name in front of a model code's section number: enter `903.2`, not `IBC 903.2`.
 5. Leave **Text basis** at *As adopted by the jurisdiction* unless you want the unamended model code.
 6. Pick the **Source account** and the documents you want, then choose **Start**.
 
@@ -151,6 +155,12 @@ Choose **Whole code** on **New request** to pull an entire code, one PDF per cha
 
 1. Pick the **Jurisdiction**, the **Code** and the **Edition (year)** as for a section. There is no
    section to enter.
+
+   Some codes a state wrote itself are listed with no year, and their pages print none either
+   (Wisconsin's plumbing code, for one). Picking such a code clears the edition box and says so.
+   Enter the year you want the pulls filed under in your library: the pages are read anyway, and
+   each pull's note says the page printed no year and the year is the one you gave. When the code's
+   title does print a year, the year you enter must match it.
 2. Leave **Text basis** at *As adopted by the jurisdiction* unless you want the unamended model code.
    Model text is labelled only on pages whose banner says the code is adopted without amendments.
    Every chapter is pulled either way: a chapter whose page does not say so is saved as the
@@ -166,6 +176,10 @@ draft plan. The **Whole code** panel lists every chapter and appendix in the con
 | Reserved | The contents print it as reserved. No job, no page load, no document |
 | Deleted | The contents strike it through, as the site marks a chapter the jurisdiction deleted from the code it adopted. No job, no page load, no document. It is listed as DELETED in the bundle and in `GAPS.md` |
 | Cannot place | The contents give it no number to pull it by. It is listed as a gap in the bundle |
+
+Chapters a state numbers with a word in front, such as "Chapter SPS 381 Definitions and Standards"
+and "Chapter SPS 382 Appendix", are pulled like any other chapter and are named that way in the
+plan, the queue and the library.
 | Not hosted | The contents list it with no link to a page, as a site does for a chapter or annex it does not host (NFPA 70's informative annexes, for example). No job, no page load. It is listed as a gap in the bundle and in `GAPS.md` |
 
 The bar at the bottom says how many chapters will be read, one page load each, and about how long that
