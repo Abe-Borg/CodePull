@@ -289,6 +289,48 @@ annexes, and annexes listed apart from the chapters, are both kept. Such an entr
 becomes an address: the catalog keeps it only in its ordered `listing`, and a whole code records it
 as a gap that is never loaded.
 
+## A chapter the jurisdiction deleted
+
+Added 2 December 2026. A whole-code pull of a state's adopted fire code stopped the account: four
+chapters in a row ended "no numbered section headings", and the queue stops an account after three
+pages it cannot read. The owner looked at those pages. The site's contents, in the sidebar beside
+the page, showed each of those chapters struck through, and the page itself held no code text, only
+the site's notice about how it shows amendments, with a button to show the unamended text. The
+jurisdiction had deleted those chapters from the code it adopted. Seven chapters of that code were
+like this.
+
+The decision:
+
+- **The strike decides, never the notice's words.** `domKit().struck` says an element's printed
+  text is struck through when every piece of it that holds a letter or a digit sits under a `del`,
+  `s` or `strike` element, or under an element whose computed style draws a line through it,
+  between the text and the contents entry around it. The notice's wording is the site's and may
+  change; a line through a contents entry is how amendments are drawn.
+- **On the contents page.** `contentsEntries` marks a chapter link `struck` when its entry is struck
+  through. A whole-code plan gives such a chapter no item and never loads it: it is listed as
+  **Deleted** in the plan and DELETED in the bundle. Contents that strike every chapter are taken
+  for a styling change, and nothing is marked.
+- **On the chapter's page.** The root contents may not show the strike, so a chapter page with no
+  heading at all is checked once more before it is called a changed layout: `chapterStruck` asks
+  whether every contents entry on the page that links to this chapter, and is labelled like a
+  chapter, is struck through. When there is at least one and all are, the job ends complete with no
+  document (`DeletedChapter`), as a reserved chapter does, and does not count toward stopping the
+  account. Otherwise the page is still `layout_changed`.
+- **Whole chapters only.** A section asked for inside a deleted chapter is not found, and stops as
+  before. Struck text inside a chapter that prints other sections is read as ordinary text: the
+  reader does not decide, from styling, which printed words are law. Kept as a caveat in the README,
+  with the advice to leave the site's amendment styling hiding deleted text.
+
+Rejected:
+
+- **Matching the notice's words.** They are the site's words, not the code's, and the next release
+  may reword them. They are also page text, and page text is untrusted.
+- **Leaving every deleted chapter as a stop.** Seven stops on one code, each needing **Resume
+  account**, for chapters that are correctly empty.
+- **Skipping struck sections inside a chapter.** It would change what the document holds on the
+  strength of a style, and a mistaken strike would drop law without trace. Not done until a page
+  that needs it has been seen.
+
 ## Rejected
 
 - **Asking a model to transcribe or "clean" the text.** Forbidden by the first rule of the product.

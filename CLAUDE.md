@@ -205,6 +205,12 @@ original plan and any signed-in notes stay out of the repository (see `.gitignor
   `namedChapter` (`src/sites/catalog.ts`) places one; `resolveTargets` and `PullService.asChapter`
   rename a chapter named by a section in it, once the contents are known. A letter is never
   dropped: "A101" is Appendix A or nothing, never Chapter 1.
+- **A deleted chapter is decided by the strike, never by the notice's words.** A contents entry
+  struck through (`domKit().struck`: `del`/`s`/`strike` or a computed line-through over every
+  printed piece) marks a chapter the jurisdiction deleted: no plan item, no load, DELETED in the
+  bundle. A chapter page with no heading whose own contents strike it ends `DeletedChapter`, which
+  never counts toward stopping an account. Whole chapters only: struck text inside a chapter is
+  read as ordinary text ([decision 2](docs/adr/0002-reading-the-page.md)).
 - **A covered account window must keep drawing.** `src/main/index.ts` turns off Chromium's
   occluded-window backgrounding (`disable-backgrounding-occluded-windows`,
   `CalculateNativeWinOcclusion`). Without it, on Windows, a chapter scrolled behind other windows

@@ -1112,11 +1112,15 @@ export class Library {
         reused: [] as string[],
         unfollowed: [] as string[],
         reserved: [] as string[],
+        deleted: [] as string[],
       };
       const entries: unknown[] = [];
       // A chapter the page printed as reserved: the job is done and there is no document.
       const reservedJob = (job: (typeof jobs)[number] | undefined) =>
         job?.status === 'complete' && !job.pullId && this.store.jobCheckpoint(job.id).reserved === true;
+      // A chapter its page showed as deleted from the code the jurisdiction adopted: likewise.
+      const deletedChapterJob = (job: (typeof jobs)[number] | undefined) =>
+        job?.status === 'complete' && !job.pullId && this.store.jobCheckpoint(job.id).deleted === true;
       const copied = new Set<string>();
       const included = plan.items.filter((i) => i.included);
       const depths = new Map(
@@ -1172,7 +1176,13 @@ export class Library {
           item.section,
           item.reason,
           origins[item.origin ?? 'user'],
-          deleted ? 'removed from library' : reservedJob(job) ? 'reserved' : (job?.status ?? 'pending'),
+          deleted
+            ? 'removed from library'
+            : reservedJob(job)
+              ? 'reserved'
+              : deletedChapterJob(job)
+                ? 'deleted by the jurisdiction'
+                : (job?.status ?? 'pending'),
           p?.pulledAt ?? '',
           p?.accountLabel ?? (job ? (accounts.get(job.accountId) ?? '') : ''),
           p?.sourceUrl ?? '',
@@ -1203,6 +1213,8 @@ export class Library {
         const line = (text: string) => '- #' + n + ' ' + md(name) + ' — ' + md(text);
         if (!p) {
           if (reservedJob(job)) report.reserved.push(line('Printed as reserved on its page.'));
+          else if (deletedChapterJob(job))
+            report.deleted.push(line('Struck through as deleted on its page, with no code text.'));
           else if (deleted) report.pending.push(line('The pull was removed from the library.'));
           else if (job?.status === 'blocked')
             report.blocked.push(line((job.blockedReason ?? 'blocked') + ': ' + job.detail));
@@ -1288,7 +1300,13 @@ export class Library {
         const row = pullId ? this.store.pullRow(pullId) : undefined;
         const summary = row ? this.store.summary(row) : undefined;
         const status =
-          chapter.contents === 'reserved' || reservedJob(job) ? 'RESERVED' : pullId ? 'TEXT' : 'GAP';
+          chapter.contents === 'reserved' || reservedJob(job)
+            ? 'RESERVED'
+            : chapter.contents === 'deleted' || deletedChapterJob(job)
+              ? 'DELETED'
+              : pullId
+                ? 'TEXT'
+                : 'GAP';
         return {
           n: i + 1,
           title: chapter.title,
@@ -1299,13 +1317,17 @@ export class Library {
               ? chapter.contents === 'reserved'
                 ? 'Reserved in the contents. Not loaded.'
                 : 'Printed as reserved on its page.'
-              : status === 'GAP'
-                ? chapter.unlinked
-                  ? 'Listed in the contents with no page: the site does not host it. Not loaded.'
-                  : chapter.contents === 'gap'
-                    ? 'The contents give this chapter no number CodePull can pull by.'
-                    : (job?.detail ?? 'Not pulled yet.')
-                : '',
+              : status === 'DELETED'
+                ? chapter.contents === 'deleted'
+                  ? 'Struck through in the contents as deleted from the code this jurisdiction adopted. Not loaded.'
+                  : 'Struck through as deleted on its page, which shows no code text.'
+                : status === 'GAP'
+                  ? chapter.unlinked
+                    ? 'Listed in the contents with no page: the site does not host it. Not loaded.'
+                    : chapter.contents === 'gap'
+                      ? 'The contents give this chapter no number CodePull can pull by.'
+                      : (job?.detail ?? 'Not pulled yet.')
+                  : '',
           pages: pullId ? this.pages(pullId) : undefined,
           // What the checks found, and the gaps marked in the document, as the pull records them.
           check: summary ? reviewLabel(summary) : undefined,
@@ -1388,6 +1410,24 @@ export class Library {
           'Reserved chapters',
           report.reserved,
           'These chapters are printed as reserved, with no text. There is nothing to pull and no document.',
+        ) +
+        part(
+          'Chapters deleted by the jurisdiction',
+          [
+            ...(plan.harvest?.chapters ?? []).flatMap((c, i) =>
+              c.contents === 'deleted' && !c.unlinked
+                ? [
+                    '- ' +
+                      (i + 1) +
+                      '. ' +
+                      md(c.title) +
+                      ' — struck through in the contents. Not loaded.',
+                  ]
+                : [],
+            ),
+            ...report.deleted,
+          ],
+          'The site strikes these chapters through as deleted from the code this jurisdiction adopted, and shows no code text for them. There is nothing to pull and no document. Each is DELETED in INDEX.md when the bundle is a whole code.',
         ) +
         part(
           'Chapters the site does not host',

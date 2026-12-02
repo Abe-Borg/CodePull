@@ -302,9 +302,10 @@ function WholeCodeForm({ segmented }: { segmented: ReactNode }) {
         <h2>Pull a whole code</h2>
         <p className="hint">
           CodePull reads the code’s contents (one page load, or the list it saved this week) and drafts a
-          plan with one PDF per chapter and appendix, in order. A chapter the contents mark as reserved
-          gets no document and no page load. The plan shows how many page loads it takes and roughly how
-          long before you approve it. Claude is not used.
+          plan with one PDF per chapter and appendix, in order. A chapter the contents mark as reserved,
+          or strike through as deleted by the jurisdiction, gets no document and no page load. The plan
+          shows how many page loads it takes and roughly how long before you approve it. Claude is not
+          used.
         </p>
         <TargetFields
           value={target}

@@ -65,6 +65,18 @@ const mech18 = mechanical + '/chapter/18/many-picture-samples';
 const MANY_PICTURES = 62;
 // A chapter address that answers "too many requests" with no page at all.
 const mech19 = mechanical + '/chapter/19/empty-limit-samples';
+// A fourth code, adopted with amendments that delete whole chapters. The site strikes a deleted
+// chapter through in its contents, and its page shows no code text, only a notice about how
+// amendments are shown. Every word is invented.
+const amended = '/viewer/utah/example-amended-code-2021';
+const amend1 = amended + '/chapter/1/sample-scope';
+// Struck through in the code's contents: never loaded.
+const amend2 = amended + '/chapter/2/sample-hangars';
+// Printed plainly in the code's contents, as a list read before strikes were looked for would
+// hold it, and struck through in the contents beside its own page.
+const amend3 = amended + '/chapter/3/sample-laboratories';
+// A page that shows no code text, and whose entry is printed plainly everywhere: not deleted.
+const amend4 = amended + '/chapter/4/sample-blank';
 
 const page = (title, body, head = '') =>
   `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>${title}</title>${head}</head><body>${body}</body></html>`;
@@ -425,6 +437,47 @@ const mechanicalEighteen = mechanicalPage(
    <p>Sample text after the sample relations.</p>`,
 );
 const mechanicalThree = mechanicalPage('Chapter 3 Reserved', `<h1>Chapter 3 [Reserved]</h1>`);
+// The amended code: the contents beside each chapter strike through the chapters the
+// jurisdiction deleted, one by a line drawn on the link, one by a line drawn on its list item.
+const strikeStyles = `<style>
+  .side a.cut{text-decoration:line-through;color:#d66}
+  li.cut{text-decoration:line-through;color:#d66}
+  .notice{text-align:center;color:#556;padding:120px 0}
+</style>`;
+const amendedRoot = page(
+  'Example Amended Code 2021 | UpCodes',
+  `${chrome('Example Amended Code 2021')}<main><h1>Example Amended Code 2021</h1><nav><ol>
+   <li><a href="${amend1}">Chapter 1 Sample Scope</a></li>
+   <li class="cut"><a href="${amend2}">Chapter 2 Sample Hangars</a></li>
+   <li><a href="${amend3}">Chapter 3 Sample Laboratories</a></li>
+   <li><a href="${amend4}">Chapter 4 Sample Blank</a></li></ol></nav></main>${footer}`,
+  strikeStyles,
+);
+const amendedPage = (title, body) =>
+  page(
+    title + ' | Example Amended Code 2021 | UpCodes',
+    `${chrome('Example Amended Code 2021')}
+    <div class="adoption"><span>Adopts With Amendments</span> <span>Sample Model Code, 2021</span></div>
+    <aside class="side"><ol>
+      <li><a href="${amend1}">Chapter 1 Sample Scope</a></li>
+      <li><a class="cut" href="${amend2}">Chapter 2 Sample Hangars</a></li>
+      <li><a class="cut" href="${amend3}#3">Chapter 3 Sample Laboratories</a></li>
+      <li><a href="${amend4}">Chapter 4 Sample Blank</a></li></ol></aside>
+    <main>${body}</main>${footer}`,
+    listStyles + strikeStyles,
+  );
+const amendedOne = amendedPage(
+  'Chapter 1 Sample Scope',
+  `<h1>Chapter 1 Sample Scope</h1>
+   <h2 id="101.1">101.1 Sample Title</h2><p>These placeholder rules are the sample amended code.</p>
+   <h2 id="101.2">101.2 Sample Reach</h2><p>This sample code covers placeholder hangars.</p>`,
+);
+const emptyNotice = `<div class="notice"><h3>Sample styling notice</h3>
+   <p>This sample chapter shows nothing with the sample styling chosen.</p>
+   <button>Change the sample styling</button></div>`;
+const amendedTwo = amendedPage('Chapter 2 Sample Hangars', emptyNotice);
+const amendedThree = amendedPage('Chapter 3 Sample Laboratories', emptyNotice);
+const amendedFour = amendedPage('Chapter 4 Sample Blank', emptyNotice);
 const mechanicalSix = mechanicalPage('Chapter 6 Sample Plumbing', `<h1>Chapter 6 [Reserved]</h1>`);
 // A long chapter: sections of different lengths, so that exception labels, lead-ins, list numbers
 // and table captions fall at many places on a page. Every word is a placeholder.
@@ -648,6 +701,11 @@ function createSite() {
     [mech17]: mechanicalSeventeen,
     [mech18]: mechanicalEighteen,
     [mechA]: mechanicalAppendix,
+    [amended]: amendedRoot,
+    [amend1]: amendedOne,
+    [amend2]: amendedTwo,
+    [amend3]: amendedThree,
+    [amend4]: amendedFour,
     '/login': signIn,
   };
   const redirect = (to) => new Response(null, { status: 302, headers: { Location: origin + to } });
@@ -764,5 +822,10 @@ module.exports = {
   mech19,
   MANY_PICTURES,
   mechA,
+  amended,
+  amend1,
+  amend2,
+  amend3,
+  amend4,
   createSite,
 };

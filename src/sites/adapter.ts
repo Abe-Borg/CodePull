@@ -144,6 +144,17 @@ export class ReservedChapter extends Error {
     this.name = 'ReservedChapter';
   }
 }
+/**
+ * The chapter is deleted from the code this jurisdiction adopted: the site's own contents strike it
+ * through, and its page shows no code text. There is nothing to pull, so no document is made. Not
+ * a fault and not a stop.
+ */
+export class DeletedChapter extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'DeletedChapter';
+  }
+}
 /** A transient transport failure. The queue retries these with a delay. */
 export class NetworkError extends Error {
   constructor(message: string) {
@@ -188,6 +199,11 @@ export interface TocChapter {
    * nothing ever loads it, and it is kept only so that a whole code can record it as a gap.
    */
   unlinked?: boolean;
+  /**
+   * The contents strike it through: the site marks it deleted from the code this jurisdiction
+   * adopted. It has a page, but a whole code gives it no document and never loads it.
+   */
+  deleted?: boolean;
 }
 export interface ChapterOutline {
   chapter: TocChapter;

@@ -173,11 +173,16 @@ export function PlansPage() {
 const clamp = (value: string, limit: { min: number; max: number }) =>
   Math.min(limit.max, Math.max(limit.min, Math.floor(Number(value)) || 0));
 
-const contentsLabel = { text: 'To pull', reserved: 'Reserved', gap: 'Cannot place' } as const;
+const contentsLabel = {
+  text: 'To pull',
+  reserved: 'Reserved',
+  deleted: 'Deleted',
+  gap: 'Cannot place',
+} as const;
 /** A whole-code plan: every chapter the contents list, and what each will become. */
 function HarvestSummary({ plan }: { plan: Plan }) {
   const harvest = plan.harvest!;
-  const count = (kind: 'text' | 'reserved' | 'gap') =>
+  const count = (kind: keyof typeof contentsLabel) =>
     harvest.chapters.filter((c) => c.contents === kind && !c.unlinked).length;
   const unhosted = harvest.chapters.filter((c) => c.unlinked).length;
   return (
@@ -190,6 +195,9 @@ function HarvestSummary({ plan }: { plan: Plan }) {
           The contents of {harvest.codeId} ({harvest.edition}) list{' '}
           {plural(harvest.chapters.length, 'chapter')} and appendices: {count('text')} to pull, one PDF
           each, in order; {count('reserved')} reserved, which get no document
+          {count('deleted')
+            ? `; ${count('deleted')} struck through as deleted from the code this jurisdiction adopted, which get no document and are not loaded`
+            : ''}
           {count('gap') ? `; ${count('gap')} that CodePull cannot place` : ''}
           {unhosted
             ? `; ${unhosted} listed with no page, which the site does not host and which stay gaps`
@@ -214,7 +222,11 @@ function HarvestSummary({ plan }: { plan: Plan }) {
                     <Badge
                       value={c.unlinked ? 'Not hosted' : contentsLabel[c.contents]}
                       tone={
-                        c.contents === 'text' ? 'good' : c.contents === 'reserved' ? 'plain' : 'warn'
+                        c.contents === 'text'
+                          ? 'good'
+                          : c.contents === 'reserved' || c.contents === 'deleted'
+                            ? 'plain'
+                            : 'warn'
                       }
                     />
                   </td>

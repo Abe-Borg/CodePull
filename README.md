@@ -114,9 +114,10 @@ It runs on Windows, macOS and Linux. Windows is the main target.
   and a manifest.
 - **Pulls a whole code.** Choose **Whole code**: the app reads the code's contents and plans one PDF
   per chapter and appendix, in order, and tells you the page loads and roughly how long before you
-  approve. A chapter printed as reserved gets no document. A chapter or annex the contents list with
-  no page, which the site does not host, is recorded as a gap and never loaded. The bundle lists
-  every chapter as TEXT, RESERVED or GAP, with its pages and checksum.
+  approve. A chapter printed as reserved gets no document. So does a chapter the site strikes through
+  in its contents, as deleted from the code the jurisdiction adopted. A chapter or annex the contents
+  list with no page, which the site does not host, is recorded as a gap and never loaded. The bundle
+  lists every chapter as TEXT, RESERVED, DELETED or GAP, with its pages and checksum.
 - **Reissues documents when the app improves.** One pass makes every document of a delivered bundle
   again from the saved captures, with no page loads. Only documents that changed are rebuilt. The
   earlier files are kept, and the new bundle's index records the old and new checksums.
@@ -276,11 +277,14 @@ Then pick the **Source account**, choose **PDF** or **PDF and Word document**, a
 documents, and choose **Read the contents**. The app reads the code's contents (one paced page load,
 or the list it saved in the last week) and drafts a plan with one item per chapter and appendix, in
 the order the contents give. A chapter the contents mark as reserved gets no item and is never
-loaded. The plan opens for review: it lists every chapter and says how many page loads the pull takes
+loaded, and so does a chapter the contents strike through, as a site marks one the jurisdiction
+deleted from the code it adopted (shown as **Deleted**). The plan opens for review: it lists every chapter and says how many page loads the pull takes
 and roughly how long at your pacing, counting the hourly and daily limits. Nothing is pulled until you
 approve. Each chapter is one job in the queue, with the same pacing and stop rules as any pull; a
-chapter whose page prints it as reserved finishes with no document, and one that cannot be pulled is
-shown in the queue like any stopped pull. A chapter or annex the contents list with no link to a
+chapter whose page prints it as reserved finishes with no document, and so does one whose page
+shows no code text while the contents beside it strike it through (see
+[A chapter the jurisdiction deleted](#how-pulls-run)). One that cannot be pulled is shown in the
+queue like any stopped pull. A chapter or annex the contents list with no link to a
 page, as a site lists one it does not host (NFPA 70's informative annexes, for example), is shown as
 **Not hosted**, gets no job and no page load, and is listed as GAP in the bundle. Before each chapter
 is read, the app scrolls through its page once so that a page which loads its text as it is
@@ -345,8 +349,8 @@ pulls are done, choose **Export bundle** and pick a folder. You get:
 | File | What it holds |
 |---|---|
 | `pdf/` and `docx/` | One document per section, with its `.pull.json` |
-| `INDEX.md`, `INDEX.csv` | Every section with its reason, status, pull date, account, source address, page count and PDF checksum. For a whole code, `INDEX.md` also lists every chapter in order as TEXT, RESERVED or GAP, with its pages, check result, file and checksum, and the files are named in the contents' order (`01-…`, `02-…`) |
-| `GAPS.md` | What stopped, failed or was not pulled, chapters printed as reserved, chapters the site does not host, what needs review, gaps inside pulls, sections reused from the library, and cross-references that were not followed, with the reason |
+| `INDEX.md`, `INDEX.csv` | Every section with its reason, status, pull date, account, source address, page count and PDF checksum. For a whole code, `INDEX.md` also lists every chapter in order as TEXT, RESERVED, DELETED or GAP, with its pages, check result, file and checksum, and the files are named in the contents' order (`01-…`, `02-…`) |
+| `GAPS.md` | What stopped, failed or was not pulled, chapters printed as reserved, chapters deleted by the jurisdiction, chapters the site does not host, what needs review, gaps inside pulls, sections reused from the library, and cross-references that were not followed, with the reason |
 | `FACTS.md` | The project facts, your notes as entered, and open questions |
 | `manifest.json` | The same record for software: limits, counts, checksums, where each section starts in the combined PDF, and for a whole code each chapter's status, source address, pull date, adoption banner as printed, check result, gap count, pages and checksum |
 | `COMBINED-with-contents.pdf` | Every section document in one file, in plan order, after a contents page CodePull makes. Bookmarked by section |
@@ -615,6 +619,20 @@ is read from its heading to the end of the text that shares a box with it, and i
 review** with that reason, so you check where it ends. A chapter that reads as its heading and
 nothing else, and does not say it is reserved, is never saved as a clean pull: it is marked **Needs
 review**, ends with a gap mark, and its page is loaded afresh next time.
+
+**A chapter the jurisdiction deleted.** A jurisdiction may adopt a code with amendments that delete
+whole chapters. The site then strikes the chapter through in the code's contents, and the chapter's
+page shows no code text, only a notice about how amendments are shown. A whole chapter whose page
+shows no numbered heading and no chapter heading, and whose own entry in the contents on that page is
+struck through, ends as **Deleted by the jurisdiction (no text)**: complete, with no document. It is
+not a stop and does not count toward stopping the account. The strike decides, never the words of a
+notice: an empty page whose entry is printed plainly still stops as a page CodePull cannot read. When
+the contents are read for a whole code, a chapter whose every link there is struck through is
+**Deleted** in the plan, gets no job and is never loaded (contents that strike every chapter are not
+taken as marking deletions). This holds for whole chapters only: a section asked for by number in a
+deleted chapter stops as a page CodePull cannot read. Inside a chapter the reader does not tell
+struck-through text from other text, so keep the site's amendment styling on a setting that hides
+deleted text; if the site shows deleted text struck through, CodePull reads it as ordinary text.
 
 **Pages that load as they are read.** A chapter page may arrive in parts: the first sections with
 the page, the rest as the reader scrolls toward the end. A hidden window runs none of the page's own

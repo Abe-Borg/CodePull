@@ -8,7 +8,12 @@ const os = require('node:os');
 const { pageScript } = require('../dist/browser/isolated.js');
 const { ElectronViewDriver, pacedDriver } = require('../dist/browser/driver.js');
 const { Pacing } = require('../dist/browser/pacing.js');
-const { contentsEntries, readLocated, readSelection } = require('../dist/extract/page.js');
+const {
+  chapterStruck,
+  contentsEntries,
+  readLocated,
+  readSelection,
+} = require('../dist/extract/page.js');
 const { buildCapture } = require('../dist/extract/build-tree.js');
 const { getSiteAdapter, listSiteAdapters } = require('../dist/sites/registry.js');
 const fixture = require('./fixtures/browser-source.cjs');
@@ -468,6 +473,21 @@ app
         ],
       );
       assert.equal(listed.filter((c) => c.unlinked).length, 1);
+      assert.ok(!listed.some((c) => c.deleted), 'no chapter of a code without strikes is deleted');
+      // A code whose contents strike a chapter through: that chapter is deleted, and only that one.
+      const amended = await adapter.readToc(ctx('catalog'), {
+        jurisdiction: 'utah',
+        codeId: 'example-amended-code-2021',
+      });
+      assert.deepEqual(
+        amended.map((c) => [c.n, !!c.deleted]),
+        [
+          ['1', false],
+          ['2', true],
+          ['3', false],
+          ['4', false],
+        ],
+      );
       // How an entry without a link is told apart from a chapter's own number beside its link,
       // from a hidden entry, and from a heading printed outside the contents.
       // Served from the site's own origin: contents links are links to the same site.
@@ -559,6 +579,63 @@ app
           ['', 'Annex C Sample Notes'],
         ],
         'a paragraph outside the contents is not an entry',
+      );
+      // A chapter the contents strike through, as a site marks one the jurisdiction deleted: by a
+      // line drawn on its list item, on its link, or by a del element. Only the whole label counts.
+      const strikes = `<style>.cut{text-decoration:line-through}</style>`;
+      assert.deepEqual(
+        (
+          await readServed(
+            `${strikes}<ol><li><a href="/viewer/x/y/chapter/1/one">Chapter 1 Sample One</a></li>
+            <li class="cut"><a href="/viewer/x/y/chapter/2/two">Chapter 2 Sample Two</a></li>
+            <li><a class="cut" href="/viewer/x/y/chapter/3/three">Chapter 3 Sample Three</a></li>
+            <li><a href="/viewer/x/y/chapter/4/four"><del>Chapter 4 Sample Four</del></a></li>
+            <li><a href="/viewer/x/y/chapter/5/five"><s>Chapter 5</s> Sample Five</a></li></ol>`,
+            contentsEntries,
+            chapterPattern,
+          )
+        ).map((e) => [e.label, !!e.struck]),
+        [
+          ['Chapter 1 Sample One', false],
+          ['Chapter 2 Sample Two', true],
+          ['Chapter 3 Sample Three', true],
+          ['Chapter 4 Sample Four', true],
+          ['Chapter 5 Sample Five', false],
+        ],
+      );
+      const struckHere = (body) =>
+        readServed(`${strikes}${body}`, chapterStruck, ['/viewer/x/y/chapter/20/sample-hangars']);
+      assert.equal(
+        await struckHere(
+          `<aside><ol><li><a href="/viewer/x/y/chapter/19/before">Chapter 19 Sample Before</a></li>
+          <li><a class="cut" href="/viewer/x/y/chapter/20/sample-hangars#20">Chapter 20 Sample Hangars</a></li></ol></aside>
+          <main><h3>Sample notice</h3></main>`,
+        ),
+        true,
+        'its own entry in the contents beside it is struck through',
+      );
+      assert.equal(
+        await struckHere(
+          `<nav><a href="/viewer/x/y/chapter/20/sample-hangars">Chapter 20 Sample Hangars</a></nav>
+          <aside><a class="cut" href="/viewer/x/y/chapter/20/sample-hangars">Chapter 20 Sample Hangars</a></aside>`,
+        ),
+        false,
+        'one entry for it printed plainly, and it is not taken as deleted',
+      );
+      assert.equal(
+        await struckHere(
+          `<aside><a class="cut" href="/viewer/x/y/chapter/20/sample-hangars">Sample Hangars</a>
+          <a class="cut" href="/viewer/x/y/chapter/21/other">Chapter 21 Sample Other</a></aside>`,
+        ),
+        false,
+        'a struck link that does not read as a contents entry, or leads elsewhere, says nothing',
+      );
+      assert.equal(
+        await struckHere(
+          `<aside><a href="/viewer/x/y/chapter/20/sample-hangars"><s>Chapter 20</s> Sample Hangars</a></aside>`,
+        ),
+        false,
+        'a label struck only in part is not struck',
       );
       contentsWindow.destroy();
       assert.ok(!pages.state.requests.some((p) => /pricing/.test(p)));

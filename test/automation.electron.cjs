@@ -1008,6 +1008,100 @@ async function exercise() {
     );
     assert.match(appendixJob.note ?? '', /Asked for “A101” as a whole chapter.*Appendix A/);
 
+    // 13c. A code adopted with amendments that delete whole chapters. A chapter the contents strike
+    // through is never loaded; one struck through only in the contents beside its own page, which
+    // shows no code text, ends with no document and no stop. A page that shows no code text and
+    // whose entry is printed plainly still stops, as a page CodePull cannot read.
+    const U = { jurisdiction: 'utah', codeId: 'example-amended-code-2021', edition: '2021' };
+    // An hour on, so the hourly page-load limit the steps above reached has room again.
+    clock.t += 60 * 60_000;
+    const amendedCode = await ws.harvest({
+      ...U,
+      textBasis: 'jurisdiction_adopted',
+      accountId: A.id,
+      includeDocx: false,
+    });
+    assert.deepEqual(
+      amendedCode.harvest.chapters.map((c) => [c.designation, c.contents]),
+      [
+        ['1', 'text'],
+        ['2', 'deleted'],
+        ['3', 'text'],
+        ['4', 'text'],
+      ],
+    );
+    assert.deepEqual(
+      amendedCode.items.map((i) => i.section),
+      ['1', '3', '4'],
+    );
+    await ws.approve(amendedCode);
+    const amendedJobs = await until(
+      'every amended chapter job to finish',
+      (s) => {
+        const jobs = s.jobs.filter((j) => j.planId === amendedCode.id);
+        return (
+          jobs.length === 3 &&
+          jobs.every((j) => ['complete', 'blocked', 'failed'].includes(j.status)) &&
+          jobs
+        );
+      },
+      120_000,
+    );
+    const amendedJob = Object.fromEntries(amendedJobs.map((j) => [j.target.section, j]));
+    assert.ok(amendedJob['1'].status === 'complete' && amendedJob['1'].pullId, 'chapter 1 pulled');
+    assert.equal(amendedJob['3'].status, 'complete', 'a deleted chapter is not a stop');
+    assert.equal(amendedJob['3'].pullId, undefined, 'a deleted chapter has no document');
+    assert.match(amendedJob['3'].detail, /^Deleted: /);
+    assert.equal(amendedJob['4'].status, 'blocked');
+    assert.equal(
+      amendedJob['4'].blockedReason,
+      'layout_changed',
+      'an empty page not struck still stops',
+    );
+    assert.ok(
+      !a.state.requests.includes(fixture.amend2),
+      'a chapter the contents strike through is never loaded',
+    );
+    assert.equal(
+      (await ws.state()).accounts.find((x) => x.id === A.id).status,
+      'ok',
+      'a deleted chapter is not trouble with the site',
+    );
+    const amendedDir = path.join(workDir, 'amended-code');
+    fs.mkdirSync(amendedDir);
+    const chooseAmendedFolder = dialog.showOpenDialog;
+    dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [amendedDir] });
+    let amendedBundle;
+    try {
+      amendedBundle = await ws.bundle(amendedCode.id);
+    } finally {
+      dialog.showOpenDialog = chooseAmendedFolder;
+    }
+    assert.deepEqual(
+      JSON.parse(
+        fs.readFileSync(path.join(amendedBundle, 'manifest.json'), 'utf8'),
+      ).harvest.chapters.map((c) => [c.title, c.status]),
+      [
+        ['Chapter 1 Sample Scope', 'TEXT'],
+        ['Chapter 2 Sample Hangars', 'DELETED'],
+        ['Chapter 3 Sample Laboratories', 'DELETED'],
+        ['Chapter 4 Sample Blank', 'GAP'],
+      ],
+    );
+    const amendedGaps = fs.readFileSync(path.join(amendedBundle, 'GAPS.md'), 'utf8');
+    assert.match(
+      amendedGaps,
+      /## Chapters deleted by the jurisdiction[\s\S]*- 2\. Chapter 2 Sample Hangars — struck through in the contents\. Not loaded\.[\s\S]*§ 3 — Struck through as deleted on its page, with no code text\./,
+    );
+    const amendedRun = JSON.parse((await ws.diagnosticsFiles())['runs.json']).find(
+      (p) => p.id === amendedCode.id,
+    );
+    assert.equal(
+      amendedRun.jobs.find((j) => j.target.section === '3').outcome,
+      'Deleted by the jurisdiction (no text)',
+    );
+    await ws.job('cancel', amendedJob['4'].id);
+
     // 14. A capture interrupted by a crash returns to the queue for the same account.
     const interrupted = await quick(A.id, target(E, '700.16'), { forceRefresh: true });
     await finished(interrupted);
@@ -1035,7 +1129,7 @@ async function exercise() {
         'a server fault retried, an account stopped after three unreadable pulls, a watch window that loads nothing, ' +
         'network retry, not-found stop, manual reassignment, ' +
         'forbidden addresses, text-free diagnostics, capture by hand, a whole code chapter by chapter (reserved and missing ' +
-        'chapters included) with its chapter index, and crash recovery.',
+        'chapters included) with its chapter index, chapters the jurisdiction deleted, and crash recovery.',
     );
   } finally {
     await ws.stop().catch(() => {});
