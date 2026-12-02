@@ -164,6 +164,7 @@ draft plan. The **Whole code** panel lists every chapter and appendix in the con
 |---|---|
 | To pull | One job, one PDF |
 | Reserved | The contents print it as reserved. No job, no page load, no document |
+| Deleted | The contents strike it through, as the site marks a chapter the jurisdiction deleted from the code it adopted. No job, no page load, no document. It is listed as DELETED in the bundle and in `GAPS.md` |
 | Cannot place | The contents give it no number to pull it by. It is listed as a gap in the bundle |
 | Not hosted | The contents list it with no link to a page, as a site does for a chapter or annex it does not host (NFPA 70's informative annexes, for example). No job, no page load. It is listed as a gap in the bundle and in `GAPS.md` |
 
@@ -180,9 +181,12 @@ button, or the account window did not draw while it scrolled, the chapter is sti
 **Needs review** with that reason, and ends with a gap mark. A page that takes text away at the top
 while more arrives at the bottom never holds the whole chapter at once: that chapter stops with a
 reason instead of being read in pieces. A chapter
-whose page turns out to print it as reserved finishes with no document and says so. A chapter that
-cannot be pulled stops with a reason, like any pull. When the jobs are done, **Export bundle**: its
-`INDEX.md` has a **Chapters** table listing every chapter as TEXT, RESERVED or GAP, with its page count,
+whose page turns out to print it as reserved finishes with no document and says so. So does a
+chapter whose page shows no code text, only the site's notice about how amendments are shown, while
+the contents beside it strike it through: it ends as **Deleted by the jurisdiction (no text)**, is
+not a stop, and does not count toward stopping the account. A chapter that cannot be pulled stops
+with a reason, like any pull. When the jobs are done, **Export bundle**: its
+`INDEX.md` has a **Chapters** table listing every chapter as TEXT, RESERVED, DELETED or GAP, with its page count,
 what the checks found, its file and the PDF's checksum. The chapter files are numbered in the order the
 contents give (`01-…`, `02-…`), so a folder lists them in the code's order.
 
@@ -384,12 +388,14 @@ folder. Read `GAPS.md` first. It lists, in this order:
 2. Pulls that failed.
 3. Sections that were not pulled.
 4. Chapters printed as reserved (for a whole code).
-5. Chapters the site does not host: listed in the contents with no page (for a whole code).
-6. Pulls that need review.
-7. Gaps inside pulls.
-8. Notes, such as a subsection that was pulled as part of its parent.
-9. Sections reused from the library, with their dates.
-10. Cross-references that were not followed, and why.
+5. Chapters deleted by the jurisdiction: struck through in the contents, with no code text (for a
+   whole code).
+6. Chapters the site does not host: listed in the contents with no page (for a whole code).
+7. Pulls that need review.
+8. Gaps inside pulls.
+9. Notes, such as a subsection that was pulled as part of its parent.
+10. Sections reused from the library, with their dates.
+11. Cross-references that were not followed, and why.
 
 `INDEX.md` lists every section with its reason, its page count and its PDF's checksum; for a whole
 code it also has the **Chapters** table. `FACTS.md` holds the facts and your notes.
@@ -707,7 +713,7 @@ Open **SUMMARY.md** first. For each plan, newest first, it lists every pull with
 
 | Column | What it shows |
 |---|---|
-| Outcome | Saved (verified or needs review), reused, reserved, stopped with its reason, failed with its kind of fault, cancelled or still waiting |
+| Outcome | Saved (verified or needs review), reused, reserved, deleted by the jurisdiction, stopped with its reason, failed with its kind of fault, cancelled or still waiting |
 | Total | How long the pull worked, over every time it ran |
 | Pacing | Time waiting for its turn to load a page. This is CodePull keeping to your pacing settings, not a fault |
 | Loading | Time the site took to send the page |

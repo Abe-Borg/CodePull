@@ -53,8 +53,11 @@ export interface HarvestChapter {
   title: string;
   /** The chapter's page. */
   url: string;
-  /** What the contents say: a chapter to pull, a reserved one (no document), or one CodePull cannot place. */
-  contents: 'text' | 'reserved' | 'gap';
+  /**
+   * What the contents say: a chapter to pull, a reserved one (no document), one they strike through
+   * as deleted from the code this jurisdiction adopted (no document), or one CodePull cannot place.
+   */
+  contents: 'text' | 'reserved' | 'deleted' | 'gap';
   /**
    * The contents list it with no page link: the site does not host it. A gap, never loaded; its
    * `url` is the contents page that lists it.
@@ -474,8 +477,8 @@ export interface Bridge {
   subscribe(listener: () => void): () => void;
   /**
    * Draft a plan that pulls a whole code: its contents are read (one paced page load, or the saved
-   * list) and every chapter and appendix becomes one item, in order. Reserved chapters get no item.
-   * Nothing is pulled until the plan is approved.
+   * list) and every chapter and appendix becomes one item, in order. Reserved chapters, and those
+   * the contents strike through as deleted, get no item. Nothing is pulled until the plan is approved.
    */
   harvest(input: HarvestRequest): Promise<Plan>;
   /** Draft a plan for an exact target or viewer URL without Claude, or revise a draft. */

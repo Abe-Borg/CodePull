@@ -1337,11 +1337,44 @@ export function domKit() {
   const listed = (part: Block[]) => [
     ...new Set(part.flatMap((b) => (b.kind === 'text' ? b.flags : []))),
   ];
+  /** One entry of a code's contents: a list item, a row, a definition or a tree item. */
+  const CONTENTS_ITEM = 'li,tr,dt,dd,[role=listitem],[role=treeitem],[role=row]';
+  /** A label printed like a chapter in a code's contents: "Chapter 12", "Informative Annex C". */
+  const CONTENTS_LABEL =
+    /^(?:(?:Informative|Normative)\s+)?(?:Chapter|Appendix|Annex)\s+(?:[A-Z]?\d+[A-Z]?|[A-Z]{1,2})(?=[\s.:—–-]|$)/i;
+  /**
+   * Every letter or digit `el` prints is drawn with a line through it, as a site strikes out what a
+   * jurisdiction deleted: a line-through decoration on the text's own element or on one around it,
+   * up to and including `within`, or a del, s or strike element there. False when it prints none.
+   */
+  const struck = (el: Element, within: Element = el) => {
+    const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+    let printed = false;
+    while (walker.nextNode()) {
+      const node = walker.currentNode as Text;
+      if (!/[\p{L}\p{N}]/u.test(node.data)) continue;
+      printed = true;
+      let lined = false;
+      for (
+        let at: Element | null = node.parentElement, depth = 0;
+        at && !lined && depth < 16;
+        at = at === within ? null : at.parentElement, depth++
+      )
+        lined =
+          at.matches('del,s,strike') ||
+          /line-through/.test(cs(at).textDecorationLine || cs(at).textDecoration || '');
+      if (!lined) return false;
+    }
+    return printed;
+  };
 
   return {
     HEADING_TAGS,
     DOTTED,
     KEYWORD,
+    CONTENTS_ITEM,
+    CONTENTS_LABEL,
+    struck,
     cs,
     norm,
     inner,
@@ -1925,9 +1958,8 @@ export function stillArriving(_kit: DomKit, paths: string[]) {
  */
 export function contentsEntries(kit: DomKit, pattern: string) {
   const chapterPath = new RegExp(pattern, 'i');
-  const LABEL =
-    /^(?:(?:Informative|Normative)\s+)?(?:Chapter|Appendix|Annex)\s+(?:[A-Z]?\d+[A-Z]?|[A-Z]{1,2})(?=[\s.:—–-]|$)/i;
-  const ITEM = 'li,tr,dt,dd,[role=listitem],[role=treeitem],[role=row]';
+  const LABEL = kit.CONTENTS_LABEL;
+  const ITEM = kit.CONTENTS_ITEM;
   const address = (el: Element) => {
     if (el.localName !== 'a' || !el.hasAttribute('href')) return;
     try {
@@ -1966,14 +1998,19 @@ export function contentsEntries(kit: DomKit, pattern: string) {
     const text = kit.norm(el.textContent ?? '');
     return text.length <= 160 && LABEL.test(text);
   };
-  const out: { path?: string; label: string }[] = [];
+  const out: { path?: string; label: string; struck?: true }[] = [];
   /** `taken`: the item already kept as an entry, whose own parts are not entries again. */
   const visit = (el: Element, taken?: Element) => {
     if (out.length >= 1200 || el.matches('script,style,template,noscript')) return;
     if (kit.cs(el).display === 'none') return;
     const path = address(el);
     if (path) {
-      out.push({ path, label: kit.norm(el.textContent ?? '').slice(0, 160) });
+      out.push({
+        path,
+        label: kit.norm(el.textContent ?? '').slice(0, 160),
+        // Struck through, as a site marks a chapter the jurisdiction deleted. Never its text.
+        ...(kit.struck(el, el.closest(ITEM) ?? el) && { struck: true as const }),
+      });
       return;
     }
     if (el.matches(ITEM)) {
@@ -2000,6 +2037,31 @@ export function contentsEntries(kit: DomKit, pattern: string) {
   };
   if (document.body) visit(document.body);
   return out;
+}
+
+/**
+ * The page's own contents strike this chapter through, as a site marks a chapter the jurisdiction
+ * deleted from the code it adopted: every link on the page to the chapter's address whose label
+ * reads as a contents entry ("Chapter 20 …") prints that label struck through, and there is at
+ * least one. One such link printed plainly, and the chapter is not taken as deleted.
+ */
+export function chapterStruck(kit: DomKit, chapterPath: string) {
+  const want = chapterPath.replace(/\/$/, '').toLowerCase();
+  let entries = 0;
+  for (const a of Array.from(document.querySelectorAll<HTMLAnchorElement>('a[href]'))) {
+    let url: URL;
+    try {
+      url = new URL(a.href, location.href);
+    } catch {
+      continue;
+    }
+    if (url.origin !== location.origin || url.pathname.replace(/\/$/, '').toLowerCase() !== want)
+      continue;
+    if (!kit.CONTENTS_LABEL.test(kit.norm(a.textContent ?? ''))) continue;
+    if (!kit.struck(a, a.closest(kit.CONTENTS_ITEM) ?? a)) return false;
+    entries++;
+  }
+  return entries > 0;
 }
 
 /** Viewer links on an index or contents page: addresses and their short printed labels. */

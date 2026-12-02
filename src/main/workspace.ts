@@ -1001,7 +1001,8 @@ export class Workspace implements Omit<Bridge, 'subscribe'> {
   /**
    * Draft a plan for a whole code: its contents (the saved list when it is less than a week old,
    * otherwise one paced page load), then one item per chapter and appendix, in order. A chapter
-   * the contents print as reserved gets no item and no page load. Nothing is pulled until the user
+   * the contents print as reserved, or strike through as deleted from the code the jurisdiction
+   * adopted, gets no item and no page load. Nothing is pulled until the user
    * approves the plan, which shows how many page loads it takes and roughly how long.
    */
   async harvest(input: HarvestRequest): Promise<Plan> {
@@ -1032,7 +1033,13 @@ export class Workspace implements Omit<Bridge, 'subscribe'> {
       }
       const url = chapterUrl(req.jurisdiction, req.codeId, chapter);
       const designation = chapterDesignation(chapter.title, chapter.n);
-      const contents = reservedLabel(chapter.title) ? 'reserved' : designation ? 'text' : 'gap';
+      const contents = reservedLabel(chapter.title)
+        ? 'reserved'
+        : chapter.deleted
+          ? 'deleted'
+          : designation
+            ? 'text'
+            : 'gap';
       const itemId = contents === 'text' ? randomUUID() : undefined;
       if (itemId)
         items.push({
@@ -1084,6 +1091,7 @@ export class Workspace implements Omit<Bridge, 'subscribe'> {
     this.log('queue', 'harvest.drafted', {
       chapters: chapters.length,
       reserved: chapters.filter((c) => c.contents === 'reserved').length,
+      deleted: chapters.filter((c) => c.contents === 'deleted').length,
       unlinked: chapters.filter((c) => c.unlinked).length,
     });
     this.changed();

@@ -126,6 +126,7 @@ const ENDS = new Set([
   'job.blocked',
   'job.error',
   'job.reserved',
+  'job.chapter_deleted',
   'job.requeued',
   'job.stopped',
 ]);
@@ -469,6 +470,8 @@ function outcomeOf(job: Job, t: JobTimeline | undefined, pull: PullFacts | undef
       if (job.fromCache || t?.reused) return 'Reused from library';
       if (end?.event === 'job.reserved' || (!job.pullId && /^Reserved/.test(job.detail)))
         return 'Reserved (no text)';
+      if (end?.event === 'job.chapter_deleted' || (!job.pullId && /^Deleted/.test(job.detail)))
+        return 'Deleted by the jurisdiction (no text)';
       const via =
         end?.data.via === 'fallback_nav'
           ? ' · found by Claude’s search'

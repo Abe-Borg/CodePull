@@ -5,6 +5,7 @@ import { findCrossReferences } from '../../document/references';
 import { flaggedBlocks } from '../../document/verify';
 import { buildCapture } from '../../extract/build-tree';
 import {
+  chapterStruck,
   contentsEntries,
   harvestLinks,
   readIdentity,
@@ -18,6 +19,7 @@ import {
 } from '../../extract/page';
 import {
   BlockedError,
+  DeletedChapter,
   NetworkError,
   PICTURE_LIMIT,
   NoSelection,
@@ -524,9 +526,13 @@ export const upcodes: SiteAdapter = Object.freeze({
     // The same links in the contents' own order, with the entries it lists without a link: a
     // chapter the site does not host. They are kept, marked, so a whole code can record them.
     const listed = await ctx.driver
-      .evaluate<{ path?: string; label: string }[]>(ctx.accountId, contentsEntries, [pattern.source])
+      .evaluate<{ path?: string; label: string; struck?: true }[]>(ctx.accountId, contentsEntries, [
+        pattern.source,
+      ])
       .catch(() => []);
     const chapters = new Map<string, TocChapter>();
+    /** Each chapter's own links (not its sections'), and how many of them are struck through. */
+    const strikes = new Map<string, { links: number; struck: number }>();
     for (const entry of listed.some((e) => e.path) ? listed : all) {
       if (!entry.path) {
         const designation = UNHOSTED.exec(entry.label)?.[1]?.toUpperCase();
@@ -546,7 +552,21 @@ export const upcodes: SiteAdapter = Object.freeze({
           slug: match[2]!,
           title: known?.title || entry.label || titled(match[2]!),
         });
+      if (!entry.path.includes('#')) {
+        const count = strikes.get(key) ?? { links: 0, struck: 0 };
+        count.links++;
+        if ('struck' in entry && entry.struck) count.struck++;
+        strikes.set(key, count);
+      }
     }
+    // Deleted: every link to the chapter itself is struck through. Contents that strike every
+    // chapter are not marking deletions, so then none is taken as deleted.
+    const deleted = [...strikes.entries()]
+      .filter(([, c]) => c.links > 0 && c.struck === c.links)
+      .map(([key]) => key);
+    const pages = [...chapters.values()].filter((c) => !c.unlinked).length;
+    if (deleted.length < pages)
+      for (const key of deleted) chapters.set(key, { ...chapters.get(key)!, deleted: true });
     // An entry without a link that repeats a linked chapter's designation is that chapter.
     const linked = new Set(
       [...chapters.values()]
@@ -617,11 +637,23 @@ export const upcodes: SiteAdapter = Object.freeze({
           NAME + ' opened a different code than the one requested. Check the code and jurisdiction.',
         );
       // A whole chapter may print only its heading, as a reserved chapter does.
-      if (!probe || !(probe.headings || (opts.wholeChapter && probe.chapters)))
+      if (!probe || !(probe.headings || (opts.wholeChapter && probe.chapters))) {
+        // Nothing of the code on the page, and the page's own contents strike this chapter
+        // through: the jurisdiction deleted it from the code it adopted. Nothing to pull.
+        if (
+          opts.wholeChapter &&
+          (await driver
+            .evaluate<boolean>(accountId, chapterStruck, [new URL(identity.chapterUrl).pathname])
+            .catch(() => false))
+        )
+          throw new DeletedChapter(
+            'Deleted: the site’s contents strike this chapter through, as deleted from the code this jurisdiction adopted, and its page shows no code text. No document was made.',
+          );
         throw new BlockedError(
           'layout_changed',
           'The page finished loading without any numbered section headings. It may need sign-in, or its layout has changed.',
         );
+      }
       // A whole chapter is the whole of its page: all of it is loaded before anything is read.
       if (opts.wholeChapter) await loadWhole(ctx, 'chapter');
       return { finalUrl, chapterUrl: identity.chapterUrl, loadedAt: new Date().toISOString(), reused };

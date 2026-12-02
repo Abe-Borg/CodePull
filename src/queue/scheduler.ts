@@ -9,6 +9,7 @@ import type { BlockReason, Job, Settings } from '../shared/bridge';
 import { completedPullDetail } from '../shared/pull-status';
 import {
   BlockedError,
+  DeletedChapter,
   Halted,
   NetworkError,
   PageTimeout,
@@ -426,13 +427,15 @@ export class Scheduler {
           if (this.stopped) return;
           continue;
         }
-        if (error instanceof ReservedChapter) {
-          // Nothing to pull: the job is done, without a document, and says why.
+        if (error instanceof ReservedChapter || error instanceof DeletedChapter) {
+          // Nothing to pull: the job is done, without a document, and says why. The page was read
+          // as it should be, so it is not trouble with the site either.
+          const deleted = error instanceof DeletedChapter;
           store.finish(job.id, 'complete', error.message);
-          store.jobCheckpoint(job.id, { reserved: true });
+          store.jobCheckpoint(job.id, deleted ? { deleted: true } : { reserved: true });
           this.trouble.delete(accountId);
           this.faults.delete(accountId);
-          ended('job.reserved');
+          ended(deleted ? 'job.chapter_deleted' : 'job.reserved');
           this.deps.changed();
           continue;
         }

@@ -164,7 +164,10 @@ capture by hand. The pull is saved with a review hint.
 A chapter-scope pull reads a whole chapter, appendix or annex as one unit. Its page is scrolled
 through first; when that completes, the end of the page confirms the end of the chapter
 (`boundary.pageEnd`), so the document ends with no gap mark. A page that prints only
-"[Reserved]" for it ends the job complete with no document (`ReservedChapter`).
+"[Reserved]" for it ends the job complete with no document (`ReservedChapter`). So does a page
+with no heading at all whose own contents strike the chapter's entry through, as the site shows a
+chapter the jurisdiction deleted from the code it adopted (`chapterStruck`, `DeletedChapter`,
+logged `job.chapter_deleted`). Neither counts toward stopping the account.
 
 When step 2 finds the account signed out and the user saved a password, the queue signs in once on
 the site's own form (`signIn` in the site module, typed by `ElectronViewDriver.typeInto`;
@@ -326,13 +329,15 @@ cost, emptied of text, so the month's usage stays true; rows without request tex
 list), then one chapter-scope item per chapter and appendix, each with its page address, in order.
 That page load is refused for an account that is stopped or signed out, and a stop met on the way
 is applied to the account, as for a pull (`readContentsFor`).
-Chapters the contents mark reserved get no item. An entry the contents print like a chapter with no
+Chapters the contents mark reserved get no item, and nor do chapters the contents strike through
+(`contentsEntries` returns `struck`, `TocChapter.deleted`); contents that strike every chapter are
+taken for a styling change, not deletions. An entry the contents print like a chapter with no
 link (`contentsEntries`, `TocChapter.unlinked`), as for a chapter the site does not host, gets no
 item and no address: it is recorded as a gap, with the contents page as its source. The catalog
 keeps such entries only in its ordered `listing`, never among the `chapters` addresses are made
 from. The plan records every chapter (`Plan.harvest`), the
 review screen shows the page loads and time at the user's pacing (`src/shared/harvest.ts`), and the
-bundle lists every chapter as TEXT, RESERVED or GAP with its pages and checksum.
+bundle lists every chapter as TEXT, RESERVED, DELETED or GAP with its pages and checksum.
 
 `Workspace.reissue` renders every document of a plan's last bundle again from the saved captures, with
 no page load (`Library.reissue`). Only a document whose content differs from the delivered copy is
@@ -516,7 +521,8 @@ typed, what Claude wrote or what a tool returned. Error messages lose quoted tex
 files (`framesOf`). See [decision 12](adr/0012-diagnostics.md) for every event.
 
 - **The queue** logs each run of a job: `job.started`, `job.stage`, and one end line
-  (`job.complete`, `job.blocked`, `job.error`, `job.reserved`, `job.requeued`, `job.stopped`) with
+  (`job.complete`, `job.blocked`, `job.error`, `job.reserved`, `job.chapter_deleted`, `job.requeued`,
+  `job.stopped`) with
   `ms` and `stages`.
 - **The paced driver** logs every automated page load (`page.load`: address, status, `pacedMs`,
   `loadMs`). The driver logs a failed load's Chromium error, a refused address, a renderer that went

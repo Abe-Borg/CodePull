@@ -195,8 +195,10 @@ Pick a short code (a few dozen chapters at most). On **New request**, choose **W
 | A chapter's PDF ends without a gap mark, and the chapter is **Verified** unless something else needs review | Yes, once its page was scrolled to a complete end. "CodePull scrolled through the page but could not confirm…" means it was not: note what the page showed at its end |
 | A chapter or annex the site's contents show greyed out, with no link (NFPA 70's informative annexes, for example) | Listed as **Not hosted** in the plan, never loaded, GAP in `INDEX.md` and under "Chapters the site does not host" in `GAPS.md` |
 | A chapter whose page prints only "[Reserved]" finishes with no document | Yes, marked reserved in the bundle |
+| A chapter the jurisdiction deleted, shown struck through in the site's contents (a Wisconsin IFC chapter, for example) | Listed as **Deleted** in the plan, never loaded, DELETED in `INDEX.md` and under "Chapters deleted by the jurisdiction" in `GAPS.md`. If the root contents do not strike it, its job ends **Deleted by the jurisdiction (no text)** with no document, and the account is not stopped |
+| A chapter the jurisdiction amended, with some sections struck through | Leave the site's amendment styling as it is (do not choose **Reset amendment styling**). Compare the PDF with the page: note whether any struck-through text appears in it |
 | A very long chapter reads without "The page did not answer" | Note the longest chapter that worked |
-| The bundle's `INDEX.md` lists every chapter as TEXT, RESERVED or GAP with pages and checksum | Yes, and the checksums match the files |
+| The bundle's `INDEX.md` lists every chapter as TEXT, RESERVED, DELETED or GAP with pages and checksum | Yes, and the checksums match the files |
 
 ## 15. Reissue
 

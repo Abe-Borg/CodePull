@@ -43,7 +43,7 @@ What was missing:
 
 - **A pull** logs `job.started` (plan, attempt, scope), `job.stage` at each change of stage with
   the time spent in the one before, and one line for however the run ended: `job.complete`,
-  `job.blocked`, `job.error`, `job.reserved`, `job.requeued` (with `why`: `halted`,
+  `job.blocked`, `job.error`, `job.reserved`, `job.chapter_deleted`, `job.requeued` (with `why`: `halted`,
   `taken_by_user`, `page_limit`, `search_cut_short`, `look_cut_short`, `sign_in_cut_short`,
   `signed_in_again`, `interrupted`, `closing`) or `job.stopped` (cancelled). Each carries `ms` and
   `stages`, the milliseconds of each stage, Claude's search, Claude's look and a sign-in included
