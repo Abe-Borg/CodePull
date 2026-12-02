@@ -110,7 +110,9 @@ export function TargetFields({
       if (typed && typed !== editionFor.current) editionFor.current = '';
       return;
     }
-    const fillEdition = !!known.edition && editionFor.current !== known.codeId;
+    // A newly chosen code brings its own edition, or none: a year left from another code would
+    // file this one under that code's year without anyone choosing it.
+    const fillEdition = editionFor.current !== known.codeId;
     editionFor.current = known.codeId;
     if (known.codeId !== value.codeId || (fillEdition && known.edition !== value.edition))
       change({ codeId: known.codeId, ...(fillEdition ? { edition: known.edition } : {}) });
@@ -232,6 +234,12 @@ export function TargetFields({
           onChange={(e) => change({ edition: e.target.value })}
           placeholder="2022"
         />
+        {code && !code.edition && (
+          <span className="hint">
+            UpCodes lists this code with no year. Enter the year to file it under in your library. If its
+            pages print no year either, they are read anyway, and each pull says the year is yours.
+          </span>
+        )}
       </label>
       {!wholeCode && (
         <>

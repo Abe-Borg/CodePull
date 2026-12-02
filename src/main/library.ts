@@ -19,6 +19,7 @@ import {
 import type { Plan, PlanItem, PullDetail, Target } from '../shared/bridge';
 import { folderName, safeName } from '../shared/file-names';
 import { unitName } from '../shared/units';
+import { canonicalSection } from '../shared/section';
 import { BlockedError } from '../sites/adapter';
 import type { BundleIndex } from './zip-bundle';
 import { renameRetrying, replaceTogether } from './replace';
@@ -847,7 +848,11 @@ export class Library {
   /** A pull as a combined PDF holds it: its contents entry, its pages and its chapter. */
   combineEntry(id: string): CombineEntry {
     const { heading, code } = this.contentsEntry(id);
-    const chapter = /(?:^|·)\s*Chapter\s+([\w.-]+)/i.exec(code)?.[1];
+    // "Chapter SPS 382 …" is the chapter SPS382, as its pulls' keys name it.
+    const printed = /(?:^|·)\s*Chapter\s+([A-Z]{2,4}\s\d+[A-Z]?(?:\sAppendix)?(?=\s|$)|[\w.-]+)/i.exec(
+      code,
+    )?.[1];
+    const chapter = printed && canonicalSection(printed);
     return { pullId: id, heading, code, pages: this.pages(id), ...(chapter && { chapter }) };
   }
   /** What the combine dialog shows. The contents page is laid out once to count its pages. */

@@ -1,10 +1,11 @@
 import { sectionMarker } from '../../document/tree';
 import type { CaptureTarget, CatalogView, ResolvedUrl, TocChapter, ViewerIdentity } from '../adapter';
+import { chapterDesignation } from '../../shared/harvest';
 import { namedChapter } from '../catalog';
 
 export const ORIGIN = 'https://up.codes';
 export const HOME = ORIGIN + '/';
-export const ADAPTER_VERSION = 'upcodes@2.6.0';
+export const ADAPTER_VERSION = 'upcodes@2.7.0';
 export const allowedHosts = ['up.codes', 'www.up.codes'] as const;
 /**
  * Identity providers a user may be sent to while signing in by hand. Permitted only while the
@@ -120,7 +121,8 @@ export function parseViewerURL(value: string): ViewerIdentity | null {
   try {
     valueAnchor = decodeURIComponent(url.hash.slice(1));
   } catch {}
-  const anchor = /^[A-Za-z]*\d[\w.() -]{0,99}$/.test(valueAnchor) ? valueAnchor : '';
+  // A state code's word may be joined to its number by "_": `SPS_381.01`.
+  const anchor = /^[A-Za-z]*_?\d[\w.() -]{0,99}$/.test(valueAnchor) ? valueAnchor : '';
   const chapterUrl = ORIGIN + url.pathname.replace(/\/$/, '');
   return {
     jurisdiction: match[1]!.toLowerCase(),
@@ -160,7 +162,10 @@ export function anchorFor(target: Pick<CaptureTarget, 'section' | 'scope'>): str
   const kind = target.scope?.kind ?? 'section';
   if (kind === 'article' || kind === 'chapter') return '';
   const { base, path } = splitSection(target.section);
-  return path.length ? base + '_' + path.join('') : base;
+  // The site writes a space as "_": the chapter "SPS 381" is `#SPS_381_`, so the section
+  // "SPS 381.01" is taken to be `#SPS_381.01` (not seen on the live site).
+  const printed = base.replace(/^([A-Z]{3,4})(?=\d)/, '$1_');
+  return path.length ? printed + '_' + path.join('') : printed;
 }
 /**
  * Where a section number usually sits. NEC articles and I-code sections number by hundreds
@@ -171,14 +176,20 @@ export function conventionChapter(target: Pick<CaptureTarget, 'section' | 'scope
   const kind = target.scope?.kind ?? 'section';
   const { base } = splitSection(target.section);
   if (kind === 'chapter') return base;
+  // A state code numbered with a word in front keeps its whole chapter number: SPS382.30 is in
+  // the chapter the contents print as "Chapter SPS 382".
+  const worded = /^([A-Za-z]{3,4})(\d+)(?=[.-]|$)/.exec(base);
+  if (worded) return worded[1]!.toUpperCase() + worded[2];
   const lead = /^[A-Za-z]{0,2}(\d+)/.exec(base)?.[1];
   if (!lead) return;
   const n = Number(lead);
   if (n >= 100) return String(Math.floor(n / 100));
   return /[.-]/.test(base) ? String(n) : undefined;
 }
+/** The same printed marker: "SPS 381.01" is the section "SPS381.01". */
 const sameMarker = (a: string, b: string) =>
-  a.replace(/\*$/, '').toUpperCase() === b.replace(/\*$/, '').toUpperCase();
+  sectionMarker(a.replace(/\*$/, '')).toUpperCase() ===
+  sectionMarker(b.replace(/\*$/, '')).toUpperCase();
 
 /** Pure. Candidate chapter pages for a target from what is already known; never loads a page. */
 export function resolveUrl(target: CaptureTarget, known: CatalogView): ResolvedUrl[] {
@@ -211,7 +222,13 @@ export function resolveUrl(target: CaptureTarget, known: CatalogView): ResolvedU
     if (seen) add(outline.chapter, 'catalog');
   }
   const guess = conventionChapter(target);
-  const chapter = guess && known.chapters.find((c) => c.n.toLowerCase() === guess.toLowerCase());
+  // By its address first, then by the designation the contents print ("SPS_382_" is SPS382).
+  const chapter =
+    guess &&
+    (known.chapters.find((c) => !c.unlinked && c.n.toLowerCase() === guess.toLowerCase()) ??
+      known.chapters.find(
+        (c) => !c.unlinked && chapterDesignation(c.title, c.n) === guess.toUpperCase(),
+      ));
   if (chapter) add(chapter, 'guess');
   return out.slice(0, 3);
 }

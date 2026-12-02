@@ -301,6 +301,22 @@ window covering the account window for part of the run.
 | Open the account window and pause while a chapter is being read, then resume | The pull's notes say `requeued: taken_by_user` or `halted`, and the pull ends normally |
 | **Problems** in `SUMMARY.md` | Note every `error` line. `app/error` and `screens/error` lines give where in the app's files they were thrown |
 
+## 21. A code a state wrote itself
+
+Added on 2 December 2026, after Wisconsin's plumbing code drafted a whole-code plan with nothing to
+pull ([decision 2](adr/0002-reading-the-page.md#a-code-a-state-wrote-itself)). Use the Wisconsin
+plumbing code, or another state's own code numbered with a word in front.
+
+| Check | Expected |
+|---|---|
+| **Whole code**, pick the code | The edition box is cleared, with a hint that the site lists the code with no year. Enter a year |
+| **Read the contents** | Every chapter is **To pull**, named "Chapter SPS 381" and so on; each appendix the site lists beside a chapter is **To pull** as "Chapter SPS 382 Appendix". None is **Cannot place** |
+| Approve and let three chapters and one appendix run | Each is saved, its header line names the chapter as printed, and its note says the page printed no edition year and the year is yours |
+| Open an appendix pull | It starts at the appendix's own heading. If it was refused or started elsewhere, note the heading the appendix page prints |
+| **Quick pull**, **Enter exact section**, section `SPS 382.20` | The section alone is pulled, with its subsections. If the page opened at the wrong place, copy the address of the section from the browser (its part after `#`) into the report |
+| The library | The pulls are named "Chapter SPS 381" and "§ SPS 382.20" and, ticked and combined, go in chapter order with each appendix after its chapter |
+| Type the request `IBC 903.2` as a section | Refused with "Enter the section number without the code's name" |
+
 ## When something is wrong
 
 **Settings → Show advanced settings → Export diagnostics** saves a zip that shows what each run did:
@@ -327,6 +343,7 @@ The usual causes, and where the fix goes:
 | A chapter is saved as its heading alone, or with text of the site after its end | The box around the numbered headings did not hold the chapter's text | `readLocated` in `src/extract/page.ts` |
 | A whole code leaves out an annex the contents show | Its entry is printed in a way `contentsEntries` does not take for a chapter | `contentsEntries` in `src/extract/page.ts` |
 | A whole code lists no chapters, or chapters without numbers | The contents page or its labels differ from the fixtures | `readToc` in `src/sites/upcodes/adapter.ts`, `chapterDesignation` in `src/shared/harvest.ts` |
+| A state's own code: chapters **Cannot place**, or a section "not printed on the page" | Its chapters or sections are numbered in a way the reader does not take for a number | `chapterDesignation` in `src/shared/harvest.ts`, `canonicalSection` in `src/shared/section.ts`, `DOTTED`, `KEYWORD` and `unitKey` in `src/extract/page.ts`, `markerPattern` in `src/extract/build-tree.ts` |
 
 After any change to the reader, bump `ADAPTER_VERSION` in `src/sites/upcodes/urls.ts`, add the
 structure to the synthetic site in `test/fixtures/site.cjs` with invented text, and run

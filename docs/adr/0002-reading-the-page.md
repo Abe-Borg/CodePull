@@ -331,6 +331,58 @@ Rejected:
   strength of a style, and a mistaken strike would drop law without trace. Not done until a page
   that needs it has been seen.
 
+## A code a state wrote itself
+
+Added 2 December 2026. A whole-code pull of Wisconsin's plumbing code drafted a plan with nothing to
+pull: all ten chapters were **Cannot place**. That code is not a model code with amendments but the
+state's own rules. The owner's plan screen and pages showed:
+
+- contents labels "Chapter SPS 381 Definitions and Standards" through "Chapter SPS 387 …", with
+  appendices listed beside the chapters as "Chapter SPS 382 Appendix" (and 383, 384);
+- chapter addresses `SPS_381_/sps-381-definitions-and-standards#SPS_381_` and
+  `SPS_382_APPENDIX_/sps-382-appendix#SPS_382_APPENDIX_`;
+- section headings printed "SPS 381.01";
+- no year anywhere in the code's title. The 2021 in the request was left from the previous pull.
+
+Every layer assumed a model code's numbering: a chapter number with at most one letter in front, a
+section key with no space, a code title that prints the edition year. The decision:
+
+- **A word of two to four capitals in front of the number is part of the number.**
+  `chapterDesignation` names "Chapter SPS 381 …" `SPS381` and "Chapter SPS 382 Appendix"
+  `SPS382-APPENDIX`, from the label or, failing that, from the address. `canonicalSection` keys a
+  section "SPS 381.01" as `SPS381.01`, so the library and the plan match it however it was typed.
+  The reader's heading patterns (`DOTTED`, `KEYWORD`, the contents label, the outline marker and
+  `markerPattern` in `build-tree.ts`) take the word and the space; `unitKey` in `page.ts` repeats
+  `canonicalSection`'s joining, because a page program cannot import, and `test/document.test.ts`
+  checks they agree. A word in lower case is prose, never a marker, so the outline's markers hold
+  capitals and digits only and the diagnostics stay text-free.
+- **Names as printed.** `unitName` gives "Chapter SPS 381", "Chapter SPS 382 Appendix" and
+  "§ SPS 381.01"; two capitals stay joined, as an I-code appendix prints "AJ102.1". The library sorts
+  `SPS382.30` into `SPS382` and an appendix after its chapter (`chapterOf`).
+- **A model code's name is not part of a section number.** "IBC 903.2" was refused before, because of
+  the space; it is still refused, now with a sentence that says to enter `903.2`. The list of names is
+  `MODEL_CODE_NAME` in `validation.ts`. This refuses a typed request, never a pull.
+- **A code title with no year is read, and the year is the user's.** The edition check refused a page
+  whose title did not print the requested year. A title that prints no year at all is now accepted,
+  and the pull's note says the page printed no year and that the year is the one given when it was
+  asked for, so the library label is honest. A title that prints a different year is still refused.
+  The request screen clears the edition box when a newly chosen code is listed with no year, instead
+  of keeping the last code's year, and says why.
+
+Not seen live, and in [the checklist](../live-validation.md): the section anchor, written
+`#SPS_381.01` by analogy with the chapter's `#SPS_381_`; the heading the appendix page prints,
+assumed to be its contents label; and how the site's search shows such a code.
+
+Rejected:
+
+- **Dropping the word.** `381.01` alone would sort and match as an I-code section of chapter 3, and
+  the documents would not print the number as the code does.
+- **Refusing a title with no year.** It refused every page of the code. The owner wants the code
+  pulled and labelled, as with the model-text banner on 1 December 2026
+  ([decision 3](0003-documents.md)). The note keeps the label honest.
+- **Any word in front of a number.** A lower-case word, or one longer than four letters, is the
+  start of a sentence far more often than a state's chapter prefix.
+
 ## Rejected
 
 - **Asking a model to transcribe or "clean" the text.** Forbidden by the first rule of the product.

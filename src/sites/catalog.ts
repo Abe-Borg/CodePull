@@ -67,16 +67,18 @@ export function namedChapter(
     pages.find((c) => c.n.toUpperCase() === d) ?? pages.find((c) => printed(c) === d);
   const direct = named(wanted);
   if (direct) return { chapter: direct, designation: wanted, bySection: false };
-  const number = /^([A-Z]{0,2})(\d+)(?=$|[.-]\d)/.exec(wanted);
+  const number = /^([A-Z]{0,4})(\d+)(?=$|[.-]\d)/.exec(wanted);
   if (!number) return;
-  // A chapter whose page was seen to print this section heading.
+  // A chapter whose page was seen to print this section heading. A printed "SPS 382.30" is the
+  // section "SPS382.30".
   for (const outline of known.outlines) {
     const designation = printed(outline.chapter);
     if (
       designation &&
       !outline.chapter.unlinked &&
       outline.sections.some(
-        (s) => s.kind === 'section' && s.marker.replace(/\*$/, '').toUpperCase() === wanted,
+        (s) =>
+          s.kind === 'section' && canonicalSection(s.marker.replace(/\*$/, '')).toUpperCase() === wanted,
       )
     )
       return { chapter: outline.chapter, designation, bySection: true };
@@ -84,8 +86,9 @@ export function namedChapter(
   const [, prefix = '', digits = ''] = number;
   const n = Number(digits);
   const chapterOf = n >= 100 ? String(Math.floor(n / 100)) : wanted !== prefix + digits ? String(n) : '';
-  // A letter stays: A101 is never Chapter 1, even where the contents have no Appendix A.
-  const guesses = [chapterOf && prefix + chapterOf, prefix];
+  // A letter stays: A101 is never Chapter 1, even where the contents have no Appendix A. A state
+  // code numbered with a word in front keeps its whole chapter number: SPS382.30 is in SPS382.
+  const guesses = [prefix.length > 1 ? prefix + digits : '', chapterOf && prefix + chapterOf, prefix];
   for (const guess of guesses.filter(Boolean)) {
     const chapter = named(guess);
     if (chapter) return { chapter, designation: guess, bySection: true };

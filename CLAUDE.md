@@ -215,6 +215,13 @@ original plan and any signed-in notes stay out of the repository (see `.gitignor
   occluded-window backgrounding (`disable-backgrounding-occluded-windows`,
   `CalculateNativeWinOcclusion`). Without it, on Windows, a chapter scrolled behind other windows
   draws no frames and ends `page_not_fully_loaded`.
+- **A state's own code numbers with a word in front.** "Chapter SPS 381", "SPS 381.01": two to four
+  capitals and a space are part of the number. `canonicalSection` joins them (`SPS381.01`,
+  `SPS382-APPENDIX`), and `unitKey` in `src/extract/page.ts` repeats that, because a page program
+  cannot import; `test/document.test.ts` checks they agree. An outline marker keeps the word only in
+  capitals, so a sentence never reaches diagnostics. A model code's name in front ("IBC 903.2") is
+  not part of the number (`MODEL_CODE_NAME`). A code title that prints no year is read, and the
+  pull's note says the year is the user's; one that prints another year is still refused.
 - **A contents entry with no link has no page.** `TocChapter.unlinked` entries live only in the
   catalog's `listing` and in a whole code's record as gaps. Never turn one into an address.
 - **Screenshot fallback:** Claude's tools there are pointing tools only (`src/agent/visual.ts`). Any

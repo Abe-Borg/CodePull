@@ -130,10 +130,15 @@ export function domKit() {
     /^(?:UpCodes Diagrams?(?: \(\d+\))?|Diagram|Terms of Service|Privacy Policy|Start (?:your |a )?Free Trial|Code Compare|Copy link(?: to clipboard)?|Share this section|Add to project|Sign in to continue|Unlock premium features)$/i;
   const ICON_FONT = /icon|symbols|awesome|glyph/i;
   const LIST_PREFIX = /^(?:\([\w]+\)|[A-Za-z\d]+[.)]|[•◦▪])\s/u;
+  // A numbered section: "903.2", "R301.2", "AJ102.1", "[F] 903.2", or a state code's number with
+  // a word of two to four capitals in front, "SPS 381.01". The word is printed apart from the
+  // number and the number has a dot, so "TABLE 1004.5" and "NFPA 13-22" are not section headings.
   const DOTTED =
-    /^((?:\[[A-Za-z]+\]\s+)*)(?:(?:Section|§)\s*)?([A-Za-z]{0,2}\d+[A-Za-z]?(?:[.-]\d+[A-Za-z]?)+)\*?(?=[\s.:]|$)/;
+    /^((?:\[[A-Za-z]+\]\s+)*)(?:(?:Section|§)\s*)?([A-Za-z]{0,2}\d+[A-Za-z]?(?:[.-]\d+[A-Za-z]?)+|[A-Z]{2,4}\s\d+[A-Za-z]?(?:\.\d+[A-Za-z]?)+)\*?(?=[\s.:]|$)/;
+  // A chapter, appendix or annex: "Chapter 6", "Appendix A", "Part IV", and a state code's
+  // "Chapter SPS 381" with the appendix the site lists beside it, "Chapter SPS 382 Appendix".
   const KEYWORD =
-    /^(Chapter|Article|Part|Appendix|Annex|Section)\s+([A-Za-z]?\d+[A-Za-z]?|[IVXLC]+|[A-Z])(?=[\s.:—–-]|$)/i;
+    /^(Chapter|Article|Part|Appendix|Annex|Section)\s+([A-Za-z]?\d+[A-Za-z]?|[IVXLC]+|[A-Z]{2,4}\s\d+[A-Za-z]?(?:\sAppendix)?|[A-Z])(?=[\s.:—–-]|$)/i;
   const PAREN = /^\(([A-Za-z]+|\d+)\)(?=\s|$)/;
 
   type Mark = Span['marks'][number];
@@ -1053,11 +1058,21 @@ export function domKit() {
     }
     return false;
   }
-  const same = (a: string, b: string) =>
-    a.replace(/\*$/, '').toUpperCase() === b.replace(/\*$/, '').toUpperCase();
+  /**
+   * A printed marker as the identifier it stands for, as `canonicalSection` makes one: "SPS
+   * 381.01" is "SPS381.01", "SPS 382 Appendix" is "SPS382-APPENDIX". Repeated here because a page
+   * program cannot import; `test/document.test.ts` checks that the two agree.
+   */
+  const unitKey = (marker: string) =>
+    marker
+      .replace(/\*$/, '')
+      .toUpperCase()
+      .replace(/^([A-Z]{2,4})\s+(?=\d)/, '$1')
+      .replace(/^([A-Z]{2,4}\d+[A-Z]?)[\s-]+APPENDIX$/, '$1-APPENDIX');
+  const same = (a: string, b: string) => unitKey(a) === unitKey(b);
   const within = (child: string, parent: string) => {
-    const c = child.toUpperCase(),
-      p = parent.toUpperCase();
+    const c = unitKey(child),
+      p = unitKey(parent);
     return c.startsWith(p + '.') || c.startsWith(p + '(') || c.startsWith(p + '-');
   };
   function parenClass(marker: string) {
@@ -1213,17 +1228,21 @@ export function domKit() {
       .filter((el) => !inRange(el) && cs(el).display !== 'none' && !hard(el))
       .slice(0, 400)
       .map((el) => norm(inner(el)));
-    const titles = [
+    const own = [
       ...controls.map((el) => el.getAttribute('placeholder')?.replace(/^Search\s+/i, '') || ''),
       ...document.title.split(/\s+[|·–—]\s+|\s*\|\s*/),
-      ...headingTexts,
     ].map(norm);
-    const title = titles.find(
-      (t) =>
-        t.includes(edition) &&
-        t.length < 180 &&
-        /\b(code|standard|nfpa|ifc|irc|ibc|nec|asce|guidelines?)\b/i.test(t),
-    );
+    const titles = [...own, ...headingTexts.map(norm)];
+    const named = (t: string) =>
+      t.length < 180 && /\b(code|standard|nfpa|ifc|irc|ibc|nec|asce|guidelines?)\b/i.test(t);
+    // A code whose own name prints no year at all, as a state's own code may be titled, is named
+    // by its search box or its window title, never by a heading. One that prints another year is
+    // another edition, and is left unnamed for the edition check to refuse.
+    const title =
+      titles.find((t) => t.includes(edition) && named(t)) ??
+      (own.some((t) => named(t) && /(?:^|\D)(?:19|20)\d{2}(?:\D|$)/.test(t))
+        ? undefined
+        : own.find((t) => named(t) && !/^(?:Chapter|Appendix|Annex|Article|Part|Section)\s/i.test(t)));
     let chapter: string | undefined, article: string | undefined;
     for (let i = Math.min(startIndex, blocks.length - 1); i >= 0 && (!chapter || !article); i--) {
       const b = blocks[i]!;
@@ -1341,7 +1360,7 @@ export function domKit() {
   const CONTENTS_ITEM = 'li,tr,dt,dd,[role=listitem],[role=treeitem],[role=row]';
   /** A label printed like a chapter in a code's contents: "Chapter 12", "Informative Annex C". */
   const CONTENTS_LABEL =
-    /^(?:(?:Informative|Normative)\s+)?(?:Chapter|Appendix|Annex)\s+(?:[A-Z]?\d+[A-Z]?|[A-Z]{1,2})(?=[\s.:—–-]|$)/i;
+    /^(?:(?:Informative|Normative)\s+)?(?:Chapter|Appendix|Annex)\s+(?:[A-Z]?\d+[A-Z]?|[A-Z]{2,4}\s\d+[A-Z]?|[A-Z]{1,2})(?=[\s.:—–-]|$)/i;
   /**
    * Every letter or digit `el` prints is drawn with a line through it, as a site strikes out what a
    * jurisdiction deleted: a line-through decoration on the text's own element or on one around it,
@@ -1646,7 +1665,15 @@ export function readIdentity(kit: DomKit, edition: string) {
 export function readOutline(kit: DomKit) {
   const { blocks } = kit.collect(document.body, null);
   const marker =
-    /^(?:\[[A-Za-z]+\]\s+)*(?:(?:Section|Article|Chapter|Part|§)\s+)?(?:[A-Za-z]{0,2}\d+[A-Za-z]?(?:[.-]\d+[A-Za-z]?)*\*?|\([\w]+\)|[a-z]\.)(?=[\s.:]|$)/i;
+    /^(?:\[[A-Za-z]+\]\s+)*(?:(?:Section|Article|Chapter|Part|§)\s+)?(?:[A-Za-z]{0,2}\d+[A-Za-z]?(?:[.-]\d+[A-Za-z]?)*\*?|[A-Z]{2,4}\s\d+[A-Za-z]?(?:\.\d+[A-Za-z]?)*\*?|\([\w]+\)|[a-z]\.)(?=[\s.:]|$)/i;
+  // A word in front of the number is a state code's own ("SPS 381.01") only in capitals. Any
+  // other word is page text, and an outline carries none.
+  const markerOf = (text: string) => {
+    const found = marker.exec(text)?.[0]?.trim();
+    const word = found && /(?:^|\s)([A-Za-z]{2,4})\s\d\S*$/.exec(found)?.[1];
+    if (word && word !== word.toUpperCase() && !/^part$/i.test(word)) return undefined;
+    return found?.slice(0, 24);
+  };
   const pathOf = (start: Element) => {
     const path: string[] = [];
     for (let el: Element | null = start, depth = 0; el && depth < 5; el = el.parentElement, depth++)
@@ -1715,7 +1742,7 @@ export function readOutline(kit: DomKit) {
       return {
         ...base,
         length: b.text.length,
-        marker: marker.exec(b.text)?.[0]?.trim().slice(0, 24),
+        marker: markerOf(b.text),
         heading: b.heading,
         semantic: b.semantic,
         boldPrefix: b.boldPrefix,

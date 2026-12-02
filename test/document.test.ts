@@ -519,3 +519,28 @@ test('HTML escapes private page markup and never emits link targets into the out
   const html = treeToHtml(copy, { embedFonts: false });
   assert.ok(!html.includes('<script>') && !html.includes('example.org'));
 });
+test('the page reader names a printed marker as the identifier canonicalSection makes', async () => {
+  // The page reader cannot import: it repeats the rule, and the two must agree on every marker
+  // it compares (section numbers and chapter designations, as printed).
+  const { canonicalSection } = await import('../src/shared/section');
+  const reader = await readFile(path.resolve('src/extract/page.ts'), 'utf8');
+  const body = /const unitKey = \(marker: string\) =>([\s\S]*?);\n/.exec(reader)?.[1];
+  assert.ok(body, 'the reader names markers with unitKey');
+  const unitKey = new Function('marker', 'return (' + body + ');') as (marker: string) => string;
+  for (const marker of [
+    '903.2',
+    '903.2*',
+    '695.4(B)',
+    'R301.2',
+    'AJ102.1',
+    'A',
+    '8b',
+    'IV',
+    'SPS 381',
+    'SPS 381.01',
+    'SPS 382.30(11)',
+    'SPS 382 Appendix',
+    'SPS 382 APPENDIX',
+  ])
+    assert.equal(unitKey(marker), canonicalSection(marker.replace(/\*$/, '')).toUpperCase(), marker);
+});

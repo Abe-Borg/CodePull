@@ -72,6 +72,7 @@ test('a section sorts into the chapter it was read from', () => {
   assert.equal(chapterOf(pull('903.2')), '9', 'I-code numbering by hundreds');
   assert.equal(chapterOf(pull('1207.1')), '12');
   assert.equal(chapterOf(pull('9.3.2')), '9', 'standards number by chapter');
+  assert.equal(chapterOf(pull('SPS382.30')), 'SPS382', 'a state code keeps its whole chapter number');
   assert.equal(chapterOf(pull('10', { scope: 'chapter' })), '10');
   // § 903.2 is in chapter 9, so it goes ahead of chapter 10 although 903 is more than 10.
   const list = [pull('10', { scope: 'chapter', chapter: '10' }), pull('903.2', { chapter: '9' })].sort(
@@ -80,6 +81,21 @@ test('a section sorts into the chapter it was read from', () => {
   assert.deepEqual(
     list.map((p) => p.label),
     ['§ 903.2 Example Building Code 2021', 'Chapter 10 Example Building Code 2021'],
+  );
+});
+
+test('a state code numbered with a word sorts by its whole chapter number, the appendix after', () => {
+  const state = { title: 'Example State Plumbing Code', codeId: 'example-state-plumbing-code-1' };
+  const list = [
+    pull('SPS383.01', state),
+    pull('SPS382-APPENDIX', { ...state, scope: 'chapter' }),
+    pull('SPS382.30', state),
+    pull('SPS382', { ...state, scope: 'chapter' }),
+    pull('SPS381.02', state),
+  ].sort(codeOrder);
+  assert.deepEqual(
+    list.map((p) => p.target.section),
+    ['SPS381.02', 'SPS382', 'SPS382.30', 'SPS382-APPENDIX', 'SPS383.01'],
   );
 });
 

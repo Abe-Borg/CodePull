@@ -1023,7 +1023,7 @@ export class Workspace implements Omit<Bridge, 'subscribe'> {
       // Listed with no page: the site does not host it. It is recorded as a gap and never loaded.
       if (chapter.unlinked) {
         chapters.push({
-          designation: chapter.n.slice(0, 12),
+          designation: chapter.n.slice(0, 24),
           title: chapter.title.slice(0, 200),
           url: codeRootUrl(req.jurisdiction, req.codeId),
           contents: 'gap',
@@ -1093,6 +1093,9 @@ export class Workspace implements Omit<Bridge, 'subscribe'> {
       reserved: chapters.filter((c) => c.contents === 'reserved').length,
       deleted: chapters.filter((c) => c.contents === 'deleted').length,
       unlinked: chapters.filter((c) => c.unlinked).length,
+      // Listed with a page, but with no designation CodePull can name: no item, nothing pulled.
+      unplaced: chapters.filter((c) => c.contents === 'gap' && !c.unlinked).length,
+      items: items.length,
     });
     this.changed();
     return this.store.plan(plan.id);

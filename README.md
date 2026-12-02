@@ -291,6 +291,19 @@ is read, the app scrolls through its page once so that a page which loads its te
 scrolled holds all of it (see [How pulls run](#how-pulls-run)). Cross-references are not followed:
 everything a chapter cites is in the code you are pulling.
 
+**A code a state wrote itself.** Some state codes are not a model code with amendments but the
+state's own rules, numbered with a word in front: Wisconsin's plumbing code lists "Chapter SPS 381
+Definitions and Standards" through "Chapter SPS 387", with appendices listed as "Chapter SPS 382
+Appendix", and prints its sections as `SPS 381.01`. The app reads these like any other code: the
+plan has one item per chapter and appendix, a section is entered as printed (`SPS 381.01` or
+`SPS381.01`), and the library names them "Chapter SPS 381" and "§ SPS 381.01" and sorts them by
+their whole chapter number, an appendix after its chapter. A model code's name typed in front of a
+model code's section number (`IBC 903.2`) is refused with a note to enter the number alone. Such a
+code is often listed with no year, and its pages print none either. Picking it clears the edition
+box and says so: enter the year to file the pulls under in your library. The pages are read anyway,
+and each pull's note says the page printed no year and the year is the one you gave. A code whose
+title prints a year must still match the year asked for.
+
 The request shows its progress in plain lines: checking the library, opening the page, reading the
 section, checking the documents. Page loads are paced, so a pull that needs a new page can take half a
 minute. You do not need to stay: the pull runs in the queue and the result goes to the library.

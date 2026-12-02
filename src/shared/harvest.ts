@@ -3,14 +3,32 @@
  * the pull takes at the user's pacing. Pure functions, shared by the main process and the screens.
  */
 import type { Pacing } from './bridge';
+import { canonicalSection } from './section';
 
-/** A chapter or appendix as printed in the contents, e.g. "Chapter 3" → "3", "Appendix A" → "A". */
+/**
+ * A chapter numbered with a word in front, as a state's own code numbers them: "Chapter SPS 381
+ * Definitions and Standards", and the appendix the site lists beside one, "Chapter SPS 382
+ * Appendix". The word is two to four capitals; the number follows a space.
+ */
+const PREFIXED_CHAPTER = /^Chapter\s+([A-Z]{2,4}\s+\d+[A-Z]?(?:\s+Appendix)?)(?=[\s.:—–-]|$)/i;
+/** The same chapter in the site's address: `SPS_381_`, `SPS_382_APPENDIX_`. */
+const PREFIXED_ADDRESS = /^([A-Z]{2,4})_(\d+[A-Z]?)(_APPENDIX)?_?$/i;
+
+/**
+ * A chapter or appendix as printed in the contents, e.g. "Chapter 3" → "3", "Appendix A" → "A",
+ * "Chapter SPS 381" → "SPS381", "Chapter SPS 382 Appendix" → "SPS382-APPENDIX".
+ */
 export function chapterDesignation(label: string, n: string): string | undefined {
   const printed = /^(?:Chapter|Appendix|Annex)\s+([A-Z]?\d+[A-Z]?|[A-Z]{1,2})(?=[\s.:—–-]|$)/i.exec(
     label.trim(),
   )?.[1];
   if (printed) return printed.toUpperCase();
-  return /^\d+[A-Z]?$/i.test(n) ? n.toUpperCase() : undefined;
+  const prefixed = PREFIXED_CHAPTER.exec(label.trim())?.[1];
+  if (prefixed) return canonicalSection(prefixed);
+  if (/^\d+[A-Z]?$/i.test(n)) return n.toUpperCase();
+  const address = PREFIXED_ADDRESS.exec(n);
+  if (address) return canonicalSection(address[1] + ' ' + address[2] + (address[3] ? ' Appendix' : ''));
+  return undefined;
 }
 
 /** The contents print the chapter as reserved: "[Reserved]", or a title that ends in "Reserved". */

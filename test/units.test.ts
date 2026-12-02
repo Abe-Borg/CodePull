@@ -20,6 +20,11 @@ test('a unit is named as a person names it', () => {
   assert.equal(unitName(target('5', 'chapter')), 'Chapter 5');
   assert.equal(unitName(target('7A', 'chapter')), 'Chapter 7A');
   assert.equal(unitName(target('A', 'chapter')), 'Appendix A');
+  // A state code's units are named as it prints them; a model code's appendix sections stay joined.
+  assert.equal(unitName(target('SPS381', 'chapter')), 'Chapter SPS 381');
+  assert.equal(unitName(target('SPS382-APPENDIX', 'chapter')), 'Chapter SPS 382 Appendix');
+  assert.equal(unitName(target('SPS381.01', 'section')), '§ SPS 381.01');
+  assert.equal(unitName(target('AJ102.1', 'section')), '§ AJ102.1');
   assert.equal(unitName(target('903.2', 'custom')), '§ 903.2');
 });
 

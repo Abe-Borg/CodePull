@@ -7,7 +7,7 @@ import { buildCapture, headerLine } from '../src/extract/build-tree';
 import type { DomCapture, VisibleLine } from '../src/extract/page';
 import { Store } from '../src/db/store';
 import { parseExact, resolveTargets } from '../src/main/resolver';
-import { defaultSettings } from '../src/shared/validation';
+import { defaultSettings, section } from '../src/shared/validation';
 import { canonicalSection } from '../src/shared/section';
 import { Catalog, namedChapter } from '../src/sites/catalog';
 import { savedAs } from '../src/pull/pull-service';
@@ -452,6 +452,100 @@ test('a whole chapter is found by its address, its printed designation, or a sec
   assert.deepEqual(chapter('101'), ['1/sample-administration']);
   assert.deepEqual(chapter('8B'), ['8b/sample-wiring-continued']);
   assert.deepEqual(chapter('36'), []);
+});
+test('a state code numbered with a word in front is placed by its printed numbers', () => {
+  // The word and the number are one identifier; the appendix beside a chapter is its own.
+  assert.equal(canonicalSection('SPS 381.01'), 'SPS381.01');
+  assert.equal(canonicalSection('sps 382.30 (11) (a)'), 'SPS382.30(11)(a)');
+  assert.equal(canonicalSection('SPS 382 Appendix'), 'SPS382-APPENDIX');
+  assert.equal(canonicalSection('AJ102.1'), 'AJ102.1');
+  assert.equal(section.parse('SPS 381.01'), 'SPS381.01');
+  // A model code's name in front of a number is the code, never part of the number.
+  for (const typed of ['IBC 903.2', 'NFPA 13', 'IFC903.2'])
+    assert.throws(() => section.parse(typed), /without the code’s name/, typed);
+  const W = { ...target, jurisdiction: 'wisconsin', codeId: 'example-state-plumbing-code-1' };
+  const chapters = [
+    { n: 'SPS_381_', slug: 'sps-381-sample-definitions', title: 'Chapter SPS 381 Sample Definitions' },
+    { n: 'SPS_382_', slug: 'sps-382-sample-design', title: 'Chapter SPS 382 Sample Design' },
+    { n: 'SPS_382_APPENDIX_', slug: 'sps-382-appendix', title: 'Chapter SPS 382 Appendix' },
+  ];
+  const known = { chapters, outlines: [] };
+  const page = (r: { chapterUrl: string }[]) => r.map((x) => x.chapterUrl.split('/chapter/')[1]);
+  // A whole chapter, by its printed designation; never the appendix for the chapter.
+  assert.deepEqual(page(resolveUrl({ ...W, section: 'SPS382', scope: { kind: 'chapter' } }, known)), [
+    'SPS_382_/sps-382-sample-design',
+  ]);
+  assert.deepEqual(
+    page(resolveUrl({ ...W, section: 'SPS382-APPENDIX', scope: { kind: 'chapter' } }, known)),
+    ['SPS_382_APPENDIX_/sps-382-appendix'],
+  );
+  // Named by a section in it: the whole chapter number, not hundreds.
+  assert.deepEqual(
+    namedChapter('SPS382.30', known) && namedChapter('SPS382.30', known)!.designation,
+    'SPS382',
+  );
+  // A section, by the convention first, then by what a loaded page was seen to print.
+  assert.equal(conventionChapter({ section: 'SPS382.30', scope: { kind: 'section' } }), 'SPS382');
+  const guessed = resolveUrl({ ...W, section: 'SPS382.30', scope: { kind: 'section' } }, known);
+  assert.deepEqual(page(guessed), ['SPS_382_/sps-382-sample-design']);
+  assert.equal(guessed[0]!.url.split('#')[1], 'SPS_382.30', 'the site writes the space as "_"');
+  const seen = resolveUrl(
+    { ...W, section: 'SPS381.01', scope: { kind: 'section' } },
+    {
+      chapters: [],
+      outlines: [
+        {
+          chapter: chapters[0]!,
+          sections: [{ marker: 'SPS 381.01', title: 'Sample', kind: 'section' }],
+        },
+      ],
+    },
+  );
+  assert.deepEqual(page(seen), ['SPS_381_/sps-381-sample-definitions']);
+  // The site's own fragment is kept with an address.
+  assert.equal(
+    parseViewerURL(
+      'https://up.codes/viewer/wisconsin/example-state-plumbing-code-1/chapter/SPS_381_/sps-381-sample-definitions#SPS_381_',
+    )?.anchor,
+    'SPS_381_',
+  );
+});
+test('a code whose title prints no year is read, and the pull says the year was given', () => {
+  const data = located(line('100.1 Example', true), line('Example text.'));
+  const noYear = capture(target, { ...data, title: 'Example State Code' });
+  assert.match(noYear.note ?? '', /prints no edition year\. 2022 is the edition given/);
+  assert.equal(noYear.tree.meta.headerLine.startsWith('Example State Code'), true);
+  // A title that prints the year asked for carries no note; one that prints another is refused.
+  assert.equal(capture(target, data).note, undefined);
+  assert.throws(() => capture({ ...target, edition: '2020' }, data), /edition/);
+  assert.throws(() => capture(target, { ...data, title: '' }), /edition/);
+});
+test("a state code's printed numbers are headings, kept as printed", () => {
+  const W = { ...target, section: 'SPS381.01' };
+  const data = located(
+    line('SPS 381.01 Sample purpose.', true),
+    line('Sample text.'),
+    line('See 381.02 Sample words.', true),
+  );
+  const tree = capture(W, { ...data, title: 'Example State Code' }).tree;
+  const headings = tree.blocks.filter((b) => b.type === 'heading');
+  assert.deepEqual(
+    headings.map((b) => b.type === 'heading' && b.marker),
+    ['SPS 381.01'],
+    'a word in front is taken only in capitals',
+  );
+  const chapter = capture(
+    { ...target, section: 'SPS382-APPENDIX', scope: { kind: 'chapter' } },
+    {
+      ...located(line('Chapter SPS 382 Appendix', true), line('Sample notes.')),
+      title: 'Example State Code',
+    },
+  ).tree;
+  assert.equal(
+    chapter.blocks.find((b) => b.type === 'heading')?.type === 'heading' &&
+      (chapter.blocks.find((b) => b.type === 'heading') as { marker: string }).marker,
+    'Chapter SPS 382 Appendix',
+  );
 });
 test('a whole chapter in a plan is named as the contents print it, or refused with what they list', () => {
   const db = new Store(':memory:', path.resolve('src/db/migrations'));
