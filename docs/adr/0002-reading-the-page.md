@@ -507,7 +507,9 @@ decision (`upcodes@2.7.4`):
   print. The first shown footer group comes last. The caption is printed above the table, as before.
   Until now a second header group was moved to the top of the table and repeated on every page.
 - **Rows of a group the page hides** (`display: none` on the group) are left out of both accounts:
-  Chromium draws none of them and selects none of them.
+  Chromium draws none of them and selects none of them. A group that is only invisible
+  (`visibility: hidden`) still draws, and a selection holds, a row in it that sets itself visible;
+  that row is read.
 
 Not seen live, and in [the checklist](../live-validation.md): whether chapter 6 of the North Carolina
 mechanical code is saved, and how the table at the named place looks.

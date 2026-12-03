@@ -941,7 +941,9 @@ export function domKit() {
           (x): x is HTMLTableRowElement =>
             x instanceof HTMLTableRowElement &&
             shown(x) &&
-            (x.parentElement === el || shown(x.parentElement!)),
+            // A hidden group draws none of its rows. One that is only invisible still draws a row
+            // that sets itself visible, and a selection holds it.
+            (x.parentElement === el || cs(x.parentElement!).display !== 'none'),
         ),
       );
       const groups = Array.from(el.children).filter((x) => cs(x).display !== 'none');

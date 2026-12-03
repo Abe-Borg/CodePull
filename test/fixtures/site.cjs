@@ -445,6 +445,9 @@ const groupedSection = `
     <tbody><tr><td>Low sample</td><td>4</td></tr><tr><td>High sample</td><td>9</td></tr></tbody></table>
   <table>
     <tbody><tr><td>First sample cell</td><td>5</td></tr><tr><td>Second sample cell</td><td>7</td></tr></tbody>
+    <tbody style="display:none"><tr><td>Undrawn sample cell</td><td>0</td></tr></tbody>
+    <tbody style="visibility:hidden"><tr style="visibility:visible"><td>Third sample cell</td><td>8</td></tr>
+      <tr><td>Invisible sample cell</td><td>0</td></tr></tbody>
     <caption>Table 201.15(3) Sample Trailing Caption</caption></table>
   <p>Sample text after the grouped tables.</p>`;
 const mechanicalTwo = mechanicalPage(

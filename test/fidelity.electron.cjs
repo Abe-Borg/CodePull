@@ -1983,11 +1983,13 @@ check(
       ['High sample', '9'],
       ['Sample note: placeholder values only.'],
     ]);
-    // A caption held after the rows is drawn, and kept, above them.
+    // A caption held after the rows is drawn, and kept, above them. A group the page hides draws
+    // no row; one that is only invisible still draws a row that sets itself visible.
     assert.equal(tables[2].caption, 'Table 201.15(3) Sample Trailing Caption');
     assert.deepEqual(texts(tables[2].rows), [
       ['First sample cell', '5'],
       ['Second sample cell', '7'],
+      ['Third sample cell', '8'],
     ]);
     const trailing = capture.rawLines.indexOf('Table 201.15(3) Sample Trailing Caption');
     assert.equal(capture.rawLines[trailing + 1], 'First sample cell 5');
