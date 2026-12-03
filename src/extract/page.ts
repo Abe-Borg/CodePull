@@ -927,18 +927,54 @@ export function domKit() {
         covEnd: cov,
       };
       const shown = (x: Element) => cs(x).display !== 'none' && cs(x).visibility === 'visible';
-      // The cells' selectable text, row by row, for the comparison with Chromium's own account.
-      // What is kept is `raw`, every character the cells print.
+      // A table is held in one order and drawn in another. Chromium's selection reads its caption
+      // and rows in the order the page holds them. The page draws its first shown header group on
+      // top and its first shown footer group at the bottom, and every other group where it stands:
+      // a second header group between two bodies, a footer placed before the body. The comparison
+      // follows the first order, the rows kept follow the second. `table.rows` follows neither: it
+      // puts every header group first and every footer group last.
+      const held = Array.from(
+        el.querySelectorAll(':scope > caption, :scope > tr, :scope > :is(thead, tbody, tfoot) > tr'),
+      );
+      const read = new Set(
+        held.filter(
+          (x): x is HTMLTableRowElement =>
+            x instanceof HTMLTableRowElement &&
+            shown(x) &&
+            (x.parentElement === el || shown(x.parentElement!)),
+        ),
+      );
+      const groups = Array.from(el.children).filter((x) => cs(x).display !== 'none');
+      const head = groups.find((x) => x.localName === 'thead');
+      const foot = groups.find((x) => x.localName === 'tfoot');
+      const drawn = [
+        ...[...read].filter((r) => r.parentElement === head),
+        ...[...read].filter((r) => r.parentElement !== head && r.parentElement !== foot),
+        ...[...read].filter((r) => r.parentElement === foot),
+      ];
+      // The caption's and the cells' selectable text, in the order the page holds them, for the
+      // comparison with Chromium's own account. What is kept is `raw`, every character the cells
+      // print, in the order the page draws them.
       const covered: string[] = [];
+      let caption = '';
       if (el.caption && shown(el.caption)) {
-        const caption = norm(strip(inner(el.caption)));
+        caption = norm(strip(inner(el.caption)));
         if (caption) {
           block.caption = caption;
           block.raw.push(caption);
-          covered.push(selectableText(el.caption));
         }
       }
-      for (const row of Array.from(el.rows).filter(shown)) {
+      for (const x of held) {
+        if (x === el.caption && caption) covered.push(selectableText(x));
+        else if (read.has(x as HTMLTableRowElement))
+          covered.push(
+            Array.from((x as HTMLTableRowElement).cells)
+              .filter(shown)
+              .map(selectableText)
+              .join(' '),
+          );
+      }
+      for (const row of drawn) {
         const cells = Array.from(row.cells).filter(shown);
         const values = cells.map((c) => {
           const text = norm(strip(inner(c)));
@@ -954,9 +990,10 @@ export function domKit() {
             ...(align && { align }),
           };
         });
-        (row.parentElement?.tagName === 'THEAD' ? block.header : block.rows).push(values);
+        // Only the group drawn on top is the header the documents repeat on each page. Another
+        // header group stays among the rows, where the page draws it.
+        (row.parentElement === head ? block.header : block.rows).push(values);
         block.raw.push(values.map((c) => c.text).join(' '));
-        covered.push(cells.map(selectableText).join(' '));
       }
       cover('table', ...covered);
       block.covEnd = coverage.length;

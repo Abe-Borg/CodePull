@@ -60,7 +60,8 @@ It runs on Windows, macOS and Linux. Windows is the main target.
   with a colon, or a table caption never ends a page alone; it moves with what follows. An equation
   stays on the page of its "For SI:" line and of the "where" that explains its terms. A table no
   taller than half a page is kept whole on one page; a longer one that runs onto another page repeats
-  its header rows. A table too wide for the page is set smaller until it fits (its cell padding with
+  its header rows. A heading row the page prints in the middle of a table stays there, and a table's
+  notes stay below its rows, as the page draws them. A table too wide for the page is set smaller until it fits (its cell padding with
   it), or, below 70 %, on a landscape page of its own. Nothing is clipped.
 - **Checks its own work.** The app compares what it read with what the browser itself would select
   over the same range, then reads the finished PDF and Word file back and compares them with the
@@ -1118,9 +1119,12 @@ where `<n>` is the number of the last update the old version applied. Things to 
   text. The same is under `differs` on the pull's `job.blocked` line in `logs.jsonl` and beside the
   pull in `SUMMARY.md`. Until the UpCodes module `upcodes@2.7.3`, text a table cell prints but marks
   as not selectable (a note letter, for example), or the hidden source of an equation, stopped a pull
-  this way although nothing was missing: **Retry** such pulls after updating. Text in a collapsed
-  box, or in a box to type in, still stops it. Note what is at the named place and send the
-  diagnostics.
+  this way although nothing was missing: **Retry** such pulls after updating. Until `upcodes@2.7.4`,
+  a table with a second heading row group in the middle (sizes, then a row such as "Exposed …",
+  then more sizes), or with its notes written before its rows in the page, stopped a pull the same
+  way, typically with "the page has U+003C, the reader letter": **Retry** those after updating too.
+  Text in a collapsed box, or in a box to type in, still stops it. Note what is at the named place
+  and send the diagnostics.
 - **A pull ends "Check failed".** The message names the document, the page, the block and the
   character. Export diagnostics: `SUMMARY.md` shows the check, the page and the block beside the pull
   (for example `V2 p7 b0412`), `logs.jsonl` has a `job.blocked` line for that pull with the same
@@ -1185,7 +1189,7 @@ with invented text, and against a recorded Claude.
 | `npm run test:visual` | The screenshot fallback with a recorded Claude: numbered marks, refused links, a linked chapter, a wrong start refused by the reader, the pull saved for review |
 | `npm run test:workflow` | The whole product with a recorded Claude: request, question, project plan, approval, cross-references, bundle and its combined PDF, a reissue pass that loads no page, library pulls combined into one PDF and into a folder (order, records, the same bytes twice, a name that cannot become a path), and deleting all content while the key, settings, accounts and sign-ins stay |
 | `npm run test:review` | The screens, including saving and forgetting a password, ticking library pulls (Shift ranges, ticks kept through a search) and combining them (code order, a subsection flagged inside its section, a row moved by hand, the saved file), pulling a library row again (it waits in place, a second request queues nothing more, Undo takes it back out, the sample offers none), the screenshot-fallback switch, a whole code drafted with its estimate, the home lists folded and cleared, the brand and breadcrumb leading home, and checking for updates against a recorded GitHub (a check that cannot connect, the latest version, a newer release and its download page) |
-| `npm run test:fidelity` | What the page prints is what the documents print: the formatting checklist, keep-with-next pagination (equations kept with their "For SI:" and "where" lines), figures and equations as pictures (never with a fixed bar drawn over them), whole chapters and appendices, pages that load as they are scrolled (and one that takes text away, refused), a page read while a slow picture is still arriving (a section waiting only for its own picture, and a new load during capture stopping the pull), reproducible documents and a reissue pass, review pictures, site chrome inside a section, table cell alignment, wide, long and spanned tables, characters that print nothing (soft hyphens in table cells and captions among them, also in a tree read before they were left out), a picture taller than a page printed whole on one, a chapter with no numbered sections read to its end, a chapter that reads as its heading alone never saved as a clean pull, and a page's failed requests recorded by host. Each document is read back: the PDF with pdf.js (fonts, sizes, positions), the Word file as XML |
+| `npm run test:fidelity` | What the page prints is what the documents print: the formatting checklist, keep-with-next pagination (equations kept with their "For SI:" and "where" lines), figures and equations as pictures (never with a fixed bar drawn over them), whole chapters and appendices, pages that load as they are scrolled (and one that takes text away, refused), a page read while a slow picture is still arriving (a section waiting only for its own picture, and a new load during capture stopping the pull), reproducible documents and a reissue pass, review pictures, site chrome inside a section, table cell alignment, wide, long and spanned tables, tables whose header and footer groups the page holds in one order and draws in another, characters that print nothing (soft hyphens in table cells and captions among them, also in a tree read before they were left out), a picture taller than a page printed whole on one, a chapter with no numbered sections read to its end, a chapter that reads as its heading alone never saved as a clean pull, and a page's failed requests recorded by host. Each document is read back: the PDF with pdf.js (fonts, sizes, positions), the Word file as XML |
 
 Every rule in [What it never does](#what-it-never-does) has a test named for it. Search `test/` for
 `rule_R`.

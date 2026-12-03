@@ -360,6 +360,21 @@ equation's hidden source, no longer stop a pull, and the stop says where the dif
 | If it stops again | The message names a part of the chapter, its kind (running text, a table, …), how far in, and the two characters by kind. Export diagnostics: `SUMMARY.md` shows the same beside the pull, and `logs.jsonl` has it under `differs` |
 | In the account window, at that place on the page | Note whether it is a collapsed box (an arrow or "Show more" that opens text), a box to type in, or something else. Send that with the diagnostics, without the code text |
 
+## 25. A table split into groups
+
+Added on 3 December 2026, after chapter 6 of North Carolina's mechanical code (`imc-2021`) stopped a
+third time (`upcodes@2.7.3`), in a table: "the page has U+003C, the reader letter", both accounts the
+same length. The reader took every header group of a table first and every footer group last;
+the page holds and draws them in place. From `upcodes@2.7.4` a table is compared in the order the
+page holds it and kept in the order the page draws it.
+
+| Check | Expected |
+|---|---|
+| **Retry** chapter 6 of the North Carolina mechanical code | Saved |
+| In its PDF, a table with a heading row in the middle (a group of sizes, then a row such as "Exposed …", then more sizes) | The heading row is where the page shows it, not at the top of the table, and is not repeated at the top of a following page |
+| A table with notes under it, in the page and in the PDF | The notes are the last rows of the table in both |
+| If it stops again | Send the diagnostics. Note what the page shows at the named place, without the code text |
+
 ## When something is wrong
 
 **Settings → Show advanced settings → Export diagnostics** saves a zip that shows what each run did:
