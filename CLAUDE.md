@@ -175,6 +175,11 @@ original plan and any signed-in notes stay out of the repository (see `.gitignor
   would pass by construction. Never leave hidden content (a closed `details`) out of both to make it
   pass: the document would be silently short. A difference throws `TextDiffers`, which says where
   (part, kind, characters by kind), never what.
+- **A table is compared in the order the page holds it and kept in the order it draws it.** A
+  selection reads a caption and rows in tree order; the page draws the first shown `thead` on top,
+  the first shown `tfoot` at the bottom, and every other group in place. Never read rows through
+  `table.rows`, which puts every header group first and every footer group last. Only the group
+  drawn on top is a document's `header` (repeated on each page); a second `thead` is a body row.
 - **The PDF is read a second way only for table cells cut across pages** (`readSplitRows`), and
   only after the plain reading failed. A cell left unfinished goes on at the top of the next page,
   and of every page after until it is finished: a page that holds none of it is refused, so no

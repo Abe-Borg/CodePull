@@ -33,7 +33,7 @@ The tree is built only when the two agree letter for letter.
 | Buttons and links that are only controls | Dropped |
 | A control inside a sentence (a defined term) | Text kept, capture flagged for review |
 | Hidden or icon-font text | Set aside, counted in the comparison |
-| Tables | Parsed, with each cell's formatting runs. A nested or graphical table becomes a gap |
+| Tables | Parsed, with each cell's formatting runs, in the order the page draws their rows (see [below](#a-table-is-held-in-one-order-and-drawn-in-another)). A nested or graphical table becomes a gap |
 | Figures, diagrams, equations (`svg`, `img`, `canvas`, `picture`, MathML) | Kept as the picture the page drew (see below). A gap when it cannot be captured |
 | A picture that has not finished loading | A pending gap, never an icon however small its box: the page is scrolled through and read again (see below) |
 | Video, frames, embedded objects | Gap |
@@ -473,6 +473,53 @@ Rejected:
 - **Dropping or loosening the comparison.** It is what catches the reader skipping or repeating text.
 - **Comparing Chromium's account with itself.** Reading a table's text through a selection would make
   the check pass by construction and catch nothing in tables.
+
+## A table is held in one order and drawn in another
+
+Added 3 December 2026. With `upcodes@2.7.3` chapter 6 of North Carolina's mechanical code stopped a
+third time, and now the stop said where: part 172 of 676, a table, 16,174 characters in, "the page
+has U+003C, the reader letter". Both accounts counted 60,669 characters. The same characters in
+another order: the page had a less-than sign where the reader had already gone on to text that
+comes later.
+
+The reader took a table's rows from `table.rows`. That list puts every header group (`thead`) first
+and every footer group (`tfoot`) last, wherever the page holds them. Chromium's selection reads them
+in the order the page holds them. Chromium draws a third order: CSS makes only the first shown header
+group the header, drawn on top, and only the first shown footer group the footer, drawn at the
+bottom; every other group is drawn where it stands. Checked in Chromium with invented pages:
+
+| The page holds | Chromium's selection | Chromium draws | The reader's account until 2.7.3 |
+|---|---|---|---|
+| header, body, a second header, body | in that order | in that order | both headers, then both bodies |
+| header, footer, body (as older pages write it) | header, footer, body | header, body, footer | header, body, footer |
+| body, then the caption | body, caption | caption, body | caption, body |
+
+A table split into groups, each with a heading row of its own ("Exposed …" between two runs of
+sizes), is the likely shape in chapter 6; the diagnostics hold no text, so that is inferred. The
+decision (`upcodes@2.7.4`):
+
+- **The comparison follows the order the page holds a table in.** A table's part of the reader's
+  account is its caption and its rows in tree order (`:scope > caption, :scope > tr, :scope > :is(thead,
+  tbody, tfoot) > tr`), as Chromium's selection reads them.
+- **The rows kept follow the order the page draws.** The first shown header group is the header,
+  which the PDF and the Word file repeat on each page a table reaches. Every other group, a second
+  header group included, is kept among the rows where the page draws it, with the bold its cells
+  print. The first shown footer group comes last. The caption is printed above the table, as before.
+  Until now a second header group was moved to the top of the table and repeated on every page.
+- **Rows of a group the page hides** (`display: none` on the group) are left out of both accounts:
+  Chromium draws none of them and selects none of them. A group that is only invisible
+  (`visibility: hidden`) still draws, and a selection holds, a row in it that sets itself visible;
+  that row is read.
+
+Not seen live, and in [the checklist](../live-validation.md): whether chapter 6 of the North Carolina
+mechanical code is saved, and how the table at the named place looks.
+
+Rejected:
+
+- **Taking the rows in the order they are drawn by measuring their positions.** Equal or hidden rows
+  and spanned cells make positions ambiguous; CSS states the order exactly.
+- **Taking every header group as the header.** The documents would print the second group's heading
+  at the top of the table and repeat it on every page, away from the rows it heads.
 
 ## Rejected
 

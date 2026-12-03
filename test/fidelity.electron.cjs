@@ -1954,6 +1954,75 @@ check(
 );
 
 check(
+  'grouped tables: compared in the order the page holds them, kept in the order it draws them',
+  async () => {
+    // Chromium's selection reads a table's parts in the order the page holds them. Reading every
+    // header group first stopped chapter 6 of North Carolina's mechanical code: "the page has
+    // U+003C, the reader letter".
+    const { tree, capture, pdf, docx, result } = await pull(site.mech2, '201.15');
+    const tables = tree.blocks.filter((b) => b.type === 'table');
+    const texts = (rows) => rows.map((row) => row.map((c) => c.text));
+    assert.equal(tables.length, 3);
+    // Only the header group drawn on top is the header. The second stays where the page draws it.
+    assert.deepEqual(texts(tables[0].header), [['Sample size', 'Sample gauge']]);
+    assert.deepEqual(texts(tables[0].rows), [
+      ['< 12 sample', '30'],
+      ['Over 12 sample', '28'],
+      ['Sample exposed group'],
+      ['< 12 sample', '28'],
+      ['Over 12 sample', '26'],
+    ]);
+    assert.ok(
+      tables[0].rows[2][0].spans?.some((s) => s.marks.includes('b')),
+      'the second header group keeps the bold the page draws',
+    );
+    // A footer held before the body is drawn, and kept, after it.
+    assert.deepEqual(texts(tables[1].header), [['Sample rating', 'Sample value']]);
+    assert.deepEqual(texts(tables[1].rows), [
+      ['Low sample', '4'],
+      ['High sample', '9'],
+      ['Sample note: placeholder values only.'],
+    ]);
+    // A caption held after the rows is drawn, and kept, above them. A group the page hides draws
+    // no row; one that is only invisible still draws a row that sets itself visible.
+    assert.equal(tables[2].caption, 'Table 201.15(3) Sample Trailing Caption');
+    assert.deepEqual(texts(tables[2].rows), [
+      ['First sample cell', '5'],
+      ['Second sample cell', '7'],
+      ['Third sample cell', '8'],
+    ]);
+    const trailing = capture.rawLines.indexOf('Table 201.15(3) Sample Trailing Caption');
+    assert.equal(capture.rawLines[trailing + 1], 'First sample cell 5');
+    assert.equal(result.report.checks.V2.ok && result.report.checks.V3.ok, true);
+    // Both documents print the rows in the order the page draws them.
+    for (const [name, text] of [
+      ['PDF', allText(pdf).replace(/\s+/g, ' ')],
+      [
+        'Word document',
+        docx.runs
+          .map((r) => r.text)
+          .join(' ')
+          .replace(/\s+/g, ' '),
+      ],
+    ]) {
+      const at = (words, from = 0) => {
+        const i = text.indexOf(words, from);
+        assert.ok(i >= 0, 'the ' + name + ' prints ' + words);
+        return i;
+      };
+      const exposed = at('Sample exposed group');
+      assert.ok(at('Over 12 sample') < exposed, 'the ' + name + ' prints the first group first');
+      assert.ok(exposed < at('Over 12 sample', exposed), 'and the second group after its header');
+      assert.ok(at('High sample') < at('Sample note:'), 'the ' + name + ' prints the footer last');
+      assert.ok(
+        at('Sample Trailing Caption') < at('First sample cell'),
+        'the ' + name + ' prints the caption above its table',
+      );
+    }
+  },
+);
+
+check(
   'hidden characters: a tree read before they were left out still prints and verifies, with no hyphen at a line end',
   async () => {
     // Five narrow columns: every long word must break, and each may break at its soft hyphens.

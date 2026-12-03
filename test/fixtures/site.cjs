@@ -425,9 +425,34 @@ const unselectableSection = `
   <p>The sample ratio is:</p>
   <math display="block" style="font-size:28px"><semantics><mrow><mi>R</mi><mo>=</mo><mfrac><mi>C</mi><mi>D</mi></mfrac></mrow><annotation encoding="application/x-tex">R = \\frac{C}{D} placeholder source</annotation></semantics></math>
   <p>Sample text after the marks.</p>`;
+// Tables held in one order and drawn in another. Chromium's selection reads a table in the order
+// the page holds it; the page draws its first header group on top, its first footer group at the
+// bottom, and every other group where it stands. A second header group between two bodies, whose
+// first body opens with a less-than sign (the way chapter 6 of North Carolina's mechanical code
+// stopped, upcodes@2.7.3); a footer held before the body, as older pages write it; a caption held
+// after the rows.
+const groupedSection = `
+  <h2 id="201.15">201.15 Sample Grouped Tables</h2>
+  <p>Sample gauges are listed by placeholder group.</p>
+  <table><caption>Table 201.15(1) Sample Grouped Gauges</caption>
+    <thead><tr><th>Sample size</th><th>Sample gauge</th></tr></thead>
+    <tbody><tr><td>&lt; 12 sample</td><td>30</td></tr><tr><td>Over 12 sample</td><td>28</td></tr></tbody>
+    <thead><tr><th colspan="2">Sample exposed group</th></tr></thead>
+    <tbody><tr><td>&lt; 12 sample</td><td>28</td></tr><tr><td>Over 12 sample</td><td>26</td></tr></tbody></table>
+  <table><caption>Table 201.15(2) Sample Footed Ratings</caption>
+    <thead><tr><th>Sample rating</th><th>Sample value</th></tr></thead>
+    <tfoot><tr><td colspan="2">Sample note: placeholder values only.</td></tr></tfoot>
+    <tbody><tr><td>Low sample</td><td>4</td></tr><tr><td>High sample</td><td>9</td></tr></tbody></table>
+  <table>
+    <tbody><tr><td>First sample cell</td><td>5</td></tr><tr><td>Second sample cell</td><td>7</td></tr></tbody>
+    <tbody style="display:none"><tr><td>Undrawn sample cell</td><td>0</td></tr></tbody>
+    <tbody style="visibility:hidden"><tr style="visibility:visible"><td>Third sample cell</td><td>8</td></tr>
+      <tr><td>Invisible sample cell</td><td>0</td></tr></tbody>
+    <caption>Table 201.15(3) Sample Trailing Caption</caption></table>
+  <p>Sample text after the grouped tables.</p>`;
 const mechanicalTwo = mechanicalPage(
   'Chapter 2 Formatting Samples',
-  `<h1>Chapter 2 Formatting Samples</h1>${formattingSections}${chromeSection}${tableSection}${figureSection}${reviewSection}${alignSection}${hyphenSection}${unselectableSection}
+  `<h1>Chapter 2 Formatting Samples</h1>${formattingSections}${chromeSection}${tableSection}${figureSection}${reviewSection}${alignSection}${hyphenSection}${unselectableSection}${groupedSection}
    <h2 id="201.99">201.99 Sample Closing</h2><p>This placeholder section closes the samples.</p>`,
   formattingStyles +
     'th.mid{text-align:revert}.note-mark{user-select:none;vertical-align:super;font-size:smaller}',

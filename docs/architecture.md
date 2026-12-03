@@ -74,7 +74,10 @@ The hard rules are tested by name. Search the tests for `rule_R` to see each one
    the requested section, takes everything up to the next heading of the same or a higher level, and
    returns lines with their formatting (computed italics, bold, superscript and subscript, and the
    styling of markers). Site controls are dropped, including promotion boxes, carousels, badges and
-   cards of related pages placed inside the section. Tables are parsed with their cells' formatting.
+   cards of related pages placed inside the section. Tables are parsed with their cells' formatting,
+   their rows kept in the order the page draws them (the first header group on top, the first footer
+   group at the bottom, every other group where it stands) and compared in the order the page holds
+   them, which is how Chromium's selection reads them.
    Pictures (svg, img, canvas, MathML) are recorded with their position and printed size; anything
    else that is not text becomes a gap. A picture that has not loaded yet is a pending gap, never
    an icon. Each table cell keeps the alignment of the block that holds its text (centred, to the
