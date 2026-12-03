@@ -1217,6 +1217,45 @@ check(
 );
 
 check(
+  'account window: one the user minimized stays down at a watch, comes up without the focus only to scroll, and goes back down',
+  async () => {
+    const id = ctx.accountId;
+    const until = async (ok) => {
+      for (let i = 0; i < 40 && !ok(); i++) await new Promise((resolve) => setTimeout(resolve, 50));
+      return ok();
+    };
+    // A watch window: shown without the focus, loading nothing.
+    await views.show(id, 'Fixture', undefined, false, false);
+    const host = BrowserWindow.getAllWindows().find((w) => w.getTitle().startsWith('CodePull · '));
+    host.minimize();
+    if (!(await until(() => host.isMinimized()))) {
+      // Without a window manager (plain xvfb) nothing can be minimized.
+      console.log('    (skipped: this display cannot minimize a window)');
+      views.hide(id);
+      return;
+    }
+    // Electron says a minimized window is not visible. It is still open: not hidden, not closed.
+    assert.equal(host.isVisible(), false);
+    assert.equal(views.isWindowVisible(id), true, 'a minimized window counts as open');
+    // The next pull shows the watch window again: one the user minimized stays down.
+    await views.show(id, 'Fixture', undefined, false, false);
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    assert.equal(host.isMinimized(), true, 'a watch did not pull the window back up');
+    // A page that loads as it is read must be drawn: the window comes up for the scroll only.
+    ctx.driver.invalidate(id);
+    await ctx.driver.open(id, site.origin + site.mech7);
+    const whole = await ctx.driver.loadWholePage(id, { budgetMs: 60_000 });
+    assert.equal(whole.complete, true, 'the scroll drew the page');
+    assert.ok(await until(() => host.isMinimized()), 'the window went back down after the scroll');
+    assert.equal(views.isWindowVisible(id), true);
+    host.restore();
+    views.hide(id);
+    assert.equal(views.isWindowVisible(id), false);
+    ctx.driver.invalidate(id);
+  },
+);
+
+check(
   'whole page: another page shown by a route inside the open one is never taken for the page already scrolled',
   async () => {
     const { context } = fresh();

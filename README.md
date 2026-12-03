@@ -583,6 +583,12 @@ nothing.
 If you tick **Show the account window while CodePull is pulling**, you can watch. The window is for
 watching: its address bar is inactive while the app is working.
 
+Minimizing an account window does not close it. It stays down while pulls go on, and the app still
+counts it as open. The one exception is a moment when the page must be drawn (scrolling a page that
+loads as it is read, capturing a figure, or a screenshot for Claude): a minimized window draws
+nothing, so it comes up without taking the focus for that moment and goes back down to the taskbar
+afterwards.
+
 When a section has a figure, a diagram or an equation, the app captures it from the page as drawn.
 A hidden window draws nothing, so the account window appears for a moment, without taking the focus,
 and hides again. The same happens to keep a picture of the source beside a flagged block. If the
@@ -662,6 +668,7 @@ page's own scripts fetch the rest of the chapter, as they do for a person readin
   It is never saved with the pictures it had not reached turned into gaps.
 - If the account window is closed, hidden or minimized while the page is being scrolled, it is shown
   again, without the focus: a hidden window loads nothing more, and the page would pass for finished.
+  A window you minimized, before or during the scroll, goes back down when the scroll ends.
 - A window that other windows cover keeps drawing. The app starts Chromium with occluded-window
   backgrounding and Windows' occlusion tracking turned off (`disable-backgrounding-occluded-windows`,
   `CalculateNativeWinOcclusion`). Without that, a chapter scrolled while you worked in another

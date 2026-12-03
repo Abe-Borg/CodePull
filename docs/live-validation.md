@@ -243,6 +243,7 @@ Tick **Show the account window while CodePull is pulling** for the first two.
 | Pull another section from the same chapter page | No second scroll: the log shows no new `page.scrolled` |
 | Choose **Pause all** while a chapter page is scrolling | The scrolling stops at once and the pull goes back to waiting |
 | Open the account's window yourself while it is scrolling | The scrolling stops at once; nothing else is done to the page |
+| On Windows, tick **Show the account window**, minimize it, and queue a few sections and a chapter | It stays down between pulls. It comes up without taking the focus only while the chapter scrolls or a figure is kept, then goes back down. Note any time it comes up and stays up |
 | On Windows, untick **Show the account window**, and let a long chapter pull while another window covers the account window | Note whether the pull is **Verified**, or marked "could not confirm that all of it had loaded". The second means Windows stopped drawing the covered window, and the chapter should be pulled again with the window in view |
 
 If a pull stops with "took text away from this page while CodePull scrolled down it", the site keeps only
