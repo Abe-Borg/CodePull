@@ -79,6 +79,10 @@ function slice(spans: Span[], from: number, to = Infinity) {
 function mismatch(message: string): never {
   throw new BlockedError('layout_changed', message);
 }
+/** The four-digit years a code's title or address prints, in order: "ifc-2021" holds 2021. */
+function yearsIn(text: string) {
+  return [...text.matchAll(/(?<![0-9])(?:19|20)\d{2}(?![0-9])/g)].map((m) => m[0]);
+}
 /** `(a) Title. body` where the page prints the title in italics. Only DOM evidence qualifies. */
 function titled(text: string, spans: Span[]) {
   const lead = /^(\([a-z]\))\s+/.exec(text);
@@ -153,23 +157,41 @@ export function buildCapture(
     mismatch(
       'The open viewer belongs to a different code or jurisdiction. Open the source listed for this request.',
     );
-  // The code's title must print the edition asked for. A code whose title prints no year at all,
-  // as a state's own code may be titled, is read, and the pull says the edition is the one given.
-  const printsYear = /(?:^|[^0-9])(?:19|20)\d{2}(?:$|[^0-9])/.test(data.title);
-  if (
-    !target.edition.trim() ||
-    !data.title.trim() ||
-    (printsYear &&
-      !new RegExp(
-        '(?:^|[^0-9])' + target.edition.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '(?:$|[^0-9])',
-      ).test(data.title))
-  )
+  // The code's title must print the edition asked for, or the site's address for the code must.
+  // A code whose title prints no year at all, as a state's own code may be titled, is read, and the
+  // pull says the edition is the one given. A state may title a model code it adopted by its own
+  // year (North Carolina's 2024 fire code is the 2021 IFC, at `ifc-2021`): the address checked above
+  // names the edition, so the page is the one asked for, and the pull says what the title prints.
+  const edition = target.edition.trim();
+  const printed = [...new Set(yearsIn(data.title))];
+  const addressed = yearsIn(source.codeId).at(-1) === edition;
+  if (!edition || !data.title.trim())
     mismatch('The displayed code title does not match the requested edition.');
-  const editionNote = printsYear
-    ? undefined
-    : 'The code’s page prints no edition year. ' +
-      target.edition +
-      ' is the edition given when it was asked for, and names this pull in the library.';
+  if (printed.length && !printed.includes(edition) && !addressed)
+    mismatch(
+      'The code’s title prints ' +
+        printed.join(' and ') +
+        ', not the ' +
+        edition +
+        ' edition asked for, and its address on the site does not name ' +
+        edition +
+        ' either. Ask for the edition its title prints.',
+    );
+  const editionNote = !printed.length
+    ? 'The code’s page prints no edition year. ' +
+      edition +
+      ' is the edition given when it was asked for, and names this pull in the library.'
+    : printed.includes(edition)
+      ? undefined
+      : 'The code’s title prints ' +
+        printed.join(' and ') +
+        ', not ' +
+        edition +
+        '. Its address on the site, ' +
+        source.codeId +
+        ', names the ' +
+        edition +
+        ' edition asked for, and that names this pull in the library.';
   // A page asked for as model text is read whatever its banner says. Whether it is saved as model
   // text is decided from the banner recorded here (`savedAs`, rule 8), never by refusing the page.
   // Chromium's own account of the visible text must agree with the reader's, character for

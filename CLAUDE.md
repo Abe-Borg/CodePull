@@ -224,7 +224,13 @@ original plan and any signed-in notes stay out of the repository (see `.gitignor
   cannot import; `test/document.test.ts` checks they agree. An outline marker keeps the word only in
   capitals, so a sentence never reaches diagnostics. A model code's name in front ("IBC 903.2") is
   not part of the number (`MODEL_CODE_NAME`). A code title that prints no year is read, and the
-  pull's note says the year is the user's; one that prints another year is still refused.
+  pull's note says the year is the user's.
+- **A code's title may print the state's year, its address the model code's.** North Carolina's
+  2024 fire code is the 2021 IFC at `ifc-2021`. `buildCapture` accepts a title that prints another
+  year when the last year in the code's address is the year asked for, and the pull's note says what
+  the title prints. A year that neither the title nor the address prints is refused, naming the
+  title's year. `pageMeta` returns the code's name whatever year it prints: the reader never decides
+  the edition.
 - **A place's words are joined by `_` in the site's addresses, a code's by `-`.** North Carolina's
   list is `/codes/north_carolina` (the owner's address, 3 December 2026); `/codes/north-carolina`
   is no page. A listed place's slug comes from `placeSlug` (`src/sites/upcodes/urls.ts`), and a

@@ -1235,14 +1235,17 @@ export function domKit() {
     const titles = [...own, ...headingTexts.map(norm)];
     const named = (t: string) =>
       t.length < 180 && /\b(code|standard|nfpa|ifc|irc|ibc|nec|asce|guidelines?)\b/i.test(t);
-    // A code whose own name prints no year at all, as a state's own code may be titled, is named
-    // by its search box or its window title, never by a heading. One that prints another year is
-    // another edition, and is left unnamed for the edition check to refuse.
+    // A code whose own name prints another year, or none at all, is named by its search box or its
+    // window title, never by a heading. Another year may be the one a state adopted a model code in
+    // (North Carolina's 2024 fire code is the 2021 IFC): the tree builder weighs it against the
+    // code's address. A name with no year is taken only when no name of the code prints one.
+    const year = /(?:^|\D)(?:19|20)\d{2}(?:\D|$)/;
+    const name = (t: string) =>
+      named(t) && !/^(?:Chapter|Appendix|Annex|Article|Part|Section)\s/i.test(t);
     const title =
       titles.find((t) => t.includes(edition) && named(t)) ??
-      (own.some((t) => named(t) && /(?:^|\D)(?:19|20)\d{2}(?:\D|$)/.test(t))
-        ? undefined
-        : own.find((t) => named(t) && !/^(?:Chapter|Appendix|Annex|Article|Part|Section)\s/i.test(t)));
+      own.find((t) => name(t) && year.test(t)) ??
+      (own.some((t) => named(t) && year.test(t)) ? undefined : own.find(name));
     let chapter: string | undefined, article: string | undefined;
     for (let i = Math.min(startIndex, blocks.length - 1); i >= 0 && (!chapter || !article); i--) {
       const b = blocks[i]!;

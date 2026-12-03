@@ -166,7 +166,11 @@ Choose **Whole code** on **New request** to pull an entire code, one PDF per cha
    (Wisconsin's plumbing code, for one). Picking such a code clears the edition box and says so.
    Enter the year you want the pulls filed under in your library: the pages are read anyway, and
    each pull's note says the page printed no year and the year is the one you gave. When the code's
-   title does print a year, the year you enter must match it.
+   title does print a year, the year you enter must match it, or match the year in the code's address
+   on the site. A state may title a model code by the year it adopted it: North Carolina's 2024 fire
+   code is the 2021 International Fire Code, at an address that ends `ifc-2021`. Picking it fills in
+   2021; its chapters are read under 2021, and each pull's note says which year the title prints.
+   Enter the title's year instead to file the pulls under it.
 2. Leave **Text basis** at *As adopted by the jurisdiction* unless you want the unamended model code.
    Model text is labelled only on pages whose banner says the code is adopted without amendments.
    Every chapter is pulled either way: a chapter whose page does not say so is saved as the

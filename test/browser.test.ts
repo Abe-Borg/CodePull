@@ -522,6 +522,47 @@ test('a code whose title prints no year is read, and the pull says the year was 
   assert.throws(() => capture({ ...target, edition: '2020' }, data), /edition/);
   assert.throws(() => capture(target, { ...data, title: '' }), /edition/);
 });
+test("a code titled by its state's own year is read when its address names the edition asked for", () => {
+  // North Carolina's 2024 fire code is the 2021 IFC, at `ifc-2021`: the title prints only 2024.
+  const url = 'https://up.codes/viewer/north_carolina/example-fire-code-2021/chapter/1/sample';
+  const C = {
+    ...target,
+    jurisdiction: 'north_carolina',
+    codeId: 'example-fire-code-2021',
+    edition: '2021',
+  };
+  const data = {
+    ...located(line('100.1 Example', true), line('Example text.')),
+    title: '2024 Example Fire Code',
+  };
+  const read = capture(C, data, url);
+  assert.equal(
+    read.note,
+    'The code’s title prints 2024, not 2021. Its address on the site, example-fire-code-2021, names ' +
+      'the 2021 edition asked for, and that names this pull in the library.',
+  );
+  assert.equal(read.tree.meta.edition, '2021');
+  assert.equal(read.tree.meta.headerLine.startsWith('2024 Example Fire Code'), true);
+  // The year the title prints is an edition too, with no note.
+  assert.equal(capture({ ...C, edition: '2024' }, data, url).note, undefined);
+  // Neither the title nor the address prints the year asked for: refused, saying what the title prints.
+  assert.throws(
+    () => capture({ ...C, edition: '2018' }, data, url),
+    /title prints 2024, not the 2018 edition asked for/,
+  );
+  // An address with no year names no edition.
+  const plain = 'https://up.codes/viewer/north_carolina/example-fire-code-1/chapter/1/sample';
+  assert.throws(
+    () => capture({ ...C, codeId: 'example-fire-code-1' }, data, plain),
+    /title prints 2024, not the 2021 edition asked for/,
+  );
+  // A number in the address that is not a year names nothing: NFPA 2001's code is filed by its last year.
+  const nfpa = 'https://up.codes/viewer/north_carolina/nfpa-2001-2022/chapter/1/sample';
+  assert.throws(
+    () => capture({ ...C, codeId: 'nfpa-2001-2022', edition: '2001' }, data, nfpa),
+    /edition/,
+  );
+});
 test("a state code's printed numbers are headings, kept as printed", () => {
   const W = { ...target, section: 'SPS381.01' };
   const data = located(

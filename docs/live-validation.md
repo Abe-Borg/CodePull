@@ -332,6 +332,21 @@ any state whose name is two words.
 | Approve and let one chapter run | It is saved, and the library shows the jurisdiction as NORTH CAROLINA |
 | A plain-language request: "the whole North Carolina fire code, latest edition" | The planner lists North Carolina's codes and drafts the plan without asking where the code is |
 
+## 23. A model code a state titles by its own year
+
+Added on 3 December 2026, after every chapter of North Carolina's fire code stopped with "The viewer
+does not display a code title matching this edition" (`upcodes@2.7.1`). The site keeps the code at
+`up.codes/viewer/north_carolina/ifc-2021`; its pages are thought to print North Carolina's own year,
+2024. Use North Carolina's fire code, or another model code a state titles by the year it adopted it.
+
+| Check | Expected |
+|---|---|
+| **Whole code**, the North Carolina fire code | The edition box is filled with 2021, the year in the address |
+| In the account window, on a chapter page | Note the year the code's name prints in the search box and in the window's title |
+| **Read the contents**, approve, and let three chapters run | Each is saved under 2021. Its note says the title prints the year you noted and that the address names 2021. Its PDF's header line starts with the code's name as the page prints it |
+| **Quick pull**, **Enter exact section**, a section of chapter 9, edition 2018 | Refused: the stop says the title prints the year you noted, not 2018 |
+| The same section, edition the year you noted | Saved under that year, with no note about the year |
+
 ## When something is wrong
 
 **Settings → Show advanced settings → Export diagnostics** saves a zip that shows what each run did:
