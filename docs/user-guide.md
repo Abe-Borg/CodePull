@@ -120,7 +120,9 @@ Open **New request** and choose **Quick pull**.
 
 1. Choose **Enter exact section**.
 2. Pick the **Jurisdiction** and the **Code** from the lists, or type their names as they appear in
-   the page address, for example `california` and `ca-electric-code-2022`.
+   the page address, for example `california` and `ca-electric-code-2022`. A state of two words is
+   joined by an underscore in the site's addresses (`north_carolina`, `new_york`). Picking it, or
+   typing its name (`North Carolina`), writes it that way for you.
 3. Enter the **Edition (year)** and the **Section**, for example `2022` and `695.3`.
 4. Leave **Scope** at *Whole section with its subsections* unless you want less. `695.4(B)` with
    *One subsection* asks for that subsection alone.
@@ -133,6 +135,10 @@ Open **New request** and choose **Quick pull**.
 
 The first time you pick a jurisdiction, the app reads the site's list of codes for it. That is one
 page load, so it waits its turn in the pacing.
+
+If the app says the site has no list of codes for a place you can see on UpCodes, open that list in
+the account window and look at its address. Type the part after `/codes/` as the jurisdiction, for
+example `north_carolina` from `up.codes/codes/north_carolina`.
 
 ### By page address
 

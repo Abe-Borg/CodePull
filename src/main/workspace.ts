@@ -2016,7 +2016,8 @@ export class Workspace implements Omit<Bridge, 'subscribe'> {
       .string()
       .trim()
       .toLowerCase()
-      .regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/)
+      // A place's words are joined by "_" on the site (`north_carolina`), a code's by "-".
+      .regex(/^[a-z0-9]+(?:[-_][a-z0-9]+)*$/)
       .parse(jurisdiction);
     const account = accountId ? this.store.accounts().find((a) => a.id === accountId) : undefined;
     // Reading the site's index is a page load: only in automated mode, with a usable account.

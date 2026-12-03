@@ -5,7 +5,7 @@ import { namedChapter } from '../catalog';
 
 export const ORIGIN = 'https://up.codes';
 export const HOME = ORIGIN + '/';
-export const ADAPTER_VERSION = 'upcodes@2.7.0';
+export const ADAPTER_VERSION = 'upcodes@2.7.1';
 export const allowedHosts = ['up.codes', 'www.up.codes'] as const;
 /**
  * Identity providers a user may be sent to while signing in by hand. Permitted only while the
@@ -138,6 +138,16 @@ export const isViewer = (url: string) => !!parseViewerURL(url);
 
 /** Short names as they appear in page addresses. Anything else never becomes part of an address. */
 export const isSlug = (value: string) => /^[a-z0-9]+(?:[-_][a-z0-9]+)*$/i.test(value);
+/**
+ * A place's name as the site's addresses write it: lower case, its words joined by "_"
+ * ("North Carolina" → `north_carolina`). A single hyphen is kept, as in a place named with one.
+ */
+export const placeSlug = (name: string) =>
+  name
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, (run) => (run === '-' ? '-' : '_'))
+    .replace(/^[-_]+|[-_]+$/g, '');
 function part(value: string, what: string, pattern?: RegExp): string {
   if (!(pattern ? pattern.test(value) : isSlug(value)))
     throw new Error('“' + String(value).slice(0, 60) + '” is not a ' + what + ' as the site writes it.');

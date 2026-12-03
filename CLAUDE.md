@@ -225,6 +225,11 @@ original plan and any signed-in notes stay out of the repository (see `.gitignor
   capitals, so a sentence never reaches diagnostics. A model code's name in front ("IBC 903.2") is
   not part of the number (`MODEL_CODE_NAME`). A code title that prints no year is read, and the
   pull's note says the year is the user's; one that prints another year is still refused.
+- **A place's words are joined by `_` in the site's addresses, a code's by `-`.** North Carolina's
+  list is `/codes/north_carolina` (the owner's address, 3 December 2026); `/codes/north-carolina`
+  is no page. A listed place's slug comes from `placeSlug` (`src/sites/upcodes/urls.ts`), and a
+  name or any spelling of one resolves to it through `jurisdictionSlug`. Never build a place's
+  address part with `slugify`, which is for code names.
 - **A contents entry with no link has no page.** `TocChapter.unlinked` entries live only in the
   catalog's `listing` and in a whole code's record as gaps. Never turn one into an address.
 - **Screenshot fallback:** Claude's tools there are pointing tools only (`src/agent/visual.ts`). Any

@@ -34,7 +34,13 @@ export const blankTarget = (): Target => ({
 });
 // The browser compiles a pattern with the `v` flag, where a literal hyphen in a class is escaped.
 const slugPattern = '[A-Za-z0-9]+([_\\-][A-Za-z0-9]+)*';
-const catalogSlug = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+const catalogSlug = /^[a-z0-9]+(?:[-_][a-z0-9]+)*$/;
+/** A place's name or address part with its words apart: "North Carolina", "north_carolina". */
+const placeWords = (s: string) =>
+  s
+    .trim()
+    .toLowerCase()
+    .replace(/[\s_-]+/g, ' ');
 const noCodes: CatalogCode[] = [];
 
 /**
@@ -94,10 +100,13 @@ export function TargetFields({
   const placeName = place?.name ?? value.jurisdiction.trim();
   const listed = usable && codes.slug === slug ? codes.list : noCodes;
   const code = listed.find((c) => c.codeId === value.codeId.trim().toLowerCase());
-  // A name picked or typed in full becomes the slug the site uses, whenever the lists arrive.
+  // A name picked or typed in full becomes the slug the site uses, whenever the lists arrive. So
+  // does an address part written with other separators ("north-carolina" is `north_carolina`).
   useEffect(() => {
-    const typed = value.jurisdiction.trim().toLowerCase();
-    const named = jurisdictions.find((j) => j.name.toLowerCase() === typed);
+    const typed = placeWords(value.jurisdiction);
+    const named = jurisdictions.find(
+      (j) => placeWords(j.name) === typed || placeWords(j.slug) === typed,
+    );
     if (named && named.slug !== value.jurisdiction) change({ jurisdiction: named.slug });
   }, [jurisdictions, value.jurisdiction]);
   // The code whose edition was last filled in, so a code that was already there keeps its edition.

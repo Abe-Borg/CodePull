@@ -384,6 +384,11 @@ export interface SiteAdapter {
   refusedDestination(url: string): BlockReason;
   parseViewerURL(url: string): ViewerIdentity | null;
   listJurisdictions(): JurisdictionInfo[];
+  /**
+   * Pure. A place the site does not list, written as its addresses write a place's name. Used only
+   * when a name matches nothing `listJurisdictions` returns.
+   */
+  placeSlug(name: string): string;
   /** Pure. Ordered candidates; the first is preferred. */
   resolveUrl(target: CaptureTarget, known: CatalogView): ResolvedUrl[];
 

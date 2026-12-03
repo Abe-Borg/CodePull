@@ -1082,6 +1082,14 @@ where `<n>` is the number of the last update the old version applied. Things to 
   [When a pull needs attention](#when-a-pull-needs-attention).
 - **A section that exists is "not found".** Start a new request with the page address pasted in. The
   app remembers which chapter held it.
+- **The site "has no list of codes" for a place it does list.** The app reads a place's codes from
+  `up.codes/codes/<place>`, with the place's words joined by an underscore as the site writes them:
+  `north_carolina`, `new_york`, `west_virginia`. Every state of two words is written that way when you
+  pick it or name it. Until the UpCodes module `upcodes@2.7.1`, they were joined by a hyphen
+  (`north-carolina`), a page the site does not have, so no code of New Hampshire, New Jersey,
+  New Mexico, New York, North Carolina, North Dakota, Rhode Island, South Carolina, South Dakota or
+  West Virginia could be found. For a city or county the app does not list, open its list of codes in the account
+  window and type the part of the address after `/codes/` as the jurisdiction.
 - **The text of a pull is wrong.** Do not use it. In **Accounts**, with that account's window on the
   page, choose **Save page outline**. It saves the page's structure with no text in it. Then use
   **Settings → Show advanced settings → Export diagnostics**. Those two files show a developer what the reader saw.

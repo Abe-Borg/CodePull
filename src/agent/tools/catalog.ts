@@ -8,7 +8,9 @@ export const listSiteCodes = defineTool({
     'List the codes and editions a site offers for a jurisdiction, with their titles as printed. Uses a cached catalog. When the catalog is missing or stale it loads the site index once, which needs an account_id and counts as a page load. Call this when resolve_code says the catalog for a jurisdiction is missing, or to offer the user real editions to choose from.',
   schema: z.strictObject({
     site_id: handle,
-    jurisdiction: handle.describe("State or place slug, e.g. 'california', 'wyoming'."),
+    jurisdiction: handle.describe(
+      "State or place, by name or as the site's address writes it, e.g. 'California', 'north_carolina'.",
+    ),
     account_id: handle.optional(),
     refresh: z.boolean().default(false),
   }),

@@ -557,6 +557,15 @@ async function exercise() {
     );
     await ws.pause(false);
 
+    // A place of two words: its list of codes is read from the address the site uses for it,
+    // `/codes/north_carolina`, never `/codes/north-carolina`, a page the site does not have.
+    const carolinaFrom = b.state.requests.length;
+    assert.deepEqual(
+      (await ws.catalog('codes', 'north_carolina', B.id, true)).map((c) => [c.jurisdiction, c.codeId]),
+      [['north_carolina', 'example-state-fire-code-2024']],
+    );
+    assert.deepEqual(b.state.requests.slice(carolinaFrom), ['/codes/north_carolina']);
+
     // When the user opens an account's window, whatever was using that account stops at once
     // and waits. Nothing else touches the page until they choose Done.
     let taken;

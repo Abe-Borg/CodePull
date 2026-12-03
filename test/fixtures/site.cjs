@@ -107,6 +107,13 @@ const codesCalifornia = page(
    <li><a href="/viewer/california/example-building-code-2022">Example Building Code 2022</a></li>
    <li><a href="/pricing">Upgrade your plan</a></li></ul></main>${footer}`,
 );
+// A place of two words: the site joins them with "_" in its addresses (`/codes/north_carolina`).
+const stateFire = '/viewer/north_carolina/example-state-fire-code-2024';
+const codesNorthCarolina = page(
+  'North Carolina Codes | UpCodes',
+  `${chrome('codes')}<main><h1>North Carolina Codes</h1><ul>
+   <li><a href="${stateFire}">Example State Fire Code 2024</a> <span>Adopts With Amendments</span></li></ul></main>${footer}`,
+);
 const codesColorado = page(
   'Colorado Codes | UpCodes',
   `${chrome('codes')}<main><h1>Colorado Codes</h1><ul>
@@ -736,6 +743,7 @@ function createSite() {
     '/home': home,
     '/codes/california': codesCalifornia,
     '/codes/colorado': codesColorado,
+    '/codes/north_carolina': codesNorthCarolina,
     [electrical]: electricalRoot,
     [fire]: fireRoot,
     [chapter1]: chapterOne,
