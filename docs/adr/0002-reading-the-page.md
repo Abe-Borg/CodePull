@@ -432,6 +432,48 @@ Rejected:
   on the page. The owner wants the code pulled and labelled ([decision 3](0003-documents.md)), and the
   address makes this case certain; a year that nothing on the page or in its address prints is not.
 
+## Text Chromium does not select
+
+Added 3 December 2026. A whole-code pull of North Carolina's mechanical code (`imc-2021`,
+`upcodes@2.7.2`) saved chapters 1 to 5 and 7 to 15, and stopped chapter 6 twice with "The page text
+and the captured text differ". Both times the page loaded, scrolled to its end, and the reader read
+the same 427 lines with no signal; the comparison with Chromium's own account then failed. The
+diagnostics said nothing about where, so the cause was looked for in Chromium itself, with invented
+pages. Four things make the two accounts differ while the reader drops nothing:
+
+| On the page | The reader's account | Chromium's selection |
+|---|---|---|
+| Text in a table cell marked `user-select: none` (a note letter, a control) | Counted: the cell's text is its `innerText` | Left out |
+| An equation's source in an `annotation` | Counted: the equation's `textContent` | Left out: it is never drawn |
+| The body of a closed `details` element, or what `content-visibility: hidden` skips | Read as running text | Left out |
+| The default text of a `textarea` | Read as running text | Left out |
+
+Which of these chapter 6 has is not known. The decision:
+
+- **The comparison counts what Chromium would select.** A table's part of the reader's account is now
+  its cells' selectable, drawn text, as running text's already was; the cells keep every character
+  they print. An equation's part is the text it draws, without its annotation. The tree, the
+  documents and their checks are unchanged.
+- **Hidden content still stops the pull.** A closed `details` element may hold code text a person
+  would open. Leaving it out of both accounts would make the check pass and the document silently
+  short, which rule 3 forbids. Reading it would print text the page does not show. Neither is
+  chosen; the stop stands until a page that has one is seen.
+- **A difference says where, never what** (`TextDiffers`, `src/sites/adapter.ts`). The stop's message,
+  the `job.blocked` log line (`differs`) and `SUMMARY.md` name the part of the unit where the two
+  first differ, what it was read from (running text, a table, an icon, a picture, an equation, a
+  media element), how far in, the two characters by kind (letter, digit, a code point, or the end)
+  and both lengths. "The page has end, the reader letter" says the reader counted text that Chromium
+  does not select; the other way round says the reader missed text.
+
+Not seen live, and in [the checklist](../live-validation.md): what chapter 6 of the North Carolina
+mechanical code holds at the place the next stop names, if it stops again.
+
+Rejected:
+
+- **Dropping or loosening the comparison.** It is what catches the reader skipping or repeating text.
+- **Comparing Chromium's account with itself.** Reading a table's text through a selection would make
+  the check pass by construction and catch nothing in tables.
+
 ## Rejected
 
 - **Asking a model to transcribe or "clean" the text.** Forbidden by the first rule of the product.

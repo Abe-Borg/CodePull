@@ -13,6 +13,7 @@ import { Catalog, namedChapter } from '../src/sites/catalog';
 import { savedAs } from '../src/pull/pull-service';
 import type { Target } from '../src/shared/bridge';
 import { upcodes } from '../src/sites/upcodes/adapter';
+import { TextDiffers } from '../src/sites/adapter';
 import {
   anchorFor,
   codesIndexUrl,
@@ -131,6 +132,39 @@ test('rule_R2_gap_not_filled: the reader and Chromium must agree on every charac
   assert.throws(() => capture({ ...target, edition: '2020' }, data), /edition/);
   assert.throws(() => capture({ ...target, jurisdiction: 'wyoming' }, data), /different/);
   assert.throws(() => buildCapture(null, target, data, 'test@1'), /different/);
+});
+test('rule_R2_gap_not_filled: a difference says where, never what', () => {
+  // The reader read a table cell's word that Chromium's account does not hold.
+  const data: DomCapture = {
+    ...located(line('100.1 Example', true), line('Printed words.')),
+    coverage: ['100.1 Example', 'Printed words.', 'Cell Secret 12'],
+    coverageKinds: ['text', 'text', 'table'],
+    selection: '100.1 Example\nPrinted words.\nCell 12',
+  };
+  let error: unknown;
+  assert.throws(() => {
+    try {
+      capture(target, data);
+    } catch (e) {
+      error = e;
+      throw e;
+    }
+  }, /page text and the captured text differ/);
+  assert.ok(error instanceof TextDiffers);
+  assert.equal(error.reason, 'layout_changed');
+  assert.deepEqual(error.where, {
+    part: 3,
+    parts: 3,
+    kind: 'table',
+    at: 'Printed words.'.replace(/ /g, '').length + '100.1Example'.length + 'Cell'.length,
+    page: 'digit',
+    reader: 'letter',
+    pageCharacters: '100.1examplePrintedwords.cell12'.length,
+    readerCharacters: '100.1examplePrintedwords.cellsecret12'.length,
+  });
+  assert.match(error.message, /part 3 of 3 \(a table\)/);
+  // No word of the text is repeated.
+  assert.doesNotMatch(JSON.stringify(error.where) + error.message, /Secret|Printed|Cell/i);
 });
 test('rule_R4_whole_section_default: every subsection through to the next peer', () => {
   const data = page(

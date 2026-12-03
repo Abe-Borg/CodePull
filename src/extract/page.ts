@@ -75,6 +75,11 @@ export interface DomCapture {
   selection: string;
   /** The reader's own account of that range, block by block, including text it set aside. */
   coverage: string[];
+  /**
+   * What each `coverage` entry was read from: text, table, icon, picture, equation or media. It
+   * lets a failed comparison say where it failed without repeating any text.
+   */
+  coverageKinds?: CoverageKind[];
   title: string;
   chapter?: string;
   article?: string;
@@ -94,6 +99,7 @@ export interface DomCapture {
   signals?: string[];
   outline?: OutlineEntry[];
 }
+export type CoverageKind = 'text' | 'table' | 'icon' | 'picture' | 'equation' | 'media';
 export interface LocateSpec {
   /** Canonical section number such as 695.3, or the article or chapter designation. */
   section: string;
@@ -533,6 +539,13 @@ export function domKit() {
   function collect(root: Element, range: Range | null) {
     const blocks: Block[] = [];
     const coverage: string[] = [];
+    const kinds: CoverageKind[] = [];
+    const cover = (kind: CoverageKind, ...texts: string[]) => {
+      for (const t of texts) {
+        coverage.push(t);
+        kinds.push(kind);
+      }
+    };
     const markedItems = new WeakSet<Element>();
     let nodeCount = 0;
     let group: {
@@ -618,7 +631,7 @@ export function domKit() {
       }
       text = text.replace(/ +$/, '');
       const cov = coverage.length;
-      coverage.push(full);
+      cover('text', full);
       if (!text || CHROME_LABEL.test(text)) return;
       for (const s of spans) s.end = Math.min(s.end, text.length);
       for (const s of links) s.end = Math.min(s.end, text.length);
@@ -749,12 +762,20 @@ export function domKit() {
         el.getAttribute('role') === 'presentation' ||
         (!loading && r.width <= 40 && r.height <= 40);
       // An equation's characters are selectable text: Chromium reports them, so the reader does too.
+      // Only those it draws: the source an equation keeps in an annotation is never shown.
       const equation = el.matches('math,[role=math]');
-      const own = equation ? (el.textContent ?? '') : svgText;
+      const own = equation ? selectableText(el) : svgText;
+      const kind: CoverageKind = icon
+        ? 'icon'
+        : equation
+          ? 'equation'
+          : el.matches(PICTURE)
+            ? 'picture'
+            : 'media';
       if (icon) {
         if (own.trim()) {
           flush();
-          coverage.push(own);
+          cover(kind, own);
         }
         return;
       }
@@ -770,7 +791,7 @@ export function domKit() {
             'A picture on the page had not finished loading when the section was read. Compare it with the source.',
           cov: coverage.length,
         });
-        coverage.push(own);
+        cover(kind, own);
         return;
       }
       const label = equation ? 'equation' : el.localName;
@@ -791,7 +812,32 @@ export function domKit() {
         }),
         cov: coverage.length,
       });
-      coverage.push(own);
+      cover(kind, own);
+    }
+
+    /**
+     * The text Chromium would select in `el`: what it draws, without text the page marks as not
+     * selectable (`user-select: none`). A table keeps such text where the page prints it, but a
+     * selection never holds it, so the comparison with Chromium's account must leave it out too.
+     */
+    function selectableText(el: Element): string {
+      let text = '';
+      const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+      while (walker.nextNode()) {
+        const node = walker.currentNode as Text;
+        const parent = node.parentElement;
+        if (!parent || parent.closest('script,style,template,noscript')) continue;
+        const style = cs(parent);
+        if (style.visibility !== 'visible' || style.userSelect === 'none' || !textRendered(node))
+          continue;
+        // What a page keeps but does not show: the body of a closed details element, and what
+        // content-visibility: hidden skips. innerText leaves it out, and so does a selection.
+        if (style.contentVisibility === 'hidden') continue;
+        if (parent.localName === 'details' && !(parent as HTMLDetailsElement).open) continue;
+        if (parent.getClientRects().length && parent.checkVisibility?.() === false) continue;
+        text += ' ' + transform(node.data, style.textTransform);
+      }
+      return text;
     }
 
     /** A cell's text with its formatting runs: superscripts, subscripts, italic and bold. */
@@ -859,7 +905,7 @@ export function domKit() {
           return r.width > 40 || r.height > 40;
         });
       if (nested) {
-        coverage.push(inner(el));
+        cover('table', selectableText(el));
         blocks.push({
           kind: 'gap',
           el,
@@ -881,11 +927,15 @@ export function domKit() {
         covEnd: cov,
       };
       const shown = (x: Element) => cs(x).display !== 'none' && cs(x).visibility === 'visible';
+      // The cells' selectable text, row by row, for the comparison with Chromium's own account.
+      // What is kept is `raw`, every character the cells print.
+      const covered: string[] = [];
       if (el.caption && shown(el.caption)) {
         const caption = norm(strip(inner(el.caption)));
         if (caption) {
           block.caption = caption;
           block.raw.push(caption);
+          covered.push(selectableText(el.caption));
         }
       }
       for (const row of Array.from(el.rows).filter(shown)) {
@@ -906,8 +956,9 @@ export function domKit() {
         });
         (row.parentElement?.tagName === 'THEAD' ? block.header : block.rows).push(values);
         block.raw.push(values.map((c) => c.text).join(' '));
+        covered.push(cells.map(selectableText).join(' '));
       }
-      coverage.push(...block.raw);
+      cover('table', ...covered);
       block.covEnd = coverage.length;
       blocks.push(block);
     }
@@ -993,7 +1044,7 @@ export function domKit() {
     }
     visit(root);
     flush();
-    return { blocks, coverage };
+    return { blocks, coverage, kinds };
   }
 
   interface Heading {
@@ -1430,7 +1481,7 @@ export function readLocated(
   pageComplete = false,
 ): DomCapture | PageError {
   const root = document.body;
-  const { blocks, coverage } = kit.collect(root, null);
+  const { blocks, coverage, kinds } = kit.collect(root, null);
   const place = kit.locate(blocks, spec);
   if ('error' in place)
     return {
@@ -1513,6 +1564,7 @@ export function readLocated(
     lines: kit.serialize(part),
     selection: kit.visibleText(range),
     coverage: coverage.slice(covStart, covEnd),
+    coverageKinds: kinds.slice(covStart, covEnd),
     title: meta.title,
     chapter: meta.chapter,
     article: meta.article,
@@ -1562,7 +1614,7 @@ export function readSelection(
       : range.commonAncestorContainer.parentElement!;
   if (root.closest('form,input,textarea,[contenteditable=true]'))
     return { error: 'invalid', message: 'Select the code text in the viewer.' };
-  const { blocks, coverage } = kit.collect(root, range);
+  const { blocks, coverage, kinds } = kit.collect(root, range);
   const texts = blocks.filter((b) => b.kind === 'text');
   for (const b of [texts[0], texts[texts.length - 1]]) {
     if (
@@ -1632,6 +1684,7 @@ export function readSelection(
     lines: kit.serialize(blocks),
     selection: selectedText,
     coverage,
+    coverageKinds: kinds,
     title: meta.title,
     chapter:
       labels.filter((t) => /^(?:Chapter|Appendix|Annex)\s+[\w.-]+\b/i.test(t)).pop() ?? meta.chapter,

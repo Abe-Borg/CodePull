@@ -347,6 +347,19 @@ does not display a code title matching this edition" (`upcodes@2.7.1`). The site
 | **Quick pull**, **Enter exact section**, a section of chapter 9, edition 2018 | Refused: the stop says the title prints the year you noted, not 2018 |
 | The same section, edition the year you noted | Saved under that year, with no note about the year |
 
+## 24. Text Chromium does not select
+
+Added on 3 December 2026, after chapter 6 of North Carolina's mechanical code (`imc-2021`) stopped
+twice with "The page text and the captured text differ" (`upcodes@2.7.2`) while chapters 1 to 5 and
+7 to 15 were saved. From `upcodes@2.7.3` text a table cell prints but marks as not selectable, and an
+equation's hidden source, no longer stop a pull, and the stop says where the difference is.
+
+| Check | Expected |
+|---|---|
+| **Retry** chapter 6 of the North Carolina mechanical code | Saved. Its tables keep every character the page prints, note letters included |
+| If it stops again | The message names a part of the chapter, its kind (running text, a table, …), how far in, and the two characters by kind. Export diagnostics: `SUMMARY.md` shows the same beside the pull, and `logs.jsonl` has it under `differs` |
+| In the account window, at that place on the page | Note whether it is a collapsed box (an arrow or "Show more" that opens text), a box to type in, or something else. Send that with the diagnostics, without the code text |
+
 ## When something is wrong
 
 **Settings → Show advanced settings → Export diagnostics** saves a zip that shows what each run did:
@@ -363,7 +376,7 @@ The usual causes, and where the fix goes:
 |---|---|---|
 | "Not printed on the page" for a section that is there | Headings printed in a way the reader does not treat as headings | `headingOf` in `src/extract/page.ts` |
 | Text from site controls in a pull | A control the reader did not recognize | The chrome rules at the top of `src/extract/page.ts` |
-| "The page text and the captured text differ" | The reader and Chromium disagree about what is visible | Compare the two in a debugger; usually hidden or generated text |
+| "The page text and the captured text differ" | The reader and Chromium disagree about what is visible | The message and `differs` in the log name the part, its kind and the two characters. "The page has end, the reader letter" is text the reader counted that Chromium does not select: a collapsed box, a text box, or hidden text. See [decision 2](adr/0002-reading-the-page.md#text-chromium-does-not-select) |
 | Signed in, but the app says "unknown" | The site's signed-in page changed | `src/sites/upcodes/session.ts` |
 | Wrong chapter opened first | The numbering convention does not hold for this code | Nothing to fix: the app reads the contents and remembers. Or paste the address once |
 | Site clutter in a pull, or code text missing near a shaded box | The in-section chrome rules matched too little or too much | `chromeBox` in `src/extract/page.ts` |

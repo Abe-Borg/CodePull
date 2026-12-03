@@ -412,11 +412,25 @@ const hyphenSection = `
     <tbody><tr><td>Place&shy;holder assem&shy;bly</td><td>Unsepa&shy;rated&#8203;sample&#8288;rooms</td>
       <td>Compart&shy;mented sample rooms</td><td>Incom&shy;bustible</td><td>Unpro&shy;tected&#8206;</td></tr></tbody></table>
   <p>Sample text after the hyphen samples.</p>`;
+// Text the page prints but marks as not selectable: a table's note letters, set with
+// user-select: none. Chromium's own account of the page leaves them out; the cells keep them. And
+// an equation that keeps its source in an annotation, which is never drawn.
+const unselectableSection = `
+  <h2 id="201.14">201.14 Sample Unselectable Marks</h2>
+  <p>Sample notes are marked in the table.</p>
+  <table><caption>Table 201.14 Sample Gauges</caption>
+    <thead><tr><th>Sample diameter<span class="note-mark">a</span></th><th>Sample gauge</th></tr></thead>
+    <tbody><tr><td>Up to 12<span class="note-mark">b</span></td><td>30</td></tr>
+      <tr><td>Over 12</td><td>28</td></tr></tbody></table>
+  <p>The sample ratio is:</p>
+  <math display="block" style="font-size:28px"><semantics><mrow><mi>R</mi><mo>=</mo><mfrac><mi>C</mi><mi>D</mi></mfrac></mrow><annotation encoding="application/x-tex">R = \\frac{C}{D} placeholder source</annotation></semantics></math>
+  <p>Sample text after the marks.</p>`;
 const mechanicalTwo = mechanicalPage(
   'Chapter 2 Formatting Samples',
-  `<h1>Chapter 2 Formatting Samples</h1>${formattingSections}${chromeSection}${tableSection}${figureSection}${reviewSection}${alignSection}${hyphenSection}
+  `<h1>Chapter 2 Formatting Samples</h1>${formattingSections}${chromeSection}${tableSection}${figureSection}${reviewSection}${alignSection}${hyphenSection}${unselectableSection}
    <h2 id="201.99">201.99 Sample Closing</h2><p>This placeholder section closes the samples.</p>`,
-  formattingStyles + 'th.mid{text-align:revert}',
+  formattingStyles +
+    'th.mid{text-align:revert}.note-mark{user-select:none;vertical-align:super;font-size:smaller}',
 );
 // The heading sits in a box of its own and the text in the next one. Nothing below the heading
 // is numbered, and a line of the site's own follows the text in a third box.

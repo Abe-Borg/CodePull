@@ -1939,6 +1939,21 @@ check(
 );
 
 check(
+  'unselectable marks: a table cell keeps what it prints, and an equation’s source is not compared',
+  async () => {
+    // Chromium's own account of the page leaves out text marked user-select: none, and never
+    // draws an equation's annotation. Neither is a difference between the reader and the page.
+    const { tree, capture, result } = await pull(site.mech2, '201.14');
+    const table = tree.blocks.find((b) => b.type === 'table');
+    const cells = [...table.header, ...table.rows].flat().map((c) => c.text);
+    assert.deepEqual(cells, ['Sample diametera', 'Sample gauge', 'Up to 12b', '30', 'Over 12', '28']);
+    assert.ok(tree.blocks.some((b) => b.type === 'image' && b.kind === 'equation'));
+    assert.ok(!capture.rawLines.some((l) => /placeholder source|frac/.test(l)));
+    assert.equal(result.report.checks.V2.ok && result.report.checks.V3.ok, true);
+  },
+);
+
+check(
   'hidden characters: a tree read before they were left out still prints and verifies, with no hyphen at a line end',
   async () => {
     // Five narrow columns: every long word must break, and each may break at its soft hyphens.

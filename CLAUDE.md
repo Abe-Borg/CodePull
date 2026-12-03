@@ -168,6 +168,13 @@ original plan and any signed-in notes stay out of the repository (see `.gitignor
   `test/document.test.ts` checks they match. Every text the reader keeps goes through it, table
   cells and captions included, and so does every text a renderer prints. Never add a visible
   character to it, or a mark that turns text from right to left.
+- **The reader's account is compared with Chromium's selection, letter for letter.** Its
+  `coverage` holds what Chromium would select: running text without `user-select: none` pieces, a
+  table's cells and an equation through `selectableText`. What is kept may hold more (a cell keeps a
+  note letter it prints but marks unselectable). Never build `coverage` from a selection: the check
+  would pass by construction. Never leave hidden content (a closed `details`) out of both to make it
+  pass: the document would be silently short. A difference throws `TextDiffers`, which says where
+  (part, kind, characters by kind), never what.
 - **The PDF is read a second way only for table cells cut across pages** (`readSplitRows`), and
   only after the plain reading failed. A cell left unfinished goes on at the top of the next page,
   and of every page after until it is finished: a page that holds none of it is refused, so no

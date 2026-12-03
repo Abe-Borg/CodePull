@@ -100,6 +100,34 @@ export class BlockedError extends Error {
     this.name = 'BlockedError';
   }
 }
+/**
+ * The page's text as Chromium reports it and as the reader read it differ. `where` says where they
+ * first differ, by position, the kind of content and the kind of character only, never the text.
+ */
+export interface TextDifference {
+  /** The part of the unit the difference falls in, counted from 1, and how many parts there are. */
+  part: number;
+  parts: number;
+  /** What that part was read from: text, table, icon, picture, equation or media. */
+  kind: string;
+  /** Letters and digits into the unit (spaces are not counted) where the two first differ. */
+  at: number;
+  /** The character there in Chromium's account and in the reader's: letter, digit, U+… or end. */
+  page: string;
+  reader: string;
+  /** How many characters, spaces left out, each account holds. */
+  pageCharacters: number;
+  readerCharacters: number;
+}
+export class TextDiffers extends BlockedError {
+  constructor(
+    message: string,
+    public readonly where: TextDifference,
+  ) {
+    super('layout_changed', message);
+    this.name = 'TextDiffers';
+  }
+}
 /** Capture by hand found nothing highlighted. The caller may read the section from the open page instead. */
 export class NoSelection extends BlockedError {
   constructor(message: string) {
