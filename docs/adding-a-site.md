@@ -36,7 +36,8 @@ Split it the way the UpCodes module is split.
 | `forbiddenUrlPatterns`, `permittedNavigation` | Purchase, trial and sign-up addresses must be refused in every mode, including when encoded |
 | `parseViewerURL` | Jurisdiction, code, chapter and anchor from an address. Query strings are never kept |
 | `resolveUrl` | Pure. Candidate chapter pages for a target from what the catalog knows, best first. Loads nothing |
-| `listJurisdictions`, `listCodes`, `readToc` | The site's index and a code's contents. One page load each. Results are cached for a week |
+| `listJurisdictions`, `listCodes`, `readToc` | The site's index and a code's contents. One page load each. Results are cached for a week. A listed place's `slug` is its address part exactly as the site writes it (UpCodes joins words with `_`: `north_carolina`) |
+| `placeSlug` | Pure. A place the site does not list, written as the site's addresses write a place's name. Used only when a name matches no listed place |
 | `checkSession`, `detectBlocked` | Read-only. Conservative: "unknown" is a valid answer |
 | `openSection` | Navigate through `ctx.driver` (which paces every load), wait for the page to render, and throw `BlockedError` on a stop state. Reuse a chapter that is already loaded |
 | `extractPageMeta` | Identity of the loaded page: code, edition, title, adoption statement, heading outline |

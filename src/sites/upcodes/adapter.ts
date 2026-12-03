@@ -53,6 +53,7 @@ import {
   permittedAutomated,
   permittedNavigation,
   permittedSignIn,
+  placeSlug,
   refusedDestination,
   resolveUrl,
   splitSection,
@@ -487,9 +488,12 @@ export const upcodes: SiteAdapter = Object.freeze({
   findCrossReferences,
   resolveUrl,
   listJurisdictions: () => [
-    ...states.map((name) => ({ slug: name.toLowerCase().replace(/ /g, '-'), name })),
+    // The site joins the words of a place with "_": its list of North Carolina's codes is
+    // `/codes/north_carolina` (the owner's address, 3 December 2026). A hyphen finds no page.
+    ...states.map((name) => ({ slug: placeSlug(name), name })),
     { slug: 'nfpa', name: 'NFPA model codes' },
   ],
+  placeSlug,
 
   async listCodes(ctx: PageCtx, jurisdiction: string): Promise<CodeInfo[]> {
     await openPlain(ctx, codesIndexUrl(jurisdiction));

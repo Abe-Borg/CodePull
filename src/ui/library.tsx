@@ -55,8 +55,11 @@ import {
   sectionLabel,
 } from './format';
 
-/** A jurisdiction as the library shows it: in capitals. The stored short name is unchanged. */
-const place = (jurisdiction: string) => jurisdiction.toUpperCase();
+/**
+ * A jurisdiction as the library shows it: in capitals, its words apart (NORTH CAROLINA for
+ * `north_carolina`). The stored short name is unchanged.
+ */
+const place = (jurisdiction: string) => jurisdiction.replace(/_/g, ' ').toUpperCase();
 
 function isStale(p: Pull, days: number) {
   return days > 0 && (Date.now() - Date.parse(p.pulledAt)) / 86400000 > days;

@@ -6,7 +6,7 @@ import { Pacing, scrollBudget, type Clock } from '../src/browser/pacing';
 import { buildCapture, headerLine } from '../src/extract/build-tree';
 import type { DomCapture, VisibleLine } from '../src/extract/page';
 import { Store } from '../src/db/store';
-import { parseExact, resolveTargets } from '../src/main/resolver';
+import { jurisdictionSlug, parseExact, resolveTargets } from '../src/main/resolver';
 import { defaultSettings, section } from '../src/shared/validation';
 import { canonicalSection } from '../src/shared/section';
 import { Catalog, namedChapter } from '../src/sites/catalog';
@@ -15,8 +15,10 @@ import type { Target } from '../src/shared/bridge';
 import { upcodes } from '../src/sites/upcodes/adapter';
 import {
   anchorFor,
+  codesIndexUrl,
   conventionChapter,
   parseViewerURL,
+  permittedAutomated,
   permittedNavigation,
   resolveUrl,
   splitSection,
@@ -743,6 +745,77 @@ test('exact requests resolve without a model, and ambiguous ones do not', () => 
     const hits = catalog.search('upcodes', 'sprinkler supervision', { jurisdiction: 'wyoming' });
     assert.equal(hits[0]?.section, '903.4');
     assert.equal(source?.jurisdiction, 'california');
+  } finally {
+    db.db.close();
+  }
+});
+test("a place of two words is named as the site's addresses write it, joined by an underscore", () => {
+  // The owner's address for North Carolina's codes (3 December 2026): `/codes/north_carolina`.
+  // `/codes/north-carolina` is a page the site does not have.
+  const states = upcodes.listJurisdictions();
+  assert.equal(states.find((j) => j.name === 'North Carolina')?.slug, 'north_carolina');
+  for (const [name, slug] of [
+    ['New Hampshire', 'new_hampshire'],
+    ['New York', 'new_york'],
+    ['Rhode Island', 'rhode_island'],
+    ['West Virginia', 'west_virginia'],
+    ['California', 'california'],
+  ])
+    assert.equal(states.find((j) => j.name === name)?.slug, slug, name);
+  assert.ok(
+    states.every((j) => !j.slug.includes('-')),
+    'no listed place is joined by a hyphen',
+  );
+  for (const asked of [
+    'North Carolina',
+    'north carolina',
+    'north-carolina',
+    'north_carolina',
+    ' NORTH CAROLINA ',
+  ])
+    assert.equal(jurisdictionSlug(upcodes, asked), 'north_carolina', asked);
+  assert.equal(jurisdictionSlug(upcodes, 'Wyoming'), 'wyoming');
+  // A place the app does not list is written the same way, and stays a short name.
+  assert.equal(jurisdictionSlug(upcodes, 'New York City'), 'new_york_city');
+  assert.equal(jurisdictionSlug(upcodes, 'St. Louis County'), 'st_louis_county');
+  assert.equal(jurisdictionSlug(upcodes, 'winston-salem'), 'winston-salem');
+  assert.equal(codesIndexUrl('north_carolina'), 'https://up.codes/codes/north_carolina');
+  assert.equal(permittedAutomated(codesIndexUrl('north_carolina')), true);
+  const viewer = 'https://up.codes/viewer/north_carolina/example-state-fire-code-2024';
+  assert.equal(permittedAutomated(viewer), true);
+  assert.equal(parseViewerURL(viewer)?.jurisdiction, 'north_carolina');
+  // A code listed for North Carolina resolves when the place is named in any of those ways.
+  const db = new Store(':memory:', path.resolve('src/db/migrations'));
+  try {
+    const catalog = new Catalog(db);
+    const deps = { catalog, store: db, adapter: upcodes };
+    catalog.saveCodes('upcodes', 'north_carolina', [
+      {
+        jurisdiction: 'north_carolina',
+        codeId: 'example-state-fire-code-2024',
+        title: 'Example State Fire Code 2024',
+        edition: '2024',
+      },
+    ]);
+    for (const asked of ['North Carolina', 'north-carolina'])
+      assert.equal(
+        resolveTargets(
+          {
+            codeName: 'Example State Fire Code',
+            edition: '2024',
+            jurisdiction: asked,
+            section: '1',
+            scope: 'chapter',
+          },
+          deps,
+        ).matches[0]?.target.jurisdiction,
+        'north_carolina',
+        asked,
+      );
+    assert.equal(
+      parseExact('North Carolina Example State Fire Code 2024 903.4', deps)?.target.jurisdiction,
+      'north_carolina',
+    );
   } finally {
     db.db.close();
   }

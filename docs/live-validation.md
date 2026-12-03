@@ -318,6 +318,20 @@ plumbing code, or another state's own code numbered with a word in front.
 | The library | The pulls are named "Chapter SPS 381" and "§ SPS 382.20" and, ticked and combined, go in chapter order with each appendix after its chapter |
 | Type the request `IBC 903.2` as a section | Refused with "Enter the section number without the code's name" |
 
+## 22. A state of two words
+
+Added on 3 December 2026, after North Carolina's fire code could not be found: the app asked for
+`/codes/north-carolina`, and the site's list is at `/codes/north_carolina`. Use North Carolina, or
+any state whose name is two words.
+
+| Check | Expected |
+|---|---|
+| **Enter exact section**, type `North Carolina` as the jurisdiction | It becomes `north_carolina` |
+| **Read the list from UpCodes** | The list of North Carolina's codes arrives. Each code's page address, copied from the account window, starts `up.codes/viewer/north_carolina/`. If it starts any other way, note the part after `/viewer/` |
+| **Whole code**, the North Carolina fire code, **Read the contents** | The plan lists every chapter and appendix |
+| Approve and let one chapter run | It is saved, and the library shows the jurisdiction as NORTH CAROLINA |
+| A plain-language request: "the whole North Carolina fire code, latest edition" | The planner lists North Carolina's codes and drafts the plan without asking where the code is |
+
 ## When something is wrong
 
 **Settings → Show advanced settings → Export diagnostics** saves a zip that shows what each run did:

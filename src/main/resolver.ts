@@ -81,12 +81,19 @@ export interface ResolverDeps {
   adapter: SiteAdapter;
 }
 
+/**
+ * The site's own short name for a place, from its name or any spelling of its address part:
+ * "North Carolina", "north-carolina" and "north_carolina" are all `north_carolina` on UpCodes.
+ */
 export function jurisdictionSlug(adapter: SiteAdapter, value: string): string {
   const wanted = plain(value);
   const known = adapter
     .listJurisdictions()
-    .find((j) => j.slug === slugify(value) || plain(j.name) === wanted);
-  return known?.slug ?? slugify(value);
+    .find(
+      (j) =>
+        j.slug === value.trim().toLowerCase() || plain(j.name) === wanted || plain(j.slug) === wanted,
+    );
+  return known?.slug ?? adapter.placeSlug(value);
 }
 function nameMatches(code: CodeInfo & { names?: string[] }, name: string): boolean {
   const wanted = plain(name);
