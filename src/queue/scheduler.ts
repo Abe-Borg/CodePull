@@ -15,6 +15,7 @@ import {
   PageTimeout,
   ReservedChapter,
   TakenByUser,
+  TextDiffers,
   type SiteAdapter,
 } from '../sites/adapter';
 import type { Catalog } from '../sites/catalog';
@@ -683,6 +684,7 @@ export class Scheduler {
               ...(pageOutcome !== reason && { after: pageOutcome }),
               // Which check failed and where: block IDs, page numbers and character codes, no text.
               ...(error instanceof VerificationError && { checks: failedChecks(error.report) }),
+              ...(error instanceof TextDiffers && { differs: error.where }),
               ...(error instanceof ShorterCapture && {
                 lines: error.lines,
                 savedLines: error.savedLines,

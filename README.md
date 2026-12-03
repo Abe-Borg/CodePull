@@ -1111,6 +1111,16 @@ where `<n>` is the number of the last update the old version applied. Things to 
   page, choose **Save page outline**. It saves the page's structure with no text in it. Then use
   **Settings → Show advanced settings → Export diagnostics**. Those two files show a developer what the reader saw.
   [Validating against the live site](docs/live-validation.md) lists the usual causes.
+- **A pull stops with "The page text and the captured text differ".** The reader and Chromium's own
+  account of the page disagree, so nothing was saved: this is the check that catches a word dropped
+  or read twice. The message says where they first differ (a part of the section, what it was read
+  from, such as running text or a table, how far in, and the two characters by kind), never the
+  text. The same is under `differs` on the pull's `job.blocked` line in `logs.jsonl` and beside the
+  pull in `SUMMARY.md`. Until the UpCodes module `upcodes@2.7.3`, text a table cell prints but marks
+  as not selectable (a note letter, for example), or the hidden source of an equation, stopped a pull
+  this way although nothing was missing: **Retry** such pulls after updating. Text in a collapsed
+  box, or in a box to type in, still stops it. Note what is at the named place and send the
+  diagnostics.
 - **A pull ends "Check failed".** The message names the document, the page, the block and the
   character. Export diagnostics: `SUMMARY.md` shows the check, the page and the block beside the pull
   (for example `V2 p7 b0412`), `logs.jsonl` has a `job.blocked` line for that pull with the same

@@ -64,6 +64,7 @@ import {
   NoSelection,
   SectionNotFound,
   TakenByUser,
+  TextDiffers,
   type PageCtx,
   type SiteAdapter,
 } from '../sites/adapter';
@@ -1652,6 +1653,7 @@ export class Workspace implements Omit<Bridge, 'subscribe'> {
           via: 'by_hand',
           ...(reason ? { reason } : { message: msg }),
           ...(e instanceof VerificationError && { checks: failedChecks(e.report) }),
+          ...(e instanceof TextDiffers && { differs: e.where }),
         },
         { accountId: a.id, jobId: j.id },
       );

@@ -11,6 +11,8 @@ import { reviewHints } from '../document/hints';
 import type { Anchor, DomCapture, VisibleLine } from './page';
 import {
   BlockedError,
+  TextDiffers,
+  type TextDifference,
   type CaptureTarget,
   type SourceCapture,
   type ViewerIdentity,
@@ -79,6 +81,54 @@ function slice(spans: Span[], from: number, to = Infinity) {
 function mismatch(message: string): never {
   throw new BlockedError('layout_changed', message);
 }
+/** One character by kind, never by value: a letter or digit is only called that (see verify.ts). */
+function charClass(text: string, offset: number): string {
+  const code = text.codePointAt(offset);
+  if (code === undefined) return 'end';
+  const ch = String.fromCodePoint(code);
+  if (/\p{L}/u.test(ch)) return 'letter';
+  if (/\p{N}/u.test(ch)) return 'digit';
+  return 'U+' + code.toString(16).toUpperCase().padStart(4, '0');
+}
+/**
+ * Where Chromium's account of a unit and the reader's first differ: the part of the unit, what it
+ * was read from, and the two characters by kind. Both texts are compared as `letters` gives them.
+ */
+export function firstDifference(
+  page: string,
+  parts: string[],
+  kinds: readonly string[] | undefined,
+  letters: (value: string) => string,
+): TextDifference {
+  const reader = parts.map(letters);
+  const joined = reader.join('');
+  let at = 0;
+  while (at < page.length && at < joined.length && page[at] === joined[at]) at++;
+  // The part holding the first different character; past the end, the last part.
+  let part = 0;
+  for (let seen = 0; part < reader.length - 1; part++) {
+    seen += reader[part]!.length;
+    if (at < seen) break;
+  }
+  return {
+    part: part + 1,
+    parts: parts.length,
+    kind: kinds?.[part] ?? 'text',
+    at,
+    page: charClass(page, at),
+    reader: charClass(joined, at),
+    pageCharacters: page.length,
+    readerCharacters: joined.length,
+  };
+}
+const kindWords: Record<string, string> = {
+  text: 'running text',
+  table: 'a table',
+  icon: 'an icon',
+  picture: 'a picture',
+  equation: 'an equation',
+  media: 'a media element',
+};
 /** The four-digit years a code's title or address prints, in order: "ifc-2021" holds 2021. */
 function yearsIn(text: string) {
   return [...text.matchAll(/(?<![0-9])(?:19|20)\d{2}(?![0-9])/g)].map((m) => m[0]);
@@ -198,12 +248,32 @@ export function buildCapture(
   // character. Only spacing and letter case are set aside: Chromium decides line breaks between
   // boxes and applies CSS capitalisation, and neither can hide a dropped word.
   const letters = (value: string) => normalizeForCompare(value).replace(/\s+/g, '').toLowerCase();
-  if (letters(data.selection) !== letters(data.coverage.join(' ')))
-    mismatch(
-      data.mode === 'located'
+  const pageLetters = letters(data.selection);
+  if (pageLetters !== letters(data.coverage.join(' '))) {
+    // Say where, never what: the part, its kind, and the two characters by kind.
+    const where = firstDifference(pageLetters, data.coverage, data.coverageKinds, letters);
+    const place =
+      ' They first differ in part ' +
+      where.part +
+      ' of ' +
+      where.parts +
+      ' (' +
+      (kindWords[where.kind] ?? where.kind) +
+      '), ' +
+      where.at +
+      ' characters in: the page has ' +
+      where.page +
+      ', the reader ' +
+      where.reader +
+      '.';
+    throw new TextDiffers(
+      (data.mode === 'located'
         ? 'The page text and the captured text differ. The page layout may have changed.'
-        : 'The visible selection and the DOM capture differ. Select the complete code section without surrounding controls.',
+        : 'The visible selection and the DOM capture differ. Select the complete code section without surrounding controls.') +
+        place,
+      where,
     );
+  }
   const located = data.mode === 'located';
   let scope: Scope = target.scope ?? { kind: 'section' };
   let canonical = sectionMarker(target.section);

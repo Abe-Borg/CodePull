@@ -524,6 +524,26 @@ function notesOf(job: Job, t: JobTimeline | undefined, pull: PullFacts | undefin
       notes.push(codeOf(id) + (where.length ? ' ' + where.join(' ') : ''));
     }
     if (typeof d.lines === 'number') notes.push(d.lines + ' lines vs ' + num(d.savedLines) + ' saved');
+    // Where the page's text and the reader's first differ: a part, its kind, two characters by kind.
+    const differs = d.differs as Record<string, unknown> | undefined;
+    if (differs && typeof differs.part === 'number') {
+      const char = (v: unknown) =>
+        typeof v === 'string' && /^(?:letter|digit|end|U\+[0-9A-F]{4,6})$/.test(v) ? v : 'other';
+      notes.push(
+        'text differs in part ' +
+          differs.part +
+          ' of ' +
+          num(differs.parts) +
+          ' (' +
+          codeOf(differs.kind) +
+          ') at ' +
+          num(differs.at) +
+          ': page ' +
+          char(differs.page) +
+          ', reader ' +
+          char(differs.reader),
+      );
+    }
     if (d.searched) notes.push('Claude searched');
     if (d.looked) notes.push('Claude looked');
     if (d.claudeStopped) notes.push('spending limit reached');
