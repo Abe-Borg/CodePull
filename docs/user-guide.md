@@ -450,6 +450,10 @@ without taking the focus, while the app captures the picture, and hides again. A
 nothing, so this is the only way to keep the picture. The same happens to keep a picture of the source
 beside a flagged block.
 
+You can minimize an account window at any time. It stays on the taskbar while pulls go on. Only when
+the page must be drawn (a figure, a whole chapter scrolled to its end, or a screenshot for Claude)
+does it come up for that moment, without taking the focus, and then it goes back down by itself.
+
 The window also appears while the app scrolls through a page once, from the top to the end, before
 it reads a whole chapter, and before it reads a section when the section, its end or one of its
 pictures is not on the part of the page loaded so far. A long page may load the rest of its text only

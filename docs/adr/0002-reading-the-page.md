@@ -129,8 +129,12 @@ scrolled through once (`loadWholePage`):
   a chapter much over 3,000 lines however well it loaded: on a live account a chapter of about
   2,000 lines took 364 steps and 217 seconds. `page.scrolled` logs the page's height, the window's,
   the steps that waited for more, the time allowed and whether it ran out.
-- A window closed or hidden while the page is scrolled is shown again, without focus, a few times
-  at most. A hidden window loads nothing more, and the page would pass for finished.
+- A window closed, hidden or minimized while the page is scrolled is shown again, without focus, a
+  few times at most. A hidden or minimized window loads nothing more, and the page would pass for
+  finished. One the user minimized goes back down afterwards (`lowerAfter`, `stopLooking`), as it
+  does after a figure is captured or a screenshot taken. On Windows Electron's `isVisible` is false
+  for a minimized window, so "open" (`isWindowVisible`, `interactive`, `sweep`) and "drawing" are
+  asked separately: a minimized window is open, never closed, and never drawing.
 - It runs once per page: per load and address. Another page shown by a route inside the open one,
   as a site's own router may show another chapter, is a page of its own and is scrolled again. A
   page whose pictures are still arriving is still the same page.

@@ -123,6 +123,10 @@ interface AccountView {
   closing?: boolean;
   /** Shown, without focus, only so that a screenshot could be taken. Hidden again afterwards. */
   shownToLook?: boolean;
+  /** Shown to the user, minimized or not. Only `reveal` and `hide` set it. */
+  shown?: boolean;
+  /** Minimized by the user when app code put it on screen to draw: put back down afterwards. */
+  lowerAfter?: boolean;
   /** How the last main-frame load that failed failed: Chromium's error code and name. */
   failed?: { code: number; error: string };
   /** When the page stopped answering, while it does not. */
@@ -260,12 +264,43 @@ export class ElectronViewDriver {
     const a = this.views.get(accountId);
     if (a) void this.setToolbar(a, text);
   }
-  private visible(a: AccountView) {
-    return !a.host.isDestroyed() && a.host.isVisible();
+  /**
+   * The window is open: on screen, or minimized to the taskbar. Minimizing is not closing. On
+   * Windows Electron's `isVisible` is false for a minimized window, so that alone is not the answer.
+   */
+  private isOpen(a: AccountView) {
+    return !a.host.isDestroyed() && (a.host.isVisible() || (!!a.shown && a.host.isMinimized()));
   }
-  /** The user has this window: it is showing, and they opened it. A watch window is never theirs. */
+  /** On screen and not minimized: the page draws. A minimized window draws nothing, as a hidden one. */
+  private drawing(a: AccountView) {
+    return !a.host.isDestroyed() && a.host.isVisible() && !a.host.isMinimized();
+  }
+  /** The user has this window: it is open, and they opened it. A watch window is never theirs. */
   private interactive(a: AccountView) {
-    return this.visible(a) && !this.events.controlled(a.accountId);
+    return this.isOpen(a) && !this.events.controlled(a.accountId);
+  }
+  private reveal(a: AccountView, focus: boolean) {
+    a.shown = true;
+    if (focus) {
+      // The user opened it: whatever app code meant to put back down afterwards stays up.
+      a.lowerAfter = false;
+      a.host.show();
+      if (a.host.isMinimized()) a.host.restore();
+      a.host.focus();
+    } else a.host.showInactive();
+  }
+  /**
+   * Put the window on screen without the focus, so that the page draws. A window the user minimized
+   * comes up without the focus (`showInactive` restores it on Windows) and `stopLooking` puts it back
+   * down: a minimized window draws nothing, so a page that loads as it is read would load nothing.
+   */
+  private showToDraw(a: AccountView) {
+    if (this.isOpen(a) && a.host.isMinimized()) a.lowerAfter = true;
+    a.shownToLook = true;
+    this.reveal(a, false);
+    // Elsewhere `showInactive` may leave a minimized window down. Windows never gets here.
+    if (a.host.isMinimized()) a.host.restore();
+    this.events.changed();
   }
   private stop(a: AccountView, error: BlockedError) {
     a.navigationError = error;
@@ -623,9 +658,10 @@ export class ElectronViewDriver {
     const a = this.views.get(accountId);
     return !!a && !a.host.isDestroyed();
   }
+  /** Open for the user, minimized or not. */
   isWindowVisible(accountId: string) {
     const a = this.views.get(accountId);
-    return !!a && this.visible(a);
+    return !!a && this.isOpen(a);
   }
   /**
    * Show the account's window for the user: sign-in, capture by hand, or watching a pull.
@@ -643,10 +679,9 @@ export class ElectronViewDriver {
       throw new BlockedError('user_action_required', 'Enter an HTTPS ' + site.displayName + ' address.');
     const existed = this.has(accountId);
     const a = this.ensure(accountId, label);
-    if (focus) {
-      a.host.show();
-      a.host.focus();
-    } else a.host.showInactive();
+    // Shown without the focus, a window the user minimized stays down: a watch window shows itself
+    // at each pull, and must not pull itself back up each time.
+    if (focus || !(this.isOpen(a) && a.host.isMinimized())) this.reveal(a, focus);
     this.events.changed();
     const wc = a.view.webContents;
     const desired = !navigate ? undefined : url || (!existed || !wc.getURL() ? site.homeUrl : undefined);
@@ -667,8 +702,10 @@ export class ElectronViewDriver {
   hide(accountId: string, byUser = false) {
     const a = this.views.get(accountId);
     if (!a || a.host.isDestroyed()) return;
-    const wasVisible = a.host.isVisible();
+    const wasVisible = this.isOpen(a);
     a.host.hide();
+    a.shown = false;
+    a.lowerAfter = false;
     if (wasVisible) this.events.changed();
     if (byUser) {
       const main = BrowserWindow.getAllWindows().find(
@@ -975,13 +1012,13 @@ export class ElectronViewDriver {
           'layout_changed',
           'The page changed while CodePull was scrolling through it. The pull was stopped.',
         );
-      // Closed or hidden part-way: a hidden window loads nothing more as it scrolls, and a page
-      // that then stays the same would pass for its end. It is shown again, without focus, a few
-      // times at most: a window that will not show draws no frames, which ends the scroll unfinished.
-      if (!a.host.isDestroyed() && !this.visible(a) && reshown++ < 3) {
-        shown = a.shownToLook = true;
-        a.host.showInactive();
-        this.events.changed();
+      // Closed, hidden or minimized part-way: such a window loads nothing more as it scrolls, and a
+      // page that then stays the same would pass for its end. It is shown again, without focus, a
+      // few times at most: a window that will not show draws no frames, which ends the scroll
+      // unfinished. One the user minimized goes back down when the scroll ends.
+      if (!a.host.isDestroyed() && !this.drawing(a) && reshown++ < 3) {
+        shown = true;
+        this.showToDraw(a);
       }
     };
     /** Until the page has not changed for `quietMs`, at most `limitMs`. */
@@ -991,10 +1028,9 @@ export class ElectronViewDriver {
         pollMs: 150,
         signal: opts.signal,
       });
-    if (!this.visible(a)) {
-      shown = a.shownToLook = true;
-      a.host.showInactive();
-      this.events.changed();
+    if (!this.drawing(a)) {
+      shown = true;
+      this.showToDraw(a);
       await pause(250);
     }
     void this.setToolbar(a, 'CodePull is scrolling through this page so that all of it is loaded.');
@@ -1106,10 +1142,9 @@ export class ElectronViewDriver {
     const a = this.require(accountId);
     const wc = a.view.webContents;
     let shown = false;
-    if (!this.visible(a)) {
-      shown = a.shownToLook = true;
-      a.host.showInactive();
-      this.events.changed();
+    if (!this.drawing(a)) {
+      shown = true;
+      this.showToDraw(a);
       await pause(250);
     }
     void this.setToolbar(a, 'CodePull is keeping the pictures of this section as images.');
@@ -1191,10 +1226,8 @@ export class ElectronViewDriver {
    */
   async look(accountId: string, note: string): Promise<Buffer> {
     const a = this.require(accountId);
-    if (!this.visible(a)) {
-      a.shownToLook = true;
-      a.host.showInactive();
-      this.events.changed();
+    if (!this.drawing(a)) {
+      this.showToDraw(a);
       await new Promise((resolve) => setTimeout(resolve, 250));
     }
     void this.setToolbar(a, note);
@@ -1216,12 +1249,26 @@ export class ElectronViewDriver {
       a.lastUsed = Date.now();
     }
   }
-  /** Hide a window that was shown only to look at it, unless the user has since taken it. */
+  /**
+   * Hide a window that was shown only to look at it, unless the user has since taken it (Open, a
+   * sign-in): that window stays as it is. One the user had minimized goes back down to the taskbar
+   * instead, where they put it. Focus does not tell whether they came back to it meanwhile: outside
+   * Windows, putting it on screen gives it the focus.
+   */
   stopLooking(accountId: string) {
     const a = this.views.get(accountId);
     if (!a?.shownToLook) return;
     a.shownToLook = false;
-    if (!a.host.isDestroyed() && this.events.controlled(accountId)) this.hide(accountId);
+    const lower = a.lowerAfter;
+    a.lowerAfter = false;
+    if (a.host.isDestroyed()) return;
+    // A window the user has since taken is theirs: it stays as it is.
+    if (!this.events.controlled(accountId)) return;
+    if (lower) {
+      if (!a.host.isMinimized()) a.host.minimize();
+      return;
+    }
+    this.hide(accountId);
   }
   /** Best effort: a hidden view may have nothing painted. */
   async screenshot(accountId: string): Promise<Buffer | undefined> {
@@ -1233,7 +1280,7 @@ export class ElectronViewDriver {
   /** Destroy hidden views that have been idle. The profile stays on disk. */
   sweep(now = Date.now()) {
     for (const [id, a] of this.views) {
-      if (a.busy || a.host.isDestroyed() || a.host.isVisible() || now - a.lastUsed < IDLE_MS) continue;
+      if (a.busy || a.host.isDestroyed() || this.isOpen(a) || now - a.lastUsed < IDLE_MS) continue;
       void this.closeAccount(id);
     }
   }

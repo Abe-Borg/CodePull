@@ -157,8 +157,11 @@ original plan and any signed-in notes stay out of the repository (see `.gitignor
 - **A hidden window runs nothing.** No scroll event, frame or `IntersectionObserver` callback fires
   in a hidden account window, so a page that loads as it is read loads nothing there, and a lazy
   picture never arrives. Whatever must make the page load or draw shows the window without focus
-  first (`loadWholePage`, `captureElements`, `look`). A page counts as whole only when
-  `loadWholePage` says `complete`: the end stayed the end, frames were drawn, nothing offered more.
+  first (`loadWholePage`, `captureElements`, `look`). A minimized window draws nothing either, and
+  on Windows Electron's `isVisible()` is false for one: ask `isOpen` (open, minimized or not) and
+  `drawing` separately in `src/browser/driver.ts`, never `isVisible()` alone, or a minimized window
+  is taken for a closed one and pulled back up. One the user minimized goes back down after it has
+  drawn (`lowerAfter`). A page counts as whole only when `loadWholePage` says `complete`: the end stayed the end, frames were drawn, nothing offered more.
   Never read a page that took text away while it scrolled, and never join pieces of one.
 - **Characters that print nothing are one class in two places.** `UNPRINTED` in
   `src/document/tree.ts` is repeated in `src/extract/page.ts`, because a page program cannot import;
