@@ -282,6 +282,8 @@ export class ElectronViewDriver {
   private reveal(a: AccountView, focus: boolean) {
     a.shown = true;
     if (focus) {
+      // The user opened it: whatever app code meant to put back down afterwards stays up.
+      a.lowerAfter = false;
       a.host.show();
       if (a.host.isMinimized()) a.host.restore();
       a.host.focus();
@@ -1248,9 +1250,10 @@ export class ElectronViewDriver {
     }
   }
   /**
-   * Hide a window that was shown only to look at it, unless the user has since taken it. One the
-   * user had minimized goes back down to the taskbar instead, where they put it. Whether they came
-   * back to it meanwhile cannot be told: outside Windows, putting it on screen gives it the focus.
+   * Hide a window that was shown only to look at it, unless the user has since taken it (Open, a
+   * sign-in): that window stays as it is. One the user had minimized goes back down to the taskbar
+   * instead, where they put it. Focus does not tell whether they came back to it meanwhile: outside
+   * Windows, putting it on screen gives it the focus.
    */
   stopLooking(accountId: string) {
     const a = this.views.get(accountId);
@@ -1259,11 +1262,13 @@ export class ElectronViewDriver {
     const lower = a.lowerAfter;
     a.lowerAfter = false;
     if (a.host.isDestroyed()) return;
+    // A window the user has since taken is theirs: it stays as it is.
+    if (!this.events.controlled(accountId)) return;
     if (lower) {
       if (!a.host.isMinimized()) a.host.minimize();
       return;
     }
-    if (this.events.controlled(accountId)) this.hide(accountId);
+    this.hide(accountId);
   }
   /** Best effort: a hidden view may have nothing painted. */
   async screenshot(accountId: string): Promise<Buffer | undefined> {

@@ -1224,7 +1224,8 @@ check(
       for (let i = 0; i < 40 && !ok(); i++) await new Promise((resolve) => setTimeout(resolve, 50));
       return ok();
     };
-    // A watch window: shown without the focus, loading nothing.
+    // A watch window: app code has it, shown without the focus, loading nothing.
+    views.on({ controlled: () => true });
     await views.show(id, 'Fixture', undefined, false, false);
     const host = BrowserWindow.getAllWindows().find((w) => w.getTitle().startsWith('CodePull · '));
     host.minimize();
@@ -1232,6 +1233,7 @@ check(
       // Without a window manager (plain xvfb) nothing can be minimized.
       console.log('    (skipped: this display cannot minimize a window)');
       views.hide(id);
+      views.on({ controlled: () => false });
       return;
     }
     // Electron says a minimized window is not visible. It is still open: not hidden, not closed.
@@ -1248,7 +1250,16 @@ check(
     assert.equal(whole.complete, true, 'the scroll drew the page');
     assert.ok(await until(() => host.isMinimized()), 'the window went back down after the scroll');
     assert.equal(views.isWindowVisible(id), true);
-    host.restore();
+    // The user opens the window while it is up for a scroll: it is theirs, and stays up.
+    ctx.driver.invalidate(id);
+    await ctx.driver.open(id, site.origin + site.mech7);
+    const scroll = ctx.driver.loadWholePage(id, { budgetMs: 60_000 });
+    assert.ok(await until(() => !host.isMinimized()), 'the window came up to scroll');
+    views.on({ controlled: () => false });
+    await views.show(id, 'Fixture', undefined, true, false);
+    await scroll;
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    assert.equal(host.isMinimized(), false, 'a window the user opened was not put back down');
     views.hide(id);
     assert.equal(views.isWindowVisible(id), false);
     ctx.driver.invalidate(id);
