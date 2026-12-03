@@ -87,6 +87,13 @@ const sps382 = statePlumbing + '/chapter/SPS_382_/sps-382-sample-design';
 const sps382a = statePlumbing + '/chapter/SPS_382_APPENDIX_/sps-382-appendix';
 // Struck through in the contents, as a chapter the state repealed: never loaded.
 const sps386 = statePlumbing + '/chapter/SPS_386_/sps-386-sample-facilities';
+// A sixth code: a model code a state adopted and titles by its own year. The site's address names
+// the model code's edition (2021); the code's title, search box and window title print the year the
+// state adopted it (2024), as North Carolina's 2024 fire code is the 2021 model code at `ifc-2021`.
+// Every word is invented.
+const stateYear = '/viewer/north_carolina/example-fire-code-2021';
+const stateYear1 = stateYear + '/chapter/1/sample-administration';
+const stateYear2 = stateYear + '/chapter/2/sample-terms';
 
 const page = (title, body, head = '') =>
   `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>${title}</title>${head}</head><body>${body}</body></html>`;
@@ -112,7 +119,8 @@ const stateFire = '/viewer/north_carolina/example-state-fire-code-2024';
 const codesNorthCarolina = page(
   'North Carolina Codes | UpCodes',
   `${chrome('codes')}<main><h1>North Carolina Codes</h1><ul>
-   <li><a href="${stateFire}">Example State Fire Code 2024</a> <span>Adopts With Amendments</span></li></ul></main>${footer}`,
+   <li><a href="${stateFire}">Example State Fire Code 2024</a> <span>Adopts With Amendments</span></li>
+   <li><a href="${stateYear}">2024 Example Carolina Fire Code</a> <span>Adopts With Amendments</span></li></ul></main>${footer}`,
 );
 const codesColorado = page(
   'Colorado Codes | UpCodes',
@@ -547,6 +555,36 @@ const stateAppendix = statePage(
    <p><strong>A-382.10</strong> Sample note on the placeholder layout.</p>
    <p><strong>A-382.20</strong> Sample note on the placeholder slopes.</p>`,
 );
+// The model code a state titles by its own year: nothing on its pages prints 2021.
+const stateYearContents = `<ol>
+   <li><a href="${stateYear1}">Chapter 1 Sample Administration</a></li>
+   <li><a href="${stateYear2}">Chapter 2 Sample Terms</a></li></ol>`;
+const stateYearRoot = page(
+  '2024 Example Carolina Fire Code | UpCodes',
+  `${chrome('2024 Example Carolina Fire Code')}<main><h1>2024 Example Carolina Fire Code</h1>
+   <nav>${stateYearContents}</nav></main>${footer}`,
+);
+const stateYearPage = (title, body) =>
+  page(
+    title + ' | 2024 Example Carolina Fire Code | UpCodes',
+    `${chrome('2024 Example Carolina Fire Code')}
+    <div class="adoption"><span>Adopts With Amendments</span></div>
+    <aside class="side">${stateYearContents}</aside>
+    <main>${body}</main>${footer}`,
+    listStyles,
+  );
+const stateYearOne = stateYearPage(
+  'Chapter 1 Sample Administration',
+  `<h1>Chapter 1 Sample Administration</h1>
+   <h2 id="101.1">101.1 Sample title.</h2><p>These placeholder rules are the sample Carolina code.</p>
+   <h2 id="101.2">101.2 Sample reach.</h2><p>This sample code covers placeholder buildings.</p>`,
+);
+const stateYearTwo = stateYearPage(
+  'Chapter 2 Sample Terms',
+  `<h1>Chapter 2 Sample Terms</h1>
+   <h2 id="201.1">201.1 Sample scope.</h2><p>The sample terms below apply to the placeholder code.</p>
+   <h2 id="201.2">201.2 Sample definitions.</h2><p>Sample hall. A placeholder room.</p>`,
+);
 const mechanicalSix = mechanicalPage('Chapter 6 Sample Plumbing', `<h1>Chapter 6 [Reserved]</h1>`);
 // A long chapter: sections of different lengths, so that exception labels, lead-ins, list numbers
 // and table captions fall at many places on a page. Every word is a placeholder.
@@ -780,6 +818,9 @@ function createSite() {
     [sps381]: stateOne,
     [sps382]: stateTwo,
     [sps382a]: stateAppendix,
+    [stateYear]: stateYearRoot,
+    [stateYear1]: stateYearOne,
+    [stateYear2]: stateYearTwo,
     '/login': signIn,
   };
   const redirect = (to) => new Response(null, { status: 302, headers: { Location: origin + to } });
@@ -906,5 +947,8 @@ module.exports = {
   sps382,
   sps382a,
   sps386,
+  stateYear,
+  stateYear1,
+  stateYear2,
   createSite,
 };

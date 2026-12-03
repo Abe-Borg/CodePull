@@ -560,9 +560,17 @@ async function exercise() {
     // A place of two words: its list of codes is read from the address the site uses for it,
     // `/codes/north_carolina`, never `/codes/north-carolina`, a page the site does not have.
     const carolinaFrom = b.state.requests.length;
+    // A code listed by the state's own year is filed under the edition its address names.
     assert.deepEqual(
-      (await ws.catalog('codes', 'north_carolina', B.id, true)).map((c) => [c.jurisdiction, c.codeId]),
-      [['north_carolina', 'example-state-fire-code-2024']],
+      (await ws.catalog('codes', 'north_carolina', B.id, true)).map((c) => [
+        c.jurisdiction,
+        c.codeId,
+        c.edition,
+      ]),
+      [
+        ['north_carolina', 'example-state-fire-code-2024', '2024'],
+        ['north_carolina', 'example-fire-code-2021', '2021'],
+      ],
     );
     assert.deepEqual(b.state.requests.slice(carolinaFrom), ['/codes/north_carolina']);
 
@@ -1196,6 +1204,69 @@ async function exercise() {
     // A model code's name in front of a number is the code, not part of the number.
     await assert.rejects(quick(A.id, target(F, 'IBC 903.2')), /without the code’s name/);
 
+    // 13e. A model code a state titles by the year it adopted it: its address names the model
+    // code's edition (2021), and its title, search box and window title print only the state's
+    // (2024), as North Carolina's 2024 fire code is the 2021 IFC at `ifc-2021`. Every chapter is
+    // pulled under the edition the address names, each pull says what the title prints, and a
+    // code titled this way is no trouble with the site.
+    const C = { jurisdiction: 'north_carolina', codeId: 'example-fire-code-2021', edition: '2021' };
+    clock.t += 60 * 60_000;
+    const carolinaCode = await ws.harvest({
+      ...C,
+      textBasis: 'jurisdiction_adopted',
+      accountId: A.id,
+      includeDocx: false,
+    });
+    assert.deepEqual(
+      carolinaCode.items.map((i) => i.section),
+      ['1', '2'],
+    );
+    await ws.approve(carolinaCode);
+    const carolinaJobs = await until(
+      'every chapter of the code titled by its state year to finish',
+      (s) => {
+        const jobs = s.jobs.filter((j) => j.planId === carolinaCode.id);
+        return (
+          jobs.length === 2 &&
+          jobs.every((j) => ['complete', 'blocked', 'failed'].includes(j.status)) &&
+          jobs
+        );
+      },
+      120_000,
+    );
+    for (const job of carolinaJobs) {
+      assert.ok(
+        job.status === 'complete' && job.pullId,
+        'chapter ' +
+          job.target.section +
+          ' pulled: ' +
+          JSON.stringify([job.status, job.blockedReason, job.detail]),
+      );
+      assert.match(
+        job.note ?? '',
+        /title prints 2024, not 2021\. Its address on the site, example-fire-code-2021, names the 2021 edition asked for/,
+      );
+      assert.equal((await ws.pull(job.pullId)).target.edition, '2021');
+    }
+    const carolinaOne = tree(carolinaJobs.find((j) => j.target.section === '1').pullId);
+    assert.equal(
+      carolinaOne.meta.headerLine,
+      '2024 Example Carolina Fire Code · Chapter 1 Sample Administration',
+      'the header prints the title the page prints',
+    );
+    assert.equal(
+      (await ws.state()).accounts.find((x) => x.id === A.id).status,
+      'ok',
+      'a code titled by its state year is no trouble with the site',
+    );
+    // Asked for under a year neither its title nor its address prints, it is still refused, and
+    // the pull says which year the title prints.
+    const wrongYear = await finished(
+      await quick(A.id, target({ ...C, edition: '2018' }, '101.1')),
+      'blocked',
+    );
+    assert.match(wrongYear.detail, /title prints 2024, not the 2018 edition asked for/);
+
     // 14. A capture interrupted by a crash returns to the queue for the same account.
     const interrupted = await quick(A.id, target(E, '700.16'), { forceRefresh: true });
     await finished(interrupted);
@@ -1224,7 +1295,7 @@ async function exercise() {
         'network retry, not-found stop, manual reassignment, ' +
         'forbidden addresses, text-free diagnostics, capture by hand, a whole code chapter by chapter (reserved and missing ' +
         'chapters included) with its chapter index, chapters the jurisdiction deleted, a state-written code numbered with a word ' +
-        'and no year in its title, and crash recovery.',
+        'and no year in its title, a model code titled by the year its state adopted it, and crash recovery.',
     );
   } finally {
     await ws.stop().catch(() => {});

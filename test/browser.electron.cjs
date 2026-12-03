@@ -216,8 +216,19 @@ async function reader(win) {
     'the printed markers are reported so the right chapter can be found next time',
   );
   assert.ok(!JSON.stringify(missing.outline).includes('One.'));
-  const wrongEdition = await read(win, article, readLocated, [spec('695.1'), '2019']);
-  assert.equal(wrongEdition.error, 'invalid');
+  // The reader names the code whatever year its title prints: a state may title a model code by
+  // the year it adopted it, and the tree builder weighs that year against the code's address
+  // (`buildCapture`). A code whose only name with a year reads as a chapter is left unnamed.
+  const otherYear = await read(win, article, readLocated, [spec('695.1'), '2019']);
+  assert.equal(otherYear.title, 'Example Code 2022');
+  const chapterOnly = await read(
+    win,
+    article,
+    readLocated,
+    [spec('695.1'), '2019'],
+    'Chapter 6 Example Code 2022 | Viewer',
+  );
+  assert.equal(chapterOnly.error, 'invalid');
 }
 
 app

@@ -387,6 +387,51 @@ Rejected:
 - **Any word in front of a number.** A lower-case word, or one longer than four letters, is the
   start of a sentence far more often than a state's chapter prefix.
 
+## A model code a state titles by its own year
+
+Added 3 December 2026. A whole-code pull of North Carolina's fire code (`upcodes@2.7.1`) stopped
+chapters 1 to 5 with "The viewer does not display a code title matching this edition", and the
+account after the third. The owner's diagnostics show what is known: the code is at
+`up.codes/viewer/north_carolina/ifc-2021`, the plan asked for 2021 (the code list fills the year
+from the address), every chapter page loaded with status 200, scrolled to its end, and was refused
+about a second after reading began. The reader found the chapter's heading, then no name of the code
+that printed 2021, and at least one that printed another year. North Carolina's 2024 State Building
+Code adopts the 2021 International Fire Code as its 2024 fire code, so the other year is most likely
+2024. That is inferred, not seen: the diagnostics hold no titles.
+
+The edition check refused any page whose title printed a year other than the one asked for. Here the
+address and the title each name a true edition of the same code, the model code's and the state's.
+The decision:
+
+- **The address may name the edition.** The tree builder accepts a title that prints another year
+  when the last year in the code's address (`ifc-2021`) is the year asked for. The address was
+  already checked to be the code and jurisdiction asked for, so the page is the code asked for. The
+  pull's note says which year the title prints, that the address names the year asked for, and that
+  this year names the pull in the library. The document's header line prints the title as the page
+  does.
+- **The title's year is an edition too.** Asked for under the year the title prints, the page
+  matches with no note, and the pulls are filed under that year.
+- **The reader returns the code's name whatever year it prints.** `pageMeta` takes the search box
+  or window-title name that prints a year before one that prints none, and leaves the code unnamed
+  only when its sole name with a year reads as a chapter or section. The tree builder decides. A name
+  with no year is still taken only when no name of the code prints one, so the "prints no year" note
+  is never said of a page that printed one.
+- **A year neither prints is still refused,** as before, and the stop now says which year the title
+  prints, so the request can be put right. It still counts toward stopping the account: a whole code
+  asked for under a wrong year would otherwise load and scroll every chapter only to refuse each.
+
+Not seen live, and in [the checklist](../live-validation.md): the year the North Carolina title prints,
+and whether the search box and the window title both print it.
+
+Rejected:
+
+- **Filing the pulls under the title's year by itself.** The user asked for 2021, the year the site's
+  own list and address give. Changing the library key behind their back would put the same code under
+  two years depending on how it was asked for.
+- **Dropping the edition check.** It is what tells the user that the year they typed is not the code
+  on the page. The owner wants the code pulled and labelled ([decision 3](0003-documents.md)), and the
+  address makes this case certain; a year that nothing on the page or in its address prints is not.
+
 ## Rejected
 
 - **Asking a model to transcribe or "clean" the text.** Forbidden by the first rule of the product.

@@ -301,8 +301,20 @@ their whole chapter number, an appendix after its chapter. A model code's name t
 model code's section number (`IBC 903.2`) is refused with a note to enter the number alone. Such a
 code is often listed with no year, and its pages print none either. Picking it clears the edition
 box and says so: enter the year to file the pulls under in your library. The pages are read anyway,
-and each pull's note says the page printed no year and the year is the one you gave. A code whose
-title prints a year must still match the year asked for.
+and each pull's note says the page printed no year and the year is the one you gave.
+
+**A model code a state titles by its own year.** A state may name a model code it adopted by the
+year it adopted it: North Carolina's 2024 fire code is the 2021 International Fire Code, and the site
+keeps it at `up.codes/viewer/north_carolina/ifc-2021` while its pages name it by the state's year.
+The code list fills in the year the site's address names (2021). The pages are read under that year,
+and each pull's note says which year the title prints and that the address names 2021, the year it
+is filed under in your library. Its document's header line prints the title as the page does. You
+can also ask for the year the title prints: that matches too, with no note, and files the pulls
+under that year. A year
+that neither the title nor the address prints is refused, and the pull says which year the title
+prints. Until the UpCodes module `upcodes@2.7.2`, such a code was refused on every chapter: "The
+viewer does not display a code title matching this edition", and after three chapters the account
+was stopped.
 
 The request shows its progress in plain lines: checking the library, opening the page, reading the
 section, checking the documents. Page loads are paced, so a pull that needs a new page can take half a
@@ -1090,6 +1102,11 @@ where `<n>` is the number of the last update the old version applied. Things to 
   New Mexico, New York, North Carolina, North Dakota, Rhode Island, South Carolina, South Dakota or
   West Virginia could be found. For a city or county the app does not list, open its list of codes in the account
   window and type the part of the address after `/codes/` as the jurisdiction.
+- **Every chapter of a code stops with "does not display a code title matching this edition".**
+  The code's title prints a year that is neither the one asked for nor the one in its address. Ask
+  for the year the stop names. A code titled by the year a state adopted it, at an address that names
+  the model code's year (North Carolina's 2024 fire code at `ifc-2021`), is read from `upcodes@2.7.2`
+  on: **Retry** its stopped pulls after updating, and **Resume account** if three of them stopped it.
 - **The text of a pull is wrong.** Do not use it. In **Accounts**, with that account's window on the
   page, choose **Save page outline**. It saves the page's structure with no text in it. Then use
   **Settings → Show advanced settings → Export diagnostics**. Those two files show a developer what the reader saw.
